@@ -12,9 +12,10 @@ if [[ "$MODE" != "--install" && "$MODE" != "--no-install" ]]; then
 fi
 
 mkdir -p "$DIR/build"
+touch "$DIR/build/.metadata_never_index"
 
-# Clean up app bundles from repository root and legacy apps from /Applications
-rm -rf "$DIR/$APP_NAME.app"
+# Clean up app bundles from repository root, stale stage dirs, and legacy apps from /Applications
+rm -rf "$DIR/$APP_NAME.app" "$DIR/build/stage."*
 for legacy in "RepoPulse" "RepoChecker" "RepoChex"; do
     rm -rf "$DIR/$legacy.app"
     rm -rf "/Applications/$legacy.app" 2>/dev/null || true
