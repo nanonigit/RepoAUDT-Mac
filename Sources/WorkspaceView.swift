@@ -196,6 +196,9 @@ struct MainContentView: View {
     @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,monitor_updates,kpi,threat_feed,risk_trend,priority_repos,aspm,audit_scope"
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
+    @State private var monitorCheckCurrent = 0
+    @State private var monitorCheckTotal = 0
+    @State private var monitorCheckRepo = ""
     @State private var monitorLastCheckTime = ""
     @State private var monitorSummary = ""
     @State private var monitorLaunchdInstalled = false
@@ -2844,7 +2847,17 @@ struct MainContentView: View {
                             .foregroundStyle(.secondary)
                         }
                     }
-                    if !monitorSummary.isEmpty {
+                    if monitorChecking && monitorCheckTotal > 0 {
+                        let repoSuffix = monitorCheckRepo.isEmpty ? "" : " · \(monitorCheckRepo)"
+                        Text(
+                            english
+                                ? "Checking repository \(monitorCheckCurrent) / \(monitorCheckTotal)\(repoSuffix)"
+                                : "リポジトリ確認中: \(monitorCheckCurrent) / \(monitorCheckTotal)\(repoSuffix)"
+                        )
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(SemanticColors.role("infoText"))
+                        .lineLimit(1)
+                    } else if !monitorSummary.isEmpty {
                         Text(monitorSummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -2927,7 +2940,12 @@ struct MainContentView: View {
                     if monitorChecking {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.small)
-                            Text(english ? "Checking…" : "確認中…")
+                            if monitorCheckTotal > 0 {
+                                Text(english ? "Checking \(monitorCheckCurrent)/\(monitorCheckTotal)" : "確認中 \(monitorCheckCurrent)/\(monitorCheckTotal)")
+                                    .monospacedDigit()
+                            } else {
+                                Text(english ? "Checking…" : "確認中…")
+                            }
                         }
                     } else {
                         Label(english ? "Check now" : "今すぐ確認", systemImage: "arrow.triangle.2.circlepath")
@@ -3293,6 +3311,9 @@ struct MainContentView: View {
             monitorIntervalSec = interval
         }
         monitorChecking = json["checking"] as? Bool ?? false
+        monitorCheckCurrent = json["check_progress_current"] as? Int ?? 0
+        monitorCheckTotal = json["check_progress_total"] as? Int ?? 0
+        monitorCheckRepo = json["check_current_repo"] as? String ?? ""
         if let checkTime = json["last_check_time"] as? String {
             monitorLastCheckTime = checkTime
         }
@@ -3434,7 +3455,7 @@ struct MainContentView: View {
         if let json = try? await requestJSON("/api/monitor/check", body: [:]) {
             applyMonitorStatusPayload(json)
         }
-        for _ in 0..<60 {
+        for _ in 0..<300 {
             try? await Task.sleep(for: .seconds(1))
             guard let status = try? await requestJSON("/api/monitor/status") else { break }
             applyMonitorStatusPayload(status)

@@ -173,6 +173,9 @@ class SyncDaemon:
         self.last_check_time: Optional[str] = None
         self.last_check_summary: str = ""
         self.checking: bool = False
+        self.check_progress_current: int = 0
+        self.check_progress_total: int = 0
+        self.check_current_repo: str = ""
         self.detected_updates: List[Dict[str, Any]] = []
         self.revocations: Dict[str, Dict[str, Any]] = {}
         self.running: bool = False
@@ -339,6 +342,9 @@ class SyncDaemon:
                 "enabled": self.enabled,
                 "running": self.running,
                 "checking": self.checking,
+                "check_progress_current": self.check_progress_current,
+                "check_progress_total": self.check_progress_total,
+                "check_current_repo": self.check_current_repo,
                 "interval_sec": self.interval_sec,
                 "last_check_time": self.last_check_time,
                 "last_sync_time": self.last_sync_time,
@@ -398,6 +404,7 @@ class SyncDaemon:
             state = analyzer.load_saved_analyses()
             diagrams = state.get("diagrams", [])
             processed = set()
+            targets: List[Tuple[Dict[str, Any], str]] = []
             for d in diagrams:
                 if not isinstance(d, dict) or d.get("is_root"):
                     continue
@@ -405,7 +412,16 @@ class SyncDaemon:
                 if not url or url in processed:
                     continue
                 processed.add(url)
+                targets.append((d, url))
+            with self._lock:
+                self.check_progress_total = len(targets)
+                self.check_progress_current = 0
+                self.check_current_repo = ""
+            for idx, (d, url) in enumerate(targets, 1):
                 slug = url.removeprefix("https://github.com/").strip("/")
+                with self._lock:
+                    self.check_progress_current = idx
+                    self.check_current_repo = slug
                 saved_commit = str(
                     (d.get("source_revision") or {}).get("commit_sha")
                     or d.get("commit_hash")
@@ -478,6 +494,9 @@ class SyncDaemon:
             now_local, _ = analyzer.now_timestamps()
             with self._lock:
                 self.checking = False
+                self.check_progress_current = 0
+                self.check_progress_total = 0
+                self.check_current_repo = ""
                 self.last_check_time = now_local
                 if updated_items:
                     self.last_sync_time = now_local
