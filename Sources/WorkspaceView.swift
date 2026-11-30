@@ -1574,8 +1574,8 @@ struct MainContentView: View {
                         dashboardSectionWrapper(id: "kpi", title: english ? "Security KPI & Priority Summary" : "セキュリティKPI・優先度サマリー") {
                             EmptyView()
                         } content: {
-                            VStack(alignment: .leading, spacing: 12) {
-                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                                     summaryMetricCard(
                                         title: english ? "Repositories" : "対象リポジトリ",
                                         value: "\(allRepos.count)",
@@ -1615,7 +1615,7 @@ struct MainContentView: View {
                                         Task { await reloadAndAnalyzeRepositories() }
                                     }
                                 }
-                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                                     summaryMetricCard(
                                         title: english ? "P0 Critical (Immediate)" : "P0 緊急対応",
                                         value: "\(p0Total)",
@@ -2348,44 +2348,46 @@ struct MainContentView: View {
         highlightTint: Color? = nil,
         action: (() -> Void)? = nil
     ) -> some View {
-        let content = GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(title)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Image(systemName: symbol)
-                        .foregroundStyle(tint)
-                }
-                Text(value)
-                    .font(.title3.bold().monospacedDigit())
-                    .foregroundStyle(highlightTint ?? .primary)
+        let content = VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                HStack(spacing: 4) {
-                    Text(subtitle)
+                Spacer()
+                Image(systemName: symbol)
+                    .font(.caption)
+                    .foregroundStyle(tint)
+            }
+            Text(value)
+                .font(.headline.bold().monospacedDigit())
+                .foregroundStyle(highlightTint ?? .primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            HStack(spacing: 4) {
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if action != nil {
+                    Spacer()
+                    Image(systemName: "chevron.right")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    if action != nil {
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
+                        .foregroundStyle(.tertiary)
                 }
             }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .background(
-            highlightTint.map { $0.opacity(0.12) } ?? Color.clear,
+            highlightTint.map { $0.opacity(0.12) } ?? Color(nsColor: .controlBackgroundColor),
             in: RoundedRectangle(cornerRadius: 8)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(highlightTint?.opacity(0.42) ?? Color.clear, lineWidth: 1)
+                .stroke(highlightTint?.opacity(0.42) ?? Color.secondary.opacity(0.22), lineWidth: 1)
         )
         return Group {
             if let action {
