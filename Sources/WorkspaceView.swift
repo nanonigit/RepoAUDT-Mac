@@ -459,6 +459,36 @@ struct MainContentView: View {
         return String(raw.prefix(16))
     }
 
+    private func relativeTimeLabel(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoNoFrac = ISO8601DateFormatter()
+        isoNoFrac.formatOptions = [.withInternetDateTime]
+        let slashFmt = DateFormatter()
+        slashFmt.dateFormat = "yyyy/MM/dd HH:mm:ss"
+        slashFmt.timeZone = .current
+        guard let date = iso.date(from: raw) ?? isoNoFrac.date(from: raw) ?? slashFmt.date(from: raw) else {
+            return nil
+        }
+        let secs = max(0, Int(Date().timeIntervalSince(date)))
+        if secs < 60 {
+            return english ? "just now" : "たった今"
+        }
+        if secs < 3600 {
+            let m = secs / 60
+            return english ? "\(m)m ago" : "\(m)分前"
+        }
+        if secs < 86400 {
+            let h = secs / 3600
+            return english ? "\(h)h ago" : "\(h)時間前"
+        }
+        let d = secs / 86400
+        return english ? "\(d)d ago" : "\(d)日前"
+    }
+
     var body: some View {
         NavigationSplitView {
             List(selection: $selection) {
@@ -1812,26 +1842,72 @@ struct MainContentView: View {
                             let remediationBadgeCount = remediationRequestedCount + pendingRevocations
 
                             HStack(spacing: 10) {
-                                Picker("", selection: $dashboardDetailTab) {
-                                    Text(
-                                        remediationBadgeCount > 0
-                                            ? (english ? "Remediation & Keys (\(remediationBadgeCount))" : "修正依頼 & キー失効 (\(remediationBadgeCount))")
-                                            : (english ? "Remediation & Keys" : "修正依頼 & キー失効")
-                                    ).tag("remediation")
-                                    Text(
-                                        monitorUpdates.isEmpty
-                                            ? (english ? "Commit Monitor" : "コミット監視")
-                                            : (english ? "Commit Monitor (\(monitorUpdates.count))" : "コミット監視 (\(monitorUpdates.count))")
-                                    ).tag("monitor")
+                                HStack(spacing: 2) {
+                                    Button {
+                                        dashboardDetailTab = "monitor"
+                                    } label: {
+                                        Text(
+                                            monitorUpdates.isEmpty
+                                                ? (english ? "Commit Monitor" : "コミット監視")
+                                                : (english ? "Commit Monitor (\(monitorUpdates.count))" : "コミット監視 (\(monitorUpdates.count))")
+                                        )
+                                        .font(.caption.weight(dashboardDetailTab == "monitor" ? .semibold : .medium))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            dashboardDetailTab == "monitor" ? Color.accentColor : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 6)
+                                        )
+                                        .foregroundStyle(dashboardDetailTab == "monitor" ? Color.white : Color.primary)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        dashboardDetailTab = "remediation"
+                                    } label: {
+                                        Text(
+                                            remediationBadgeCount > 0
+                                                ? (english ? "Remediation & Keys (\(remediationBadgeCount))" : "修正依頼 & キー失効 (\(remediationBadgeCount))")
+                                                : (english ? "Remediation & Keys" : "修正依頼 & キー失効")
+                                        )
+                                        .font(.caption.weight(dashboardDetailTab == "remediation" ? .semibold : .medium))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            dashboardDetailTab == "remediation" ? Color.accentColor : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 6)
+                                        )
+                                        .foregroundStyle(dashboardDetailTab == "remediation" ? Color.white : Color.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(2)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+
+                                Button {
+                                    dashboardDetailTab = "threat"
+                                } label: {
                                     Text(
                                         threatFeedMatchedCount > 0
                                             ? (english ? "Threats & Engines (\(threatFeedMatchedCount))" : "脅威 & エンジン (\(threatFeedMatchedCount))")
                                             : (english ? "Threats & Engines" : "脅威 & エンジン")
-                                    ).tag("threat")
+                                    )
+                                    .font(.caption.weight(dashboardDetailTab == "threat" ? .semibold : .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        dashboardDetailTab == "threat" ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
+                                        in: RoundedRectangle(cornerRadius: 8)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .stroke(dashboardDetailTab == "threat" ? Color.clear : Color.secondary.opacity(0.25))
+                                    )
+                                    .foregroundStyle(dashboardDetailTab == "threat" ? Color.white : Color.primary)
                                 }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 560)
+                                .buttonStyle(.plain)
+                                .padding(.leading, 14)
 
                                 Spacer(minLength: 8)
 
@@ -2388,26 +2464,6 @@ struct MainContentView: View {
 
                     Spacer()
 
-                    HStack(spacing: 3) {
-                        ForEach(RiskTrendRange.allCases) { r in
-                            let isSelected = r == selectedRange
-                            Button {
-                                riskTrendRangeRaw = r.rawValue
-                            } label: {
-                                Text(r.label(english: english))
-                                    .font(.system(size: 10, weight: isSelected ? .bold : .medium))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        isSelected ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.08),
-                                        in: RoundedRectangle(cornerRadius: 5)
-                                    )
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
                     Picker("", selection: $riskTrendChartMode) {
                         Text(english ? "P0 / P1 Count" : "P0 / P1 件数").tag("p0p1_count")
                         Text(english ? "P0+P1 %" : "P0+P1 割合 (%)").tag("p0p1_pct")
@@ -2416,6 +2472,30 @@ struct MainContentView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 300)
+                }
+
+                HStack(spacing: 4) {
+                    Text(english ? "Range:" : "期間:")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    ForEach(RiskTrendRange.allCases) { r in
+                        let isSelected = r == selectedRange
+                        Button {
+                            riskTrendRangeRaw = r.rawValue
+                        } label: {
+                            Text(r.label(english: english))
+                                .font(.system(size: 10, weight: isSelected ? .bold : .medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    isSelected ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 5)
+                                )
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
                 }
 
                 HStack(alignment: .center, spacing: 20) {
@@ -3930,7 +4010,8 @@ struct MainContentView: View {
                 }
                 if !upd.detectedAt.isEmpty {
                     let timeLabel = formattedAnalysisDate(upd.detectedAt) ?? upd.detectedAt
-                    Text("· \(timeLabel)")
+                    let relSuffix = relativeTimeLabel(upd.detectedAt).map { " (\($0))" } ?? ""
+                    Text("· \(timeLabel)\(relSuffix)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }

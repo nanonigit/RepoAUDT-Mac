@@ -34,6 +34,16 @@ MAX_REQUEST_BODY_BYTES = 20 * 1024 * 1024
 DEFAULT_SYNC_INTERVAL_SEC = 3600
 sys.path.insert(0, str(BACKEND_DIR))
 
+# Scrub dead ephemeral localhost proxy/CA env vars inherited from temporary shells
+for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+    _pv = os.environ.get(_pk, "")
+    if "127.0.0.1" in _pv or "localhost" in _pv:
+        os.environ.pop(_pk, None)
+for _ck in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "AWS_CA_BUNDLE", "PIP_CERT"):
+    _cv = os.environ.get(_ck, "")
+    if _cv and ("proxy_cert_" in _cv or not Path(_cv).exists()):
+        os.environ.pop(_ck, None)
+
 import analyzer  # noqa: E402
 import app_updater  # noqa: E402
 import audit_evidence  # noqa: E402

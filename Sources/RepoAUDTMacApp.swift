@@ -69,6 +69,17 @@ final class BackendServerManager: ObservableObject {
         proc.arguments = ["-B", scriptPath]
 
         var env = ProcessInfo.processInfo.environment
+        // Strip ephemeral sandbox/CLI localhost proxy env vars that may be dead after parent shell exits
+        for proxyKey in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            if let val = env[proxyKey], val.contains("127.0.0.1") || val.contains("localhost") {
+                env.removeValue(forKey: proxyKey)
+            }
+        }
+        for caKey in ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "AWS_CA_BUNDLE", "PIP_CERT", "npm_config_cafile", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"] {
+            if let val = env[caKey], val.contains("proxy_cert_") || !FileManager.default.fileExists(atPath: val) {
+                env.removeValue(forKey: caKey)
+            }
+        }
         let extraPaths = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         if let existingPath = env["PATH"] {
             env["PATH"] = "\(extraPaths):\(existingPath)"
