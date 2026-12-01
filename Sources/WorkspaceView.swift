@@ -197,12 +197,16 @@ struct MainContentView: View {
     @State private var auditDbUpdateNotice = ""
     @State private var loadingThreatFeed = false
     @State private var threatFeedShowAll = false
+    @AppStorage("threatFeedPageSize") private var threatFeedPageSize = 5
+    @State private var threatFeedPageIndex = 0
     @State private var showRiskTrendReasons = false
     @State private var showAspmLegend = false
     @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos"
     @AppStorage("revocationCardCollapsed") private var revocationCardCollapsed = false
     @AppStorage("monitorUpdatesCardCollapsed") private var monitorUpdatesCardCollapsed = false
     @AppStorage("remediationTrackerCardCollapsed") private var remediationTrackerCardCollapsed = true
+    @AppStorage("remediationTrackerPageSize") private var remediationTrackerPageSize = 5
+    @State private var remediationTrackerPageIndex = 0
     @State private var remediationTrackerTab = "pending"
     @State private var showPriorityRepoCoverage = false
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
@@ -5389,12 +5393,18 @@ struct MainContentView: View {
     @ViewBuilder
     private func threatFeedCard() -> some View {
         let matchedItems = threatFeedItems.filter { $0.matchStatus != "not_affected" }
-        let visibleItems = threatFeedShowAll ? Array(threatFeedItems.prefix(12)) : Array(matchedItems.prefix(8))
+        let filteredItems = threatFeedShowAll ? threatFeedItems : matchedItems
+        let tfPageSize = max(1, threatFeedPageSize)
+        let tfTotalPages = max(1, (filteredItems.count + tfPageSize - 1) / tfPageSize)
+        let tfSafePage = min(max(0, threatFeedPageIndex), tfTotalPages - 1)
+        let tfStart = tfSafePage * tfPageSize
+        let tfEnd = min(filteredItems.count, tfStart + tfPageSize)
+        let visibleItems = tfStart < tfEnd ? Array(filteredItems[tfStart..<tfEnd]) : []
 
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    Text(english ? "Matched: \(threatFeedMatchedCount)" : "自社該当: \(threatFeedMatchedCount)件")
+                    Text(english ? "Affected: \(threatFeedMatchedCount)" : "影響あり: \(threatFeedMatchedCount)件")
                         .font(.caption.bold().monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -5429,12 +5439,19 @@ struct MainContentView: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    Picker("", selection: $threatFeedShowAll) {
-                        Text(english ? "Matched (\(matchedItems.count))" : "自社該当 (\(matchedItems.count))").tag(false)
-                        Text(english ? "All Feed (\(threatFeedItems.count))" : "全フィード (\(threatFeedItems.count))").tag(true)
+                    Picker("", selection: Binding(
+                        get: { threatFeedShowAll },
+                        set: { newVal in
+                            threatFeedShowAll = newVal
+                            threatFeedPageIndex = 0
+                        }
+                    )) {
+                        Text(english ? "Affected (\(matchedItems.count))" : "影響あり (\(matchedItems.count))").tag(false)
+                        Text(english ? "All Threats (\(threatFeedItems.count))" : "最新脅威すべて (\(threatFeedItems.count))").tag(true)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 230)
+                    .labelsHidden()
+                    .frame(width: 270)
                 }
 
                 HStack(spacing: 12) {
@@ -5469,6 +5486,56 @@ struct MainContentView: View {
                         .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if !filteredItems.isEmpty {
+                        HStack(spacing: 6) {
+                            Text(english ? "Show:" : "表示件数:")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Picker("", selection: Binding(
+                                get: { threatFeedPageSize },
+                                set: { newSize in
+                                    threatFeedPageSize = newSize
+                                    threatFeedPageIndex = 0
+                                }
+                            )) {
+                                Text("1").tag(1)
+                                Text("3").tag(3)
+                                Text("5").tag(5)
+                                Text("10").tag(10)
+                                Text("50").tag(50)
+                                Text("100").tag(100)
+                            }
+                            .labelsHidden()
+                            .frame(width: 68)
+                        }
+
+                        if tfTotalPages > 1 {
+                            HStack(spacing: 4) {
+                                Button {
+                                    threatFeedPageIndex = max(0, tfSafePage - 1)
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(tfSafePage <= 0)
+
+                                Text("\(tfSafePage + 1) / \(tfTotalPages)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(minWidth: 38)
+
+                                Button {
+                                    threatFeedPageIndex = min(tfTotalPages - 1, tfSafePage + 1)
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(tfSafePage >= tfTotalPages - 1)
+                            }
+                        }
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -5907,15 +5974,77 @@ struct MainContentView: View {
                 .buttonStyle(.plain)
 
                 if !remediationTrackerCardCollapsed {
+                    let activeListCount = remediationTrackerTab == "pending" ? pendingRecords.count : resolvedRecords.count
+                    let trPageSize = max(1, remediationTrackerPageSize)
+                    let trTotalPages = max(1, (activeListCount + trPageSize - 1) / trPageSize)
+                    let trSafePage = min(max(0, remediationTrackerPageIndex), trTotalPages - 1)
+                    let trStart = trSafePage * trPageSize
+                    let trEnd = min(activeListCount, trStart + trPageSize)
+
                     Divider()
                     HStack(spacing: 10) {
-                        Picker("", selection: $remediationTrackerTab) {
+                        Picker("", selection: Binding(
+                            get: { remediationTrackerTab },
+                            set: { newTab in
+                                remediationTrackerTab = newTab
+                                remediationTrackerPageIndex = 0
+                            }
+                        )) {
                             Text(english ? "Pending (\(pendingRecords.count))" : "対応待ち (\(pendingRecords.count))").tag("pending")
                             Text(english ? "Resolved (\(resolvedRecords.count))" : "修正確認済み (\(resolvedRecords.count))").tag("resolved")
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .frame(width: 280)
+
+                        HStack(spacing: 6) {
+                            Text(english ? "Show:" : "表示件数:")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Picker("", selection: Binding(
+                                get: { remediationTrackerPageSize },
+                                set: { newSize in
+                                    remediationTrackerPageSize = newSize
+                                    remediationTrackerPageIndex = 0
+                                }
+                            )) {
+                                Text("1").tag(1)
+                                Text("3").tag(3)
+                                Text("5").tag(5)
+                                Text("10").tag(10)
+                                Text("50").tag(50)
+                                Text("100").tag(100)
+                            }
+                            .labelsHidden()
+                            .frame(width: 68)
+                        }
+
+                        if trTotalPages > 1 {
+                            HStack(spacing: 4) {
+                                Button {
+                                    remediationTrackerPageIndex = max(0, trSafePage - 1)
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(trSafePage <= 0)
+
+                                Text("\(trSafePage + 1) / \(trTotalPages)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(minWidth: 38)
+
+                                Button {
+                                    remediationTrackerPageIndex = min(trTotalPages - 1, trSafePage + 1)
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(trSafePage >= trTotalPages - 1)
+                            }
+                        }
 
                         Spacer()
 
@@ -5942,8 +6071,9 @@ struct MainContentView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 6)
                         } else {
+                            let pendingSlice = trStart < trEnd ? Array(pendingRecords[trStart..<trEnd]) : []
                             VStack(alignment: .leading, spacing: 6) {
-                                ForEach(pendingRecords) { rec in
+                                ForEach(pendingSlice) { rec in
                                     let tierTint = SemanticColors.tierColor(rec.tier)
                                     let elapsedTint: Color = rec.elapsedDays >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
                                     let reqDateStr = formattedAnalysisDate(rec.requestedAt).map { String($0.prefix(10)) } ?? ""
@@ -6012,8 +6142,9 @@ struct MainContentView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 6)
                         } else {
+                            let resolvedSlice = trStart < trEnd ? Array(resolvedRecords[trStart..<trEnd]) : []
                             VStack(alignment: .leading, spacing: 6) {
-                                ForEach(resolvedRecords) { rec in
+                                ForEach(resolvedSlice) { rec in
                                     HStack(spacing: 10) {
                                         Image(systemName: "checkmark.circle.fill")
                                             .foregroundStyle(SemanticColors.role("successText"))
