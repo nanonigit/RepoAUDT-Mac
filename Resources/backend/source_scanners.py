@@ -1405,6 +1405,21 @@ def _is_ai_rules_file(rel: str, low_name: str) -> bool:
     return False
 
 
+_TEST_PATH_MARKER_RE = re.compile(
+    r"(^|/)(__tests__|tests?|spec|__mocks__|fixtures?)(/|$)|\.(test|spec)\.[a-z0-9]+$|_test\.[a-z0-9]+$",
+    re.IGNORECASE,
+)
+_EXPLICIT_UNICODE_TEST_LABEL_RE = re.compile(
+    r"U\+[0-9A-Fa-f]{4,6}|\b(LRI|RLI|FSI|PDI|LRE|RLE|PDF|LRO|RLO|ZWSP|LRM|RLM|BiDi|trojan)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_explicit_unicode_test_fixture(rel: str, line: str) -> bool:
+    """Return True when a test file explicitly labels a Unicode code point / BiDi name for sanitization testing."""
+    return bool(_TEST_PATH_MARKER_RE.search(rel) and _EXPLICIT_UNICODE_TEST_LABEL_RE.search(line))
+
+
 def scan_hidden_unicode_and_ai_rules_backdoors(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str]:
     """Detect Trojan Source BiDi overrides, invisible Unicode Tags smuggling, and AI rules-file backdoors (P0)."""
     findings: List[Dict[str, Any]] = []
@@ -1445,6 +1460,8 @@ def scan_hidden_unicode_and_ai_rules_backdoors(repo: Path, match_component) -> T
             for idx, line in enumerate(lines, 1):
                 # 1. Trojan Source BiDi override characters (CVE-2021-42574)
                 if any(ch in _BIDI_OVERRIDE_CHARS for ch in line):
+                    if _is_explicit_unicode_test_fixture(rel, line):
+                        continue
                     dedup = f"bidi|{rel}"
                     if dedup not in seen_rules_per_file:
                         seen_rules_per_file.add(dedup)

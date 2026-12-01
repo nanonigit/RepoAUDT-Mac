@@ -5422,6 +5422,33 @@ struct MainContentView: View {
             return f.contains(".tf") || f.contains("dockerfile") || f.contains("cloudformation")
         }
 
+        if lowTitle.contains("隠し文字") || lowTitle.contains("trojan source") || lowTitle.contains("bidi")
+            || lowTitle.contains("unicode tags") || lowTitle.contains("aiルール") || lowTitle.contains("ai ルール") {
+            return isEnglish
+                ? [
+                    "Inspect the raw characters/hex bytes on the flagged line and verify whether the invisible or BiDi control characters were intentionally added.",
+                    "Remove any hidden instructions or BiDi override characters immediately (or replace with explicit ASCII `\\uXXXX` escape sequences if required for unit tests).",
+                    "Review the commit history and author for this change to confirm no supply-chain or prompt-injection tampering occurred."
+                ]
+                : [
+                    "該当行の生の文字・バイト列を確認し、不可視文字や BiDi 制御文字が意図せず混入していないか精査してください。",
+                    "不正な隠し指示や BiDi 制御文字は即座に除去してください（テスト用データの場合は `\\u2066` のような ASCII エスケープ表記へ置換してください）。",
+                    "該当コミットの差分・作成者を確認し、改ざんやプロンプトインジェクションの痕跡がないか点検してください。"
+                ]
+        }
+        if lowTitle.contains("[yara]") || lowTitle.contains("マルウェア") || lowTitle.contains("malware") || lowTitle.contains("mal-") {
+            return isEnglish
+                ? [
+                    "Quarantine or remove the flagged malicious file / package immediately and verify whether it was executed in CI or production.",
+                    "Audit recent git commits, build artifacts, and runtime logs for signs of unauthorized access or exfiltration.",
+                    "If confirmed as a false positive (e.g., security test fixture), document the justification or exclude the test fixture path."
+                ]
+                : [
+                    "検出されたファイル／パッケージを即座に隔離・削除し、CI や本番環境で実行されていないか確認してください。",
+                    "直近の Git コミット履歴・ビルド成果物・実行ログを確認し、不正アクセスや情報流出の痕跡がないか調査してください。",
+                    "セキュリティテスト用の検体等で誤検知と確認できた場合は、その旨を記録しテストフィクスチャを整理してください。"
+                ]
+        }
         if group.tier == "P0" || lowTitle.contains("secret") || lowTitle.contains("シークレット")
             || lowTitle.contains("gitleaks") || lowTitle.contains("trufflehog") || lowTitle.contains("credential") {
             return isEnglish

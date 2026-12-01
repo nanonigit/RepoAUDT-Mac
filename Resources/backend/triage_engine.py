@@ -395,6 +395,17 @@ def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = N
 
     # (A) P0: Malware, verified active secrets, provider-specific secrets, generic gitleaks
     if item.get("is_malware") or str(item.get("category") or "").lower() == "malware" or "マルウェアパッケージ検出" in title:
+        if scanner == "ai-backdoor-audit" or rule_id in (
+            "trojan-source-bidi-override",
+            "invisible-unicode-tag-smuggling",
+            "zero-width-obfuscation",
+            "ai-rules-file-backdoor",
+        ) or "隠し文字" in title or "trojan source" in title.lower():
+            evidence.append("Hidden Unicode / AI Backdoor")
+            return _finish("P0", "隠し文字・AIルールバックドア検知 — 偽装コードや不正指示の即時確認・除去が必要", "high")
+        if scanner == "yara" or "yara" in rule_id or "[yara]" in title.lower():
+            evidence.append("YARA Malware Signature")
+            return _finish("P0", "YARA マルウェア検知 — WebShell / マイナー / バックドア疑いの即時隔離・確認が必要", "high")
         evidence.append("OpenSSF MAL-*")
         return _finish("P0", "OpenSSF Malicious Package (MAL-*) — 即時アンインストール・侵害調査が必要", "high")
 
