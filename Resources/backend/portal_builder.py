@@ -8994,13 +8994,9 @@ def build_portal_html(data, is_shareable=False):
             <button type="button" data-quick-tier="P2" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P2' ? '#eab308' : 'var(--workspace-border)'};background:${p2Cnt>0 ? (ts.tier==='P2' ? 'rgba(234,179,8,0.28)' : 'rgba(234,179,8,0.12)') : 'var(--workspace-surface)'};color:${p2Cnt>0 ? '#facc15' : 'var(--workspace-muted)'};font-weight:700;">P2 (${p2Cnt})</button>
             <button type="button" data-quick-tier="P3" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P3' ? '#38bdf8' : 'var(--workspace-border)'};background:${p3Cnt>0 ? (ts.tier==='P3' ? 'rgba(56,189,248,0.26)' : 'rgba(56,189,248,0.12)') : 'var(--workspace-surface)'};color:${p3Cnt>0 ? '#38bdf8' : 'var(--workspace-muted)'};font-weight:700;">P3 (${p3Cnt})</button>
           </div>
-          <details id="repo-risk-trend-panel" ${(typeof safeStorageGet !== 'function' || safeStorageGet('repoaudt_repo_trend_open') !== '0') ? 'open' : ''} ontoggle="if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_repo_trend_open', this.open ? '1' : '0')" style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 14px;">
+          <details id="repo-risk-trend-panel" ${(typeof safeStorageGet === 'function' && safeStorageGet('repoaudt_repo_trend_open') === '1') ? 'open' : ''} ontoggle="if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_repo_trend_open', this.open ? '1' : '0')" style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 14px;">
             <summary style="cursor: pointer; font-weight: 700; font-size: 0.88rem;">📈 ${en ? 'Repository Risk Score Trend' : 'このリポジトリのリスクスコア推移'}</summary>
             <div id="repo-risk-trend-body" style="margin-top: 10px; font-size: 0.82rem; color: var(--workspace-muted);">${en ? 'Loading trend…' : '推移を読み込み中…'}</div>
-          </details>
-          <details id="aspm-portfolio-panel" ${(ts.aspmOpen || (typeof safeStorageGet === 'function' && safeStorageGet('repoaudt_aspm_open') === '1')) ? 'open' : ''} style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 14px;">
-            <summary style="cursor: pointer; font-weight: 700; font-size: 0.88rem;">📊 ${en ? 'ASPM Portfolio, Coverage Matrix & Risk Trend' : 'ASPM 組織ポートフォリオ（資産カバレッジ行列・リスク推移）'}</summary>
-            <div id="aspm-portfolio-body" style="margin-top: 10px; font-size: 0.82rem; color: var(--workspace-muted);">${en ? 'Loading ASPM portfolio…' : 'ASPM ポートフォリオを読み込み中…'}</div>
           </details>
 
           ${enrichedIssues.length > 0 ? `
@@ -9133,14 +9129,17 @@ def build_portal_html(data, is_shareable=False):
                 : '';
               const fpAttr = encodeURIComponent(String(issue._fp));
               return `<details class="audit-issue" data-fp="${fpAttr}" ${ts.selectedFp === issue._fp ? 'open' : ''}>
-                <summary>
-                  ${tierTag}${confLabel}
-                  ${catTag}${kevTag}${epssTag}${newTag}${reachTag}${updTag}${evChips}
-                  <div class="issue-heading">
-                    <div class="issue-title">${escapeHtml((en && issue.title_en) || issue.title || (en ? 'Review finding' : '確認事項'))}</div>
-                    <div class="issue-path">${escapeHtml(file || (en ? 'Location not recorded' : '場所未記録'))}${findingShortDate ? ` · <span title="${escapeHtml(String(findingRawDate))}">📅 ${escapeHtml(findingShortDate)}</span>` : ''}${issue.priority_reason ? ` · ${escapeHtml(issue.priority_reason)}` : ''}</div>
+                <summary style="display: flex; align-items: flex-start; gap: 12px;">
+                  <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px;">
+                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+                      ${tierTag}${catTag}${kevTag}${epssTag}${newTag}${updTag}${confLabel}${reachTag}${evChips}
+                    </div>
+                    <div class="issue-heading" style="min-width: 0; width: 100%;">
+                      <div class="issue-title">${escapeHtml((en && issue.title_en) || issue.title || (en ? 'Review finding' : '確認事項'))}</div>
+                      <div class="issue-path">${escapeHtml(file || (en ? 'Location not recorded' : '場所未記録'))}${findingShortDate ? ` · <span title="${escapeHtml(String(findingRawDate))}">📅 ${escapeHtml(findingShortDate)}</span>` : ''}${issue.priority_reason ? ` · ${escapeHtml(issue.priority_reason)}` : ''}</div>
+                    </div>
                   </div>
-                  <button type="button" class="table-view-btn" data-open-drawer="${fpAttr}" style="margin-left: auto; font-size: 0.78rem; flex-shrink: 0;">${en ? 'Details →' : '詳細パネル →'}</button>
+                  <button type="button" class="table-view-btn" data-open-drawer="${fpAttr}" style="margin-left: auto; font-size: 0.78rem; flex-shrink: 0; white-space: nowrap;">${en ? 'Details →' : '詳細パネル →'}</button>
                 </summary>
                 <div class="issue-body">
                   ${findingSourceControls(repo, issue, file)}

@@ -193,11 +193,12 @@ struct MainContentView: View {
     @State private var threatFeedShowAll = false
     @State private var showRiskTrendReasons = false
     @State private var showAspmLegend = false
-    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos,aspm,audit_scope"
+    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos,audit_scope"
     @AppStorage("revocationCardCollapsed") private var revocationCardCollapsed = false
     @AppStorage("monitorUpdatesCardCollapsed") private var monitorUpdatesCardCollapsed = false
     @AppStorage("remediationTrackerCardCollapsed") private var remediationTrackerCardCollapsed = true
     @State private var remediationTrackerTab = "pending"
+    @State private var showPriorityRepoCoverage = false
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -1827,6 +1828,7 @@ struct MainContentView: View {
                                             english ? "Slack Digest" : "Slack共有サマリー",
                                             systemImage: "text.bubble"
                                         )
+                                        .foregroundStyle(.primary)
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
@@ -1839,16 +1841,33 @@ struct MainContentView: View {
                                             english ? "Export PDF" : "PDF報告書",
                                             systemImage: "doc.richtext"
                                         )
+                                        .foregroundStyle(.primary)
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
                                     .disabled(copyingHighRiskReport || !backend.isReady)
                                 }
                                 Button {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        showPriorityRepoCoverage.toggle()
+                                    }
+                                } label: {
+                                    Label(
+                                        english ? "Coverage" : "カバレッジ詳細",
+                                        systemImage: showPriorityRepoCoverage ? "checkmark.square.fill" : "square.grid.2x2"
+                                    )
+                                    .foregroundStyle(showPriorityRepoCoverage ? SemanticColors.role("actionText") : .primary)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button {
                                     showPage(.audit)
                                 } label: {
                                     Label(english ? "Open Audit List" : "監査結果一覧を見る", systemImage: "arrow.right.circle")
+                                        .foregroundStyle(.primary)
                                 }
+                                .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
                         } content: {
@@ -1883,7 +1902,7 @@ struct MainContentView: View {
                             } else {
                                 VStack(spacing: 0) {
                                     ForEach(topRisk) { repo in
-                                        repositoryRow(repo)
+                                        repositoryRow(repo, showCoverage: showPriorityRepoCoverage)
                                         if repo.id != topRisk.last?.id { Divider().padding(.leading, 48) }
                                     }
                                 }
@@ -2046,7 +2065,7 @@ struct MainContentView: View {
     }
 
     private var orderedDashboardSections: [String] {
-        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend", "priority_repos", "aspm", "audit_scope"]
+        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend", "priority_repos", "audit_scope"]
         let parsed = dashboardSectionOrderRaw.split(separator: ",").map(String.init).filter { defaults.contains($0) }
         let missing = defaults.filter { !parsed.contains($0) }
         return parsed + missing
@@ -2193,9 +2212,9 @@ struct MainContentView: View {
         let liveOrgAvg = aspmRepos.isEmpty ? 0 : Int((Double(aspmRepos.reduce(0) { $0 + $1.riskScore }) / Double(aspmRepos.count)).rounded())
         let latest = pts.last
         let prev = pts.count >= 2 ? pts[pts.count - 2] : nil
-        let latestScore = latest?.orgRiskScore ?? liveOrgAvg
+        let latestScore = aspmRepos.isEmpty ? (latest?.orgRiskScore ?? 0) : liveOrgAvg
         let latestColor = riskScoreColor(latestScore)
-        let scoreDelta = prev.flatMap { p in latest?.orgRiskScore.map { $0 - (p.orgRiskScore ?? p.riskScore) } } ?? 0
+        let scoreDelta = prev.flatMap { p in latestScore - (p.orgRiskScore ?? p.riskScore) } ?? 0
         let avgScore = pts.isEmpty ? liveOrgAvg : pts.reduce(0) { $0 + ($1.orgRiskScore ?? $1.riskScore) } / pts.count
         let totalNew = pts.reduce(0) { $0 + $1.newCount }
         let totalResolved = pts.reduce(0) { $0 + $1.resolvedCount }
@@ -2730,78 +2749,118 @@ struct MainContentView: View {
         }
     }
 
-    private func repositoryRow(_ repo: WorkspaceRepository) -> some View {
+    private func repositoryRow(_ repo: WorkspaceRepository, showCoverage: Bool = false) -> some View {
         let aspm = aspmRepos.first(where: { $0.id == repo.id || $0.repo == repo.name })
-        return HStack(spacing: 12) {
-            Button {
-                selection = ["repo:" + repo.id]
-                coordinator.page = .audit
-                coordinator.send("repository", value: repo.id)
-                coordinator.send("page", value: WorkspacePage.audit.command)
-            } label: {
-                HStack(spacing: 14) {
-                    Image(systemName: "folder").font(.title3).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(repo.name).font(.body.weight(.medium)).lineLimit(1)
-                        HStack(spacing: 6) {
-                            Text(repo.commit.isEmpty ? (english ? "Commit not recorded" : "コミット未記録") : String(repo.commit.prefix(10)))
-                            Text("·")
-                            if let analyzedLabel = formattedAnalysisDate(repo.analyzedAt) {
-                                Text(english ? "Analyzed: \(analyzedLabel)" : "解析日時: \(analyzedLabel)")
-                            } else if let ghUpdated = formattedAnalysisDate(repo.updatedAt) {
-                                Text(english ? "Analysis date not recorded (GitHub updated: \(ghUpdated))" : "解析日時未記録 (GitHub更新: \(ghUpdated))")
-                            } else {
-                                Text(english ? "Analysis date not recorded" : "解析日時未記録")
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Button {
+                    selection = ["repo:" + repo.id]
+                    coordinator.page = .audit
+                    coordinator.send("repository", value: repo.id)
+                    coordinator.send("page", value: WorkspacePage.audit.command)
+                } label: {
+                    HStack(spacing: 12) {
+                        if let aspm {
+                            let gateTint: Color = {
+                                switch aspm.releaseGate {
+                                case "BLOCK": return SemanticColors.tierColor("P0")
+                                case "WARN": return SemanticColors.tierColor("P1")
+                                default: return SemanticColors.role("successText")
+                                }
+                            }()
+                            Text(aspm.releaseGate)
+                                .font(.caption2.monospaced().bold())
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .frame(minWidth: 50)
+                                .background(gateTint.opacity(0.16), in: Capsule())
+                                .foregroundStyle(gateTint)
+                        } else {
+                            Image(systemName: "folder").font(.title3).foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(repo.name).font(.body.weight(.medium)).lineLimit(1)
+                                if let aspm {
+                                    Text("Risk \(aspm.riskScore)")
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(riskScoreColor(aspm.riskScore))
+                                }
+                            }
+                            HStack(spacing: 6) {
+                                Text(repo.commit.isEmpty ? (english ? "Commit not recorded" : "コミット未記録") : String(repo.commit.prefix(10)))
+                                Text("·")
+                                if let analyzedLabel = formattedAnalysisDate(repo.analyzedAt) {
+                                    Text(english ? "Analyzed: \(analyzedLabel)" : "解析日時: \(analyzedLabel)")
+                                } else if let ghUpdated = formattedAnalysisDate(repo.updatedAt) {
+                                    Text(english ? "Analysis date not recorded (GitHub updated: \(ghUpdated))" : "解析日時未記録 (GitHub更新: \(ghUpdated))")
+                                } else {
+                                    Text(english ? "Analysis date not recorded" : "解析日時未記録")
+                                }
+                            }
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 10)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if let aspm, (aspm.p0 + aspm.p1 + aspm.p2 + aspm.p3) > 0 {
+                    HStack(spacing: 6) {
+                        if aspm.p0 > 0 {
+                            savedAnalysisTierPill(label: "P0", count: aspm.p0, color: SemanticColors.tierColor("P0")) {
+                                openDrilldown(tier: "P0", diagramId: repo.id, title: "\(repo.name) — P0")
                             }
                         }
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        if aspm.p1 > 0 {
+                            savedAnalysisTierPill(label: "P1", count: aspm.p1, color: SemanticColors.tierColor("P1")) {
+                                openDrilldown(tier: "P1", diagramId: repo.id, title: "\(repo.name) — P1")
+                            }
+                        }
+                        if aspm.p2 > 0 {
+                            savedAnalysisTierPill(label: "P2", count: aspm.p2, color: SemanticColors.tierColor("P2")) {
+                                openDrilldown(tier: "P2", diagramId: repo.id, title: "\(repo.name) — P2")
+                            }
+                        }
+                        if aspm.p3 > 0 {
+                            savedAnalysisTierPill(label: "P3", count: aspm.p3, color: SemanticColors.tierColor("P3")) {
+                                openDrilldown(tier: "P3", diagramId: repo.id, title: "\(repo.name) — P3")
+                            }
+                        }
                     }
-                    Spacer(minLength: 10)
+                } else {
+                    Label(english ? "\(repo.findings) findings" : "指摘 \(repo.findings)件",
+                          systemImage: SemanticColors.severitySymbol(repo.severity))
+                        .font(.callout).foregroundStyle(SemanticColors.severityColor(repo.severity))
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
-            if let aspm, (aspm.p0 + aspm.p1 + aspm.p2 + aspm.p3) > 0 {
-                HStack(spacing: 6) {
-                    if aspm.p0 > 0 {
-                        savedAnalysisTierPill(label: "P0", count: aspm.p0, color: Color(red: 0.92, green: 0.24, blue: 0.28)) {
-                            openDrilldown(tier: "P0", diagramId: repo.id, title: "\(repo.name) — P0")
-                        }
-                    }
-                    if aspm.p1 > 0 {
-                        savedAnalysisTierPill(label: "P1", count: aspm.p1, color: .orange) {
-                            openDrilldown(tier: "P1", diagramId: repo.id, title: "\(repo.name) — P1")
-                        }
-                    }
-                    if aspm.p2 > 0 {
-                        savedAnalysisTierPill(label: "P2", count: aspm.p2, color: .yellow) {
-                            openDrilldown(tier: "P2", diagramId: repo.id, title: "\(repo.name) — P2")
-                        }
-                    }
-                    if aspm.p3 > 0 {
-                        savedAnalysisTierPill(label: "P3", count: aspm.p3, color: SemanticColors.role("infoText")) {
-                            openDrilldown(tier: "P3", diagramId: repo.id, title: "\(repo.name) — P3")
-                        }
-                    }
+                Button {
+                    selection = ["repo:" + repo.id]
+                    coordinator.page = .audit
+                    coordinator.send("repository", value: repo.id)
+                    coordinator.send("page", value: WorkspacePage.audit.command)
+                } label: {
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
-            } else {
-                Label(english ? "\(repo.findings) findings" : "指摘 \(repo.findings)件",
-                      systemImage: SemanticColors.severitySymbol(repo.severity))
-                    .font(.callout).foregroundStyle(SemanticColors.severityColor(repo.severity))
+                .buttonStyle(.plain)
             }
 
-            Button {
-                selection = ["repo:" + repo.id]
-                coordinator.page = .audit
-                coordinator.send("repository", value: repo.id)
-                coordinator.send("page", value: WorkspacePage.audit.command)
-            } label: {
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            if showCoverage, let aspm, !aspm.coverageCompact.isEmpty {
+                HStack(spacing: 8) {
+                    Text(english ? "Coverage:" : "監査カバレッジ:")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Text(aspm.coverageCompact)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.leading, 62)
             }
-            .buttonStyle(.plain)
         }
-        .padding(16)
+        .padding(14)
         .help(english ? "Open saved audit for \(repo.name)" : "\(repo.name) の監査結果を開く")
         .contextMenu {
             repositoryContextMenu(for: repo)

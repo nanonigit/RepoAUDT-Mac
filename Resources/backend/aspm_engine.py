@@ -207,13 +207,13 @@ def compute_risk_score(diagram: Dict[str, Any]) -> Dict[str, Any]:
         if it.get("is_new"):
             counts["new"] += 1
 
-    raw_points = (
-        counts["P0"] * 30
-        + counts["P1"] * 12
-        + counts["P2"] * 4
-        + counts["P3"] * 1
-        + counts["kev"] * 15
-    )
+    # Tier-budgeted scoring so P2/P3 volume cannot saturate the 0-100 cap and hide P0/P1 fixes.
+    p0_pts = min(50, counts["P0"] * 22)
+    p1_pts = min(30, counts["P1"] * 7)
+    p2_pts = min(15, int(round(counts["P2"] * 0.6)))
+    p3_pts = min(5, int(round(counts["P3"] * 0.25)))
+    kev_pts = min(15, counts["kev"] * 15)
+    raw_points = p0_pts + p1_pts + p2_pts + p3_pts + kev_pts
     weighted = raw_points * weight
 
     posture = diagram.get("github_posture") if isinstance(diagram.get("github_posture"), dict) else {}
