@@ -2581,8 +2581,9 @@ def append_scan_history_snapshot(
             "repo_delta": repo_delta,
         }
         history.append(snapshot)
-        if len(history) > MAX_SCAN_HISTORY:
-            history = history[-MAX_SCAN_HISTORY:]
+        cap = MAX_SCAN_HISTORY if history_file is not None else 2000
+        if len(history) > cap:
+            history = history[-cap:]
         _write_json_atomic(target, history)
         return history
 

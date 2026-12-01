@@ -201,6 +201,7 @@ struct MainContentView: View {
     @State private var threatFeedPageIndex = 0
     @State private var showRiskTrendReasons = false
     @AppStorage("riskTrendChartMode") private var riskTrendChartMode = "p0p1_count"
+    @AppStorage("riskTrendRange") private var riskTrendRangeRaw = "1d"
     @State private var showAspmLegend = false
     @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "kpi,details"
     @AppStorage("dashboardDetailTab") private var dashboardDetailTab = "remediation"
@@ -2235,26 +2236,70 @@ struct MainContentView: View {
             resolvedCount: 0
         )
 
+        let selectedRange = RiskTrendRange(rawValue: riskTrendRangeRaw) ?? .oneDay
+        let windowEnd = Date()
+        let windowStart = windowEnd.addingTimeInterval(-selectedRange.durationSeconds)
+        let windowSpan = max(1.0, windowEnd.timeIntervalSince(windowStart))
+
         let orgHistory = aspmHistory.filter { $0.orgRiskScore != nil }
         let reasonPts = Array(orgHistory.suffix(20))
 
         let modePts: [AspmHistoryPoint] = {
-            if riskTrendChartMode == "risk_score" {
-                var arr = Array(orgHistory.suffix(20))
-                if !aspmRepos.isEmpty, arr.last?.orgRiskScore != liveOrgAvg {
-                    arr.append(livePoint)
-                    if arr.count > 20 { arr = Array(arr.suffix(20)) }
-                }
-                return arr
-            } else {
-                var arr = Array(aspmHistory.filter { $0.orgP0Count != nil && $0.orgP1Count != nil }.suffix(20))
-                if !aspmRepos.isEmpty, (arr.last?.orgP0Count != p0Total || arr.last?.orgP1Count != p1Total) {
-                    arr.append(livePoint)
-                    if arr.count > 20 { arr = Array(arr.suffix(20)) }
-                }
-                return arr
+            let base: [AspmHistoryPoint] = riskTrendChartMode == "risk_score"
+                ? orgHistory
+                : aspmHistory.filter { $0.orgP0Count != nil && $0.orgP1Count != nil }
+            let dated: [(Date, AspmHistoryPoint)] = base.compactMap { pt in
+                guard let dt = pt.parsedDate else { return nil }
+                return (dt, pt)
+            }.sorted { $0.0 < $1.0 }
+
+            var inWindow: [AspmHistoryPoint] = dated.filter { $0.0 >= windowStart }.map(\.1)
+            // Carry forward the latest snapshot before windowStart so the line spans from left edge when older history exists
+            if let prior = dated.last(where: { $0.0 < windowStart })?.1 {
+                let isoFmt = ISO8601DateFormatter()
+                let anchored = AspmHistoryPoint(
+                    id: "anchor-\(prior.id)",
+                    timestamp: isoFmt.string(from: windowStart),
+                    repo: prior.repo,
+                    riskScore: prior.riskScore,
+                    repoRiskScore: prior.repoRiskScore,
+                    orgRiskScore: prior.orgRiskScore,
+                    orgP0Count: prior.orgP0Count,
+                    orgP1Count: prior.orgP1Count,
+                    orgP2Count: prior.orgP2Count,
+                    orgP3Count: prior.orgP3Count,
+                    orgP01Pct: prior.orgP01Pct,
+                    repoDelta: 0,
+                    p0Count: prior.p0Count,
+                    p1Count: prior.p1Count,
+                    newCount: 0,
+                    resolvedCount: 0
+                )
+                inWindow.insert(anchored, at: 0)
             }
+            if !aspmRepos.isEmpty {
+                inWindow.append(livePoint)
+            }
+            // Downsample gracefully if there are very many snapshots in a long range
+            if inWindow.count > 120 {
+                let step = Double(inWindow.count - 1) / 119.0
+                var sampled: [AspmHistoryPoint] = []
+                for i in 0..<120 {
+                    let idx = min(inWindow.count - 1, Int((Double(i) * step).rounded()))
+                    sampled.append(inWindow[idx])
+                }
+                return sampled
+            }
+            return inWindow
         }()
+
+        let xForPoint: (AspmHistoryPoint, Int, CGFloat, CGFloat) -> CGFloat = { pt, idx, pad, usableW in
+            if let dt = pt.parsedDate {
+                let frac = min(1.0, max(0.0, dt.timeIntervalSince(windowStart) / windowSpan))
+                return pad + usableW * CGFloat(frac)
+            }
+            return pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+        }
 
         let latestScore = aspmRepos.isEmpty ? (reasonPts.last?.orgRiskScore ?? 0) : liveOrgAvg
         let latestColor = riskScoreColor(latestScore)
@@ -2297,12 +2342,18 @@ struct MainContentView: View {
             return "\(Int(v.rounded()))"
         }
 
-        let firstLabel = modePts.first?.shortTimestamp ?? ""
-        let midLabel = modePts.count >= 3 ? modePts[modePts.count / 2].shortTimestamp : ""
-        let lastLabel = modePts.last?.shortTimestamp ?? ""
+        let axisDateFormatter: DateFormatter = {
+            let fmt = DateFormatter()
+            fmt.dateFormat = selectedRange.axisDateFormat
+            return fmt
+        }()
+        let windowMid = windowStart.addingTimeInterval(windowSpan / 2.0)
+        let firstLabel = axisDateFormatter.string(from: windowStart)
+        let midLabel = axisDateFormatter.string(from: windowMid)
+        let lastLabel = axisDateFormatter.string(from: windowEnd)
 
         GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     if riskTrendChartMode == "p0p1_count" {
                         HStack(spacing: 10) {
@@ -2337,6 +2388,26 @@ struct MainContentView: View {
 
                     Spacer()
 
+                    HStack(spacing: 3) {
+                        ForEach(RiskTrendRange.allCases) { r in
+                            let isSelected = r == selectedRange
+                            Button {
+                                riskTrendRangeRaw = r.rawValue
+                            } label: {
+                                Text(r.label(english: english))
+                                    .font(.system(size: 10, weight: isSelected ? .bold : .medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        isSelected ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 5)
+                                    )
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
                     Picker("", selection: $riskTrendChartMode) {
                         Text(english ? "P0 / P1 Count" : "P0 / P1 件数").tag("p0p1_count")
                         Text(english ? "P0+P1 %" : "P0+P1 割合 (%)").tag("p0p1_pct")
@@ -2344,7 +2415,7 @@ struct MainContentView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 310)
+                    .frame(width: 300)
                 }
 
                 HStack(alignment: .center, spacing: 20) {
@@ -2407,7 +2478,7 @@ struct MainContentView: View {
                                         // P1 Area + Line
                                         Path { path in
                                             for (idx, pt) in modePts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let x = xForPoint(pt, idx, pad, usableW)
                                                 let val = Double(pt.orgP1Count ?? 0)
                                                 let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
                                                 let y = pad + usableH * CGFloat(1.0 - norm)
@@ -2418,14 +2489,19 @@ struct MainContentView: View {
                                                     path.addLine(to: CGPoint(x: x, y: y))
                                                 }
                                             }
-                                            path.addLine(to: CGPoint(x: w - pad, y: h - pad))
+                                            if let firstPt = modePts.first, let lastPt = modePts.last {
+                                                let xEnd = xForPoint(lastPt, modePts.count - 1, pad, usableW)
+                                                path.addLine(to: CGPoint(x: xEnd, y: h - pad))
+                                                let xStart = xForPoint(firstPt, 0, pad, usableW)
+                                                path.addLine(to: CGPoint(x: xStart, y: h - pad))
+                                            }
                                             path.closeSubpath()
                                         }
                                         .fill(LinearGradient(colors: [p1Color.opacity(0.18), p1Color.opacity(0.01)], startPoint: .top, endPoint: .bottom))
 
                                         Path { path in
                                             for (idx, pt) in modePts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let x = xForPoint(pt, idx, pad, usableW)
                                                 let val = Double(pt.orgP1Count ?? 0)
                                                 let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
                                                 let y = pad + usableH * CGFloat(1.0 - norm)
@@ -2438,7 +2514,7 @@ struct MainContentView: View {
                                         // P0 Area + Line
                                         Path { path in
                                             for (idx, pt) in modePts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let x = xForPoint(pt, idx, pad, usableW)
                                                 let val = Double(pt.orgP0Count ?? 0)
                                                 let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
                                                 let y = pad + usableH * CGFloat(1.0 - norm)
@@ -2449,14 +2525,19 @@ struct MainContentView: View {
                                                     path.addLine(to: CGPoint(x: x, y: y))
                                                 }
                                             }
-                                            path.addLine(to: CGPoint(x: w - pad, y: h - pad))
+                                            if let firstPt = modePts.first, let lastPt = modePts.last {
+                                                let xEnd = xForPoint(lastPt, modePts.count - 1, pad, usableW)
+                                                path.addLine(to: CGPoint(x: xEnd, y: h - pad))
+                                                let xStart = xForPoint(firstPt, 0, pad, usableW)
+                                                path.addLine(to: CGPoint(x: xStart, y: h - pad))
+                                            }
                                             path.closeSubpath()
                                         }
                                         .fill(LinearGradient(colors: [p0Color.opacity(0.24), p0Color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
 
                                         Path { path in
                                             for (idx, pt) in modePts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let x = xForPoint(pt, idx, pad, usableW)
                                                 let val = Double(pt.orgP0Count ?? 0)
                                                 let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
                                                 let y = pad + usableH * CGFloat(1.0 - norm)
@@ -2467,7 +2548,7 @@ struct MainContentView: View {
                                         .stroke(p0Color, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
 
                                         ForEach(Array(modePts.enumerated()), id: \.offset) { idx, pt in
-                                            let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                            let x = xForPoint(pt, idx, pad, usableW)
                                             let isLast = idx == modePts.count - 1
                                             let y1 = pad + usableH * CGFloat(1.0 - min(1.0, max(0.0, (Double(pt.orgP1Count ?? 0) - minAxisD) / axisSpanD)))
                                             let y0 = pad + usableH * CGFloat(1.0 - min(1.0, max(0.0, (Double(pt.orgP0Count ?? 0) - minAxisD) / axisSpanD)))
@@ -2484,7 +2565,7 @@ struct MainContentView: View {
                                         let strokeColor = riskTrendChartMode == "p0p1_pct" ? p0Color : latestColor
                                         Path { path in
                                             for (idx, pt) in modePts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let x = xForPoint(pt, idx, pad, usableW)
                                                 let val = riskTrendChartMode == "p0p1_pct"
                                                     ? (pt.orgP01Pct ?? 0.0)
                                                     : Double(pt.orgRiskScore ?? pt.riskScore)
@@ -2497,7 +2578,12 @@ struct MainContentView: View {
                                                     path.addLine(to: CGPoint(x: x, y: y))
                                                 }
                                             }
-                                            path.addLine(to: CGPoint(x: w - pad, y: h - pad))
+                                            if let firstPt = modePts.first, let lastPt = modePts.last {
+                                                let xEnd = xForPoint(lastPt, modePts.count - 1, pad, usableW)
+                                                path.addLine(to: CGPoint(x: xEnd, y: h - pad))
+                                                let xStart = xForPoint(firstPt, 0, pad, usableW)
+                                                path.addLine(to: CGPoint(x: xStart, y: h - pad))
+                                            }
                                             path.closeSubpath()
                                         }
                                         .fill(
@@ -2510,7 +2596,7 @@ struct MainContentView: View {
 
                                         Path { path in
                                             for (idx, pt) in modePts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let x = xForPoint(pt, idx, pad, usableW)
                                                 let val = riskTrendChartMode == "p0p1_pct"
                                                     ? (pt.orgP01Pct ?? 0.0)
                                                     : Double(pt.orgRiskScore ?? pt.riskScore)
@@ -2523,7 +2609,7 @@ struct MainContentView: View {
                                         .stroke(strokeColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
 
                                         ForEach(Array(modePts.enumerated()), id: \.offset) { idx, pt in
-                                            let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                            let x = xForPoint(pt, idx, pad, usableW)
                                             let val = riskTrendChartMode == "p0p1_pct"
                                                 ? (pt.orgP01Pct ?? 0.0)
                                                 : Double(pt.orgRiskScore ?? pt.riskScore)
@@ -7304,16 +7390,68 @@ private struct AspmHistoryPoint: Identifiable {
     let newCount: Int
     let resolvedCount: Int
 
-    var shortTimestamp: String {
-        if timestamp == "LIVE" { return "現在" }
-        guard !timestamp.isEmpty else { return "-" }
+    var parsedDate: Date? {
+        if timestamp == "LIVE" { return Date() }
+        guard !timestamp.isEmpty else { return nil }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = iso.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp)
-        guard let date else { return String(timestamp.prefix(16)) }
+        if let d = iso.date(from: timestamp) { return d }
+        return ISO8601DateFormatter().date(from: timestamp)
+    }
+
+    var shortTimestamp: String {
+        if timestamp == "LIVE" { return "現在" }
+        guard let date = parsedDate else { return timestamp.isEmpty ? "-" : String(timestamp.prefix(16)) }
         let fmt = DateFormatter()
         fmt.dateFormat = "MM/dd HH:mm"
         return fmt.string(from: date)
+    }
+}
+
+private enum RiskTrendRange: String, CaseIterable, Identifiable {
+    case oneYear = "1y"
+    case sixMonths = "6m"
+    case threeMonths = "3m"
+    case oneMonth = "1m"
+    case twoWeeks = "2w"
+    case oneWeek = "1w"
+    case threeDays = "3d"
+    case oneDay = "1d"
+
+    var id: String { rawValue }
+
+    var durationSeconds: TimeInterval {
+        switch self {
+        case .oneYear: return 365 * 86400
+        case .sixMonths: return 180 * 86400
+        case .threeMonths: return 90 * 86400
+        case .oneMonth: return 30 * 86400
+        case .twoWeeks: return 14 * 86400
+        case .oneWeek: return 7 * 86400
+        case .threeDays: return 3 * 86400
+        case .oneDay: return 86400
+        }
+    }
+
+    var axisDateFormat: String {
+        switch self {
+        case .oneYear, .sixMonths: return "yyyy/MM"
+        case .threeMonths, .oneMonth, .twoWeeks, .oneWeek: return "MM/dd"
+        case .threeDays, .oneDay: return "MM/dd HH:mm"
+        }
+    }
+
+    func label(english: Bool) -> String {
+        switch self {
+        case .oneYear: return english ? "1Y" : "1年"
+        case .sixMonths: return english ? "6M" : "6ヶ月"
+        case .threeMonths: return english ? "3M" : "3ヶ月"
+        case .oneMonth: return english ? "1M" : "1ヶ月"
+        case .twoWeeks: return english ? "2W" : "2週間"
+        case .oneWeek: return english ? "1W" : "1週間"
+        case .threeDays: return english ? "3D" : "3日"
+        case .oneDay: return english ? "1D" : "1日"
+        }
     }
 }
 

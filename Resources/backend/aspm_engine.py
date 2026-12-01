@@ -303,5 +303,5 @@ def build_aspm_portfolio(
     return {
         "repos": repos,
         "policy": pol,
-        "history": list(history or [])[-90:],
+        "history": list(history or [])[-2000:],
     }
