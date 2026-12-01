@@ -2035,11 +2035,7 @@ struct MainContentView: View {
                                                 Text(auditDbUpdateNotice)
                                                     .font(.caption2.weight(.semibold))
                                                     .foregroundStyle(SemanticColors.role("successText"))
-                                            }
-                                            if !threatFeedFetchedAt.isEmpty {
-                                                Text(threatFeedFetchedAt)
-                                                    .font(.caption2.monospaced())
-                                                    .foregroundStyle(.tertiary)
+                                                    .lineLimit(1)
                                             }
                                             Button {
                                                 Task { await updateAllFeedsAndDatabases() }
@@ -2051,11 +2047,13 @@ struct MainContentView: View {
                                                     }
                                                 } else {
                                                     Label(english ? "Update Feeds & DB" : "フィード・DBを一括更新", systemImage: "arrow.clockwise")
+                                                        .lineLimit(1)
                                                         .foregroundStyle(.primary)
                                                 }
                                             }
                                             .buttonStyle(.bordered)
                                             .controlSize(.small)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .disabled(loadingThreatFeed || updatingAuditTarget != nil || !backend.isReady)
                                         }
                                         .padding(.bottom, 6)
