@@ -2338,6 +2338,11 @@ def run_llm_deep_vulnerability_audit_with_status(
         .replace("{{LANGUAGE_AND_FRAMEWORK}}", lang_fw)
         .replace("{{INFRA_AND_CICD}}", infra_cicd)
     )
+    if (os.environ.get("REPOAUDT_UI_LANG") or "").strip().lower().startswith("en"):
+        sys_prompt += (
+            "\n\n## Output Language Requirement\n"
+            "Write all JSON finding fields (`title`, `desc`, `workaround`, `verification`) strictly in clear, concise English."
+        )
     user_prompt = (
         f"Repository: {repo_name}\n"
         f"Available Diagram Nodes: {', '.join(comp_names)}\n\n"

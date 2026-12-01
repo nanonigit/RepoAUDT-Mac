@@ -909,7 +909,7 @@ struct MainContentView: View {
                                     .foregroundStyle(SemanticColors.role("successText"))
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
-                                        Text(rec.title)
+                                        Text(localizedFindingTitle(rec.title))
                                             .font(.subheadline.weight(.semibold))
                                             .lineLimit(2)
                                         Text(english ? "✓ Resolved" : "✓ 修正確認済")
@@ -995,7 +995,7 @@ struct MainContentView: View {
                                             riskGuideGroupID = (riskGuideGroupID == group.id) ? nil : group.id
                                         } label: {
                                             HStack(spacing: 5) {
-                                                Text(group.title)
+                                                Text(localizedFindingTitle(group.title))
                                                     .font(.subheadline.weight(.semibold))
                                                     .lineLimit(2)
                                                     .multilineTextAlignment(.leading)
@@ -1139,7 +1139,7 @@ struct MainContentView: View {
                                                             .foregroundStyle(.secondary)
                                                             .lineLimit(1)
                                                         if !item.reason.isEmpty {
-                                                            Text(item.reason)
+                                                            Text(localizedPriorityReason(item.reason))
                                                                 .font(.caption2)
                                                                 .foregroundStyle(.tertiary)
                                                                 .lineLimit(1)
@@ -1206,7 +1206,7 @@ struct MainContentView: View {
                                         riskGuideItemID = (riskGuideItemID == item.id) ? nil : item.id
                                     } label: {
                                         HStack(spacing: 5) {
-                                            Text(item.title)
+                                            Text(localizedFindingTitle(item.title))
                                                 .font(.subheadline.weight(.semibold))
                                                 .lineLimit(2)
                                                 .multilineTextAlignment(.leading)
@@ -1240,7 +1240,7 @@ struct MainContentView: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                 if !item.reason.isEmpty {
-                                    Text(item.reason)
+                                    Text(localizedPriorityReason(item.reason))
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
                                         .lineLimit(1)
@@ -4066,6 +4066,76 @@ struct MainContentView: View {
         }
     }
 
+    private func localizedFindingTitle(_ raw: String) -> String {
+        guard english else { return raw }
+        var s = raw
+        let exactReplacements: [(String, String)] = [
+            ("[GitHub Actions監査]", "[GitHub Actions Audit]"),
+            ("[シークレット漏洩検知]", "[Secret Leak]"),
+            ("[シークレット設定ファイル漏洩]", "[Credential File Leak]"),
+            ("[環境設定ファイルコミット]", "[Env Config Committed]"),
+            ("[隠し文字/マルウェア検知]", "[Hidden Unicode / Malware]"),
+            ("[隠し文字検知]", "[Hidden Unicode]"),
+            ("[AIルールバックドア検知]", "[AI Rules Backdoor]"),
+            ("[GEMINI_CLI AI監査]", "[Gemini CLI AI Audit]"),
+            ("[GEMINI_CLI監査]", "[Gemini CLI Audit]"),
+            ("[CLAUDE AI監査]", "[Claude AI Audit]"),
+            ("[OPENAI AI監査]", "[OpenAI AI Audit]"),
+            ("によるシェルインジェクションリスク", "shell injection risk"),
+            ("が平文でハードコードされています", "is hardcoded in plaintext"),
+            ("に認証情報が含まれたままコミットされています", "committed with embedded credentials"),
+            ("Trojan Source BiDi 制御文字が検出されました", "Trojan Source BiDi override character detected"),
+            ("不可視 Unicode Tags による隠し指示が検出されました", "Invisible Unicode Tags prompt smuggling detected"),
+            ("非同期 fetch 通信のタイムアウト制御 (AbortSignal) 追加", "Add AbortSignal timeout control to async fetch"),
+            ("の責務分離とテスト容易性向上", "module decomposition & testability improvement"),
+            ("認証情報を含む設定ファイルのコミット", "Config file committed with credentials"),
+            ("マルウェアパッケージ検出", "Malicious Package Detected"),
+        ]
+        for (ja, en) in exactReplacements {
+            s = s.replacingOccurrences(of: ja, with: en)
+        }
+        if let regex = try? NSRegularExpression(pattern: "肥大化モジュール \\((\\d+)行\\)") {
+            let range = NSRange(s.startIndex..., in: s)
+            s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "Oversized module ($1 lines)")
+        }
+        return s
+    }
+
+    private func localizedPriorityReason(_ raw: String) -> String {
+        guard english else { return raw }
+        if raw.contains("OpenSSF Malicious Package") {
+            return "OpenSSF Malicious Package (MAL-*) — immediate removal & compromise investigation required"
+        }
+        if raw.contains("隠し文字・AIルールバックドア検知") {
+            return "Hidden Unicode / AI rules backdoor detected — inspect & remove immediately"
+        }
+        if raw.contains("YARA マルウェア検知") {
+            return "YARA malware signature match — quarantine & investigate immediately"
+        }
+        if raw.contains("有効なシークレットキー") {
+            return "Active verified secret key — immediate revocation required"
+        }
+        if raw.contains("失効済みキー") {
+            return "Revoked secret key (history cleanup recommended)"
+        }
+        if raw.contains("汎用APIキー候補") {
+            return "Generic API key candidate (non-provider format — manual verification recommended)"
+        }
+        if raw.contains("実シークレット漏洩") {
+            return "Exposed plaintext secret / credential file — immediate revocation required"
+        }
+        if raw.contains("環境設定ファイルのGit管理") {
+            return "Environment config file tracked in Git (no secret detected — .gitignore recommended)"
+        }
+        if raw.contains("CISA KEV") {
+            return "CISA KEV actively exploited vulnerability — immediate patching required"
+        }
+        if raw.contains("高EPSS") || raw.contains("EPSS") {
+            return "High-EPSS / High-impact vulnerability — prioritize patching"
+        }
+        return raw
+    }
+
     private func resolvedTier(for item: ResolvedFindingSummary, repo: String) -> String {
         let badge = remediationIndexBadge(repo: repo, file: item.file, title: item.title)
         if badge.hasPrefix("P0") { return "P0" }
@@ -4322,7 +4392,7 @@ struct MainContentView: View {
                 .padding(.vertical, 1)
                 .background(tierTint.opacity(0.16), in: Capsule())
                 .foregroundStyle(tierTint)
-            Text(item.title)
+            Text(localizedFindingTitle(item.title))
                 .font(.caption)
                 .lineLimit(1)
             if !item.file.isEmpty {
@@ -4907,7 +4977,7 @@ struct MainContentView: View {
         }
 
         do {
-            var payload: [String: Any] = [:]
+            var payload: [String: Any] = ["lang": english ? "en" : "ja"]
             if force || tierLabel != nil { payload["force"] = true }
             if let t = tierLabel { payload["tier"] = t }
             let syncResp = try await requestJSON("/api/sync", body: payload)
@@ -6655,7 +6725,7 @@ struct MainContentView: View {
                                             .background(tierTint.opacity(0.18), in: Capsule())
                                             .foregroundStyle(tierTint)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(rec.title)
+                                            Text(localizedFindingTitle(rec.title))
                                                 .font(.caption.weight(.semibold))
                                                 .lineLimit(1)
                                             HStack(spacing: 8) {
@@ -6724,7 +6794,7 @@ struct MainContentView: View {
                                                 .foregroundStyle(badgeTint)
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(rec.title)
+                                            Text(localizedFindingTitle(rec.title))
                                                 .font(.caption.weight(.semibold))
                                                 .lineLimit(1)
                                             HStack(spacing: 8) {
@@ -7392,7 +7462,7 @@ struct MainContentView: View {
                                         .background(SemanticColors.role(rec.tier == "P0" ? "dangerText" : "warningText").opacity(0.18), in: Capsule())
                                         .foregroundStyle(SemanticColors.role(rec.tier == "P0" ? "dangerText" : "warningText"))
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(rec.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                        Text(localizedFindingTitle(rec.title)).font(.subheadline.weight(.semibold)).lineLimit(2)
                                         Text("\(rec.repo) · \(rec.file)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                                         HStack(spacing: 8) {
                                             let col: Color = rec.elapsedDays >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
@@ -7473,7 +7543,7 @@ struct MainContentView: View {
                                             .foregroundStyle(SemanticColors.role("successText"))
                                     }
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(rec.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                        Text(localizedFindingTitle(rec.title)).font(.subheadline.weight(.semibold)).lineLimit(2)
                                         Text("\(rec.repo) · \(rec.file)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                                         if let sha = rec.resolvedCommit, !sha.isEmpty {
                                             Text(english ? "Verified fixed at commit \(sha)" : "コミット \(sha) で解消を確認")

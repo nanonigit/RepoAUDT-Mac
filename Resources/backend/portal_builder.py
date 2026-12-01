@@ -9149,6 +9149,48 @@ def build_portal_html(data, is_shareable=False):
               const updTag = issue.update_type
                 ? `<span class="issue-severity ${issue.update_type === 'Breaking Major' ? 'warning' : 'info'}">${escapeHtml(issue.update_type)}</span>`
                 : '';
+              const localizeFindingTitle = (raw) => {
+                let s = String(raw || '');
+                if (!en || !s) return s;
+                const pairs = [
+                  ['[GitHub Actions監査]', '[GitHub Actions Audit]'],
+                  ['[シークレット漏洩検知]', '[Secret Leak]'],
+                  ['[シークレット設定ファイル漏洩]', '[Credential File Leak]'],
+                  ['[環境設定ファイルコミット]', '[Env Config Committed]'],
+                  ['[隠し文字/マルウェア検知]', '[Hidden Unicode / Malware]'],
+                  ['[隠し文字検知]', '[Hidden Unicode]'],
+                  ['[AIルールバックドア検知]', '[AI Rules Backdoor]'],
+                  ['[GEMINI_CLI AI監査]', '[Gemini CLI AI Audit]'],
+                  ['[GEMINI_CLI監査]', '[Gemini CLI Audit]'],
+                  ['[CLAUDE AI監査]', '[Claude AI Audit]'],
+                  ['[OPENAI AI監査]', '[OpenAI AI Audit]'],
+                  ['によるシェルインジェクションリスク', 'shell injection risk'],
+                  ['が平文でハードコードされています', 'is hardcoded in plaintext'],
+                  ['に認証情報が含まれたままコミットされています', 'committed with embedded credentials'],
+                  ['Trojan Source BiDi 制御文字が検出されました', 'Trojan Source BiDi override character detected'],
+                  ['不可視 Unicode Tags による隠し指示が検出されました', 'Invisible Unicode Tags prompt smuggling detected'],
+                  ['非同期 fetch 通信のタイムアウト制御 (AbortSignal) 追加', 'Add AbortSignal timeout control to async fetch'],
+                  ['の責務分離とテスト容易性向上', 'module decomposition & testability improvement'],
+                  ['マルウェアパッケージ検出', 'Malicious Package Detected'],
+                ];
+                pairs.forEach(([ja, enTxt]) => { s = s.split(ja).join(enTxt); });
+                s = s.replace(/肥大化モジュール \\((\\d+)行\\)/g, 'Oversized module ($1 lines)');
+                return s;
+              };
+              const localizePriorityReason = (raw) => {
+                const r = String(raw || '');
+                if (!en || !r) return r;
+                if (r.includes('OpenSSF Malicious Package')) return 'OpenSSF Malicious Package (MAL-*) — immediate removal required';
+                if (r.includes('隠し文字・AIルールバックドア検知')) return 'Hidden Unicode / AI rules backdoor — inspect & remove immediately';
+                if (r.includes('YARA マルウェア検知')) return 'YARA malware signature match — quarantine & investigate';
+                if (r.includes('有効なシークレットキー')) return 'Active verified secret key — immediate revocation required';
+                if (r.includes('失効済みキー')) return 'Revoked secret key (history cleanup recommended)';
+                if (r.includes('汎用APIキー候補')) return 'Generic API key candidate (manual verification recommended)';
+                if (r.includes('実シークレット漏洩')) return 'Exposed plaintext secret / credential file — immediate revocation required';
+                if (r.includes('環境設定ファイルのGit管理')) return 'Environment config tracked in Git (no secret detected)';
+                if (r.includes('CISA KEV')) return 'CISA KEV actively exploited vulnerability — patch immediately';
+                return r;
+              };
               const fpAttr = encodeURIComponent(String(issue._fp));
               return `<details class="audit-issue" data-fp="${fpAttr}" ${ts.selectedFp === issue._fp ? 'open' : ''}>
                 <summary style="display: flex; align-items: flex-start; gap: 12px;">
@@ -9157,8 +9199,8 @@ def build_portal_html(data, is_shareable=False):
                       ${tierTag}${catTag}${kevTag}${epssTag}${newTag}${updTag}${confLabel}${reachTag}${evChips}
                     </div>
                     <div class="issue-heading" style="min-width: 0; width: 100%;">
-                      <div class="issue-title">${escapeHtml((en && issue.title_en) || issue.title || (en ? 'Review finding' : '確認事項'))}</div>
-                      <div class="issue-path">${escapeHtml(file || (en ? 'Location not recorded' : '場所未記録'))}${findingShortDate ? ` · <span title="${escapeHtml(String(findingRawDate))}">📅 ${escapeHtml(findingShortDate)}</span>` : ''}${issue.priority_reason ? ` · ${escapeHtml(issue.priority_reason)}` : ''}</div>
+                      <div class="issue-title">${escapeHtml((en && issue.title_en) || localizeFindingTitle(issue.title) || (en ? 'Review finding' : '確認事項'))}</div>
+                      <div class="issue-path">${escapeHtml(file || (en ? 'Location not recorded' : '場所未記録'))}${findingShortDate ? ` · <span title="${escapeHtml(String(findingRawDate))}">📅 ${escapeHtml(findingShortDate)}</span>` : ''}${issue.priority_reason ? ` · ${escapeHtml(localizePriorityReason(issue.priority_reason))}` : ''}</div>
                     </div>
                   </div>
                   <button type="button" class="table-view-btn" data-open-drawer="${fpAttr}" style="margin-left: auto; font-size: 0.78rem; flex-shrink: 0; white-space: nowrap;">${en ? 'Details →' : '詳細パネル →'}</button>

@@ -1624,6 +1624,9 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/sync"):
             try:
                 body = json.loads(body_raw) if body_raw else {}
+                req_lang = str(body.get("lang") or "").strip().lower()
+                if req_lang in ("en", "ja"):
+                    os.environ["REPOAUDT_UI_LANG"] = req_lang
                 target_url = (body.get("url") or body.get("target") or "").strip()
                 target_tier = str(body.get("tier") or "").strip().upper()
                 if target_tier not in ("P0", "P1", "P2", "P3"):

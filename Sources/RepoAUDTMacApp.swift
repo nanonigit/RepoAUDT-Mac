@@ -403,25 +403,26 @@ struct RepoAUDTMacApp: App {
         .commands {
             TextEditingCommands()
             CommandGroup(replacing: .newItem) {
-                Button("GitHub URLを追加分析 / リスト管理...") {
+                let isEn = appDelegate.coordinator.language == "en"
+                Button(isEn ? "Analyze GitHub URL / Manage Repositories..." : "GitHub URLを追加分析 / リスト管理...") {
                     appDelegate.coordinator.page = .audit
                     appDelegate.coordinator.send("analyze")
                 }
                 .keyboardShortcut("n", modifiers: [.command])
 
-                Button("AI APIキー & 脆弱性監査設定 (管理画面)...") {
+                Button(isEn ? "AI API Keys & Security Audit Settings..." : "AI APIキー & 脆弱性監査設定 (管理画面)...") {
                     appDelegate.coordinator.page = .audit
                     appDelegate.coordinator.send("settings")
                 }
                 .keyboardShortcut(",", modifiers: [.command])
 
-                Button("要対応アラート一覧を表示") {
+                Button(isEn ? "Show Action-Required Alerts" : "要対応アラート一覧を表示") {
                     appDelegate.coordinator.page = .audit
                     appDelegate.coordinator.webView?.evaluateJavaScript("openActionRequiredHubModal()", completionHandler: nil)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
 
-                Button("死活監視モニターを開く") {
+                Button(isEn ? "Open Health Monitor" : "死活監視モニターを開く") {
                     appDelegate.coordinator.page = .audit
                     appDelegate.coordinator.webView?.evaluateJavaScript("openHealthModal()", completionHandler: nil)
                 }
