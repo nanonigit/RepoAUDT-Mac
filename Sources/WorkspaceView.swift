@@ -219,7 +219,7 @@ struct MainContentView: View {
     @State private var notifTestingChannel: String? = nil
     @State private var notifStatusMessage = ""
     @State private var notifStatusIsError = false
-    @State private var monitorPageSize = 10
+    @AppStorage("monitorPageSize") private var monitorPageSize = 10
     @State private var monitorPageIndex = 0
     @State private var revocationChecks: [SecretRevocationItem] = []
     @State private var checkingRevocationKey: String?
@@ -3592,31 +3592,34 @@ struct MainContentView: View {
                 }
             }
             Spacer(minLength: 0)
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Button {
                     Task { await runLiveRevocationCheck(key: rev.id) }
                 } label: {
                     if checkingRevocationKey == rev.id {
-                        ProgressView().controlSize(.mini)
+                        ProgressView().controlSize(.small)
                     } else {
                         Label(english ? "Check Live" : "失効チェック", systemImage: "antenna.radiowaves.left.and.right")
                     }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
                 .disabled(checkingRevocationKey != nil)
                 .help(english ? "Explicitly verify via read-only AWS/OpenAI/GitHub API whether this key is revoked" : "明示操作時のみ AWS / OpenAI / GitHub の読み取り専用 API でキーが本当に無効化済みか確認します")
 
                 if rev.revokedConfirmed {
                     Text(english ? "Revoked ✓" : "Revoke済み ✓")
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(SemanticColors.role("successText"))
                 } else {
-                    Button(english ? "Mark Revoked" : "失効確認済みにする") {
+                    Button {
                         Task { await toggleRevocationConfirmation(key: rev.id, confirmed: true) }
+                    } label: {
+                        Text(english ? "Mark Revoked" : "失効確認済みにする")
+                            .foregroundStyle(.primary)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                 }
             }
         }
