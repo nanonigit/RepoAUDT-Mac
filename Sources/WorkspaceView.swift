@@ -200,6 +200,7 @@ struct MainContentView: View {
     @AppStorage("threatFeedPageSize") private var threatFeedPageSize = 5
     @State private var threatFeedPageIndex = 0
     @State private var showRiskTrendReasons = false
+    @AppStorage("showDetailedTrendChart") private var showDetailedTrendChart = false
     @AppStorage("riskTrendChartMode") private var riskTrendChartMode = "p0p1_count"
     @AppStorage("riskTrendRange") private var riskTrendRangeRaw = "1d"
     @State private var showAspmLegend = false
@@ -1681,6 +1682,28 @@ struct MainContentView: View {
                             let grandTotal = max(1, p0Total + p1Total + p2Total + p3Total)
                             let p0Requested = remediationRequests.values.filter { $0.status == "requested" && $0.tier == "P0" }.count
                             let p1Requested = remediationRequests.values.filter { $0.status == "requested" && $0.tier == "P1" }.count
+                            let liveOrgRisk = aspmRepos.isEmpty ? nil : Int((Double(aspmRepos.reduce(0) { $0 + $1.riskScore }) / Double(aspmRepos.count)).rounded())
+                            let tierHistoryPts = Array(aspmHistory.filter { $0.orgP0Count != nil && $0.orgP1Count != nil }.suffix(20))
+                            let p0Series: [Int] = {
+                                var vals = tierHistoryPts.compactMap(\.orgP0Count)
+                                if vals.last != p0Total { vals.append(p0Total) }
+                                return vals
+                            }()
+                            let p1Series: [Int] = {
+                                var vals = tierHistoryPts.compactMap(\.orgP1Count)
+                                if vals.last != p1Total { vals.append(p1Total) }
+                                return vals
+                            }()
+                            let p2Series: [Int] = {
+                                var vals = tierHistoryPts.compactMap(\.orgP2Count)
+                                if vals.last != p2Total { vals.append(p2Total) }
+                                return vals
+                            }()
+                            let p3Series: [Int] = {
+                                var vals = tierHistoryPts.compactMap(\.orgP3Count)
+                                if vals.last != p3Total { vals.append(p3Total) }
+                                return vals
+                            }()
 
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 12) {
@@ -1720,6 +1743,13 @@ struct MainContentView: View {
                                     }
                                     .buttonStyle(.plain)
 
+                                    if let liveRisk = liveOrgRisk {
+                                        Text("·").foregroundStyle(.tertiary)
+                                        Text("Risk \(liveRisk)/100")
+                                            .font(.caption.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(riskScoreColor(liveRisk))
+                                    }
+
                                     Spacer(minLength: 8)
 
                                     if let latest = latestAnalyzed {
@@ -1729,6 +1759,24 @@ struct MainContentView: View {
                                         )
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
+                                    }
+
+                                    if aspmHistory.filter({ $0.orgRiskScore != nil }).count >= 1 || !aspmRepos.isEmpty {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                showDetailedTrendChart.toggle()
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "chart.xyaxis.line")
+                                                Text(english ? (showDetailedTrendChart ? "Hide Trend" : "Trend Detail") : (showDetailedTrendChart ? "推移を閉じる" : "推移詳細"))
+                                                Image(systemName: showDetailedTrendChart ? "chevron.up" : "chevron.down")
+                                                    .font(.system(size: 9))
+                                            }
+                                            .foregroundStyle(showDetailedTrendChart ? Color.accentColor : .primary)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
                                     }
 
                                     Button {
@@ -1760,7 +1808,8 @@ struct MainContentView: View {
                                         statusIsPositive: p0Total > 0 && p0Requested >= p0Total,
                                         symbol: "flame.fill",
                                         accent: SemanticColors.tierAccent("P0"),
-                                        textTint: SemanticColors.tierColor("P0")
+                                        textTint: SemanticColors.tierColor("P0"),
+                                        trendSeries: p0Series
                                     ) {
                                         openDrilldown(tier: "P0", title: english ? "P0 Critical Findings" : "P0 緊急対応一覧（シークレット・マルウェア）")
                                     }
@@ -1780,7 +1829,8 @@ struct MainContentView: View {
                                         statusIsPositive: p1Total > 0 && p1Requested >= p1Total,
                                         symbol: "exclamationmark.triangle.fill",
                                         accent: SemanticColors.tierAccent("P1"),
-                                        textTint: SemanticColors.tierColor("P1")
+                                        textTint: SemanticColors.tierColor("P1"),
+                                        trendSeries: p1Series
                                     ) {
                                         openDrilldown(tier: "P1", title: english ? "P1 High Findings" : "P1 最優先対応一覧（KEV / RCE 等）")
                                     }
@@ -1794,7 +1844,8 @@ struct MainContentView: View {
                                         statusIsPositive: false,
                                         symbol: "wrench.and.screwdriver.fill",
                                         accent: SemanticColors.tierAccent("P2"),
-                                        textTint: SemanticColors.tierColor("P2")
+                                        textTint: SemanticColors.tierColor("P2"),
+                                        trendSeries: p2Series
                                     ) {
                                         openDrilldown(tier: "P2", title: english ? "P2 Planned Findings" : "P2 計画対応一覧")
                                     }
@@ -1808,7 +1859,8 @@ struct MainContentView: View {
                                         statusIsPositive: false,
                                         symbol: "tray.full.fill",
                                         accent: SemanticColors.tierAccent("P3"),
-                                        textTint: SemanticColors.tierColor("P3")
+                                        textTint: SemanticColors.tierColor("P3"),
+                                        trendSeries: p3Series
                                     ) {
                                         openDrilldown(tier: "P3", title: english ? "P3 Backlog Findings" : "P3 低優先バックログ一覧")
                                     }
@@ -1830,7 +1882,7 @@ struct MainContentView: View {
                                 }
                                 .frame(height: 5)
 
-                                if aspmHistory.filter({ $0.orgRiskScore != nil }).count >= 1 || !aspmRepos.isEmpty {
+                                if showDetailedTrendChart, (aspmHistory.filter({ $0.orgRiskScore != nil }).count >= 1 || !aspmRepos.isEmpty) {
                                     riskTrendChartCard()
                                 }
                             }
@@ -2881,11 +2933,13 @@ struct MainContentView: View {
         symbol: String,
         accent: Color,
         textTint: Color,
+        trendSeries: [Int] = [],
         action: @escaping () -> Void
     ) -> some View {
         let effectiveAccent = count > 0 ? accent : Color.secondary
         let effectiveText = count > 0 ? textTint : Color.secondary
         let badgeTint = statusIsPositive ? SemanticColors.role("successText") : effectiveText
+        let trendDelta: Int? = trendSeries.count >= 2 ? ((trendSeries.last ?? 0) - (trendSeries.first ?? 0)) : nil
         return Button(action: action) {
             HStack(spacing: 0) {
                 RoundedRectangle(cornerRadius: 2)
@@ -2926,6 +2980,81 @@ struct MainContentView: View {
                                 .foregroundStyle(badgeTint)
                         }
                     }
+
+                    // Inline mini sparkline + delta badge
+                    HStack(spacing: 6) {
+                        GeometryReader { geo in
+                            let w = max(1, geo.size.width)
+                            let h = max(1, geo.size.height)
+                            let padY: CGFloat = 3
+                            let usableH = max(1, h - padY * 2)
+                            if trendSeries.count >= 2 {
+                                let lo = Double(trendSeries.min() ?? 0)
+                                let hi = Double(trendSeries.max() ?? 0)
+                                let span = max(1.0, hi - lo)
+                                let isFlat = (hi - lo) == 0
+                                ZStack {
+                                    Path { path in
+                                        for (idx, val) in trendSeries.enumerated() {
+                                            let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
+                                            let norm = isFlat ? 0.5 : (Double(val) - lo) / span
+                                            let y = padY + usableH * CGFloat(1.0 - norm)
+                                            if idx == 0 {
+                                                path.move(to: CGPoint(x: x, y: h))
+                                                path.addLine(to: CGPoint(x: x, y: y))
+                                            } else {
+                                                path.addLine(to: CGPoint(x: x, y: y))
+                                            }
+                                        }
+                                        path.addLine(to: CGPoint(x: w, y: h))
+                                        path.closeSubpath()
+                                    }
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [effectiveAccent.opacity(0.20), effectiveAccent.opacity(0.01)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+
+                                    Path { path in
+                                        for (idx, val) in trendSeries.enumerated() {
+                                            let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
+                                            let norm = isFlat ? 0.5 : (Double(val) - lo) / span
+                                            let y = padY + usableH * CGFloat(1.0 - norm)
+                                            if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                                            else { path.addLine(to: CGPoint(x: x, y: y)) }
+                                        }
+                                    }
+                                    .stroke(effectiveAccent.opacity(0.85), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+
+                                    let lastNorm = isFlat ? 0.5 : (Double(trendSeries.last ?? 0) - lo) / span
+                                    Circle()
+                                        .fill(effectiveAccent)
+                                        .frame(width: 4.5, height: 4.5)
+                                        .position(x: w - 2.25, y: padY + usableH * CGFloat(1.0 - lastNorm))
+                                }
+                            } else {
+                                Path { p in
+                                    p.move(to: CGPoint(x: 0, y: h * 0.5))
+                                    p.addLine(to: CGPoint(x: w, y: h * 0.5))
+                                }
+                                .stroke(Color.secondary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            }
+                        }
+                        .frame(height: 20)
+
+                        if let delta = trendDelta {
+                            let deltaColor: Color = delta < 0
+                                ? SemanticColors.role("successText")
+                                : (delta > 0 ? SemanticColors.role("dangerText") : Color.secondary)
+                            let deltaText = delta < 0 ? "▼\(delta)" : (delta > 0 ? "▲+\(delta)" : "±0")
+                            Text(deltaText)
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(deltaColor)
+                        }
+                    }
+
                     HStack(spacing: 4) {
                         Text(subtitle)
                             .font(.caption2)
