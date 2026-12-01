@@ -1625,7 +1625,10 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             try:
                 body = json.loads(body_raw) if body_raw else {}
                 target_url = (body.get("url") or body.get("target") or "").strip()
-                force_rescan = bool(body.get("force", False))
+                target_tier = str(body.get("tier") or "").strip().upper()
+                if target_tier not in ("P0", "P1", "P2", "P3"):
+                    target_tier = ""
+                force_rescan = bool(body.get("force", False)) or bool(target_tier)
                 now_str = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
                 job_id = f"sync_{uuid.uuid4().hex[:8]}"
 
@@ -1648,11 +1651,17 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                         raise
                 else:
                     # Collect unique repository URLs from saved diagrams (skipping org root entries)
+                    from aspm_engine import compute_risk_score as _compute_risk_score
+
                     processed = set()
                     batch_items: List[Dict[str, Any]] = []
                     for d in diagrams:
                         if d.get("is_root"):
                             continue
+                        if target_tier:
+                            tier_counts = _compute_risk_score(d).get("counts") or {}
+                            if int(tier_counts.get(target_tier, 0)) <= 0:
+                                continue
                         url = (analyzer.automatic_refresh_url(d) or d.get("github_url") or "").strip()
                         if url and url not in processed:
                             processed.add(url)
@@ -1663,10 +1672,11 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                     total_items = len(batch_items)
                     now_local, now_utc = analyzer.now_timestamps()
                     _SYNC_DAEMON.last_sync_time = now_local
+                    scope_prefix = f"[{target_tier} 再検査] " if target_tier else ""
                     initial_logs = [
-                        f"[{datetime.now().strftime('%H:%M:%S')}] ▶ 解析開始: 全 {total_items} 件のリポジトリ"
+                        f"[{datetime.now().strftime('%H:%M:%S')}] ▶ {scope_prefix}解析開始: 全 {total_items} 件のリポジトリ"
                         if total_items > 0
-                        else f"[{datetime.now().strftime('%H:%M:%S')}] ✓ 解析対象リポジトリはありません"
+                        else f"[{datetime.now().strftime('%H:%M:%S')}] ✓ {scope_prefix}該当リポジトリはありません"
                     ]
                     job_payload = {
                         "job_id": job_id,

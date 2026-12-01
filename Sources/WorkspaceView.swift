@@ -155,6 +155,7 @@ struct MainContentView: View {
     @State private var aspmRepos: [AspmRepoItem] = []
     @State private var aspmHistory: [AspmHistoryPoint] = []
     @State private var drilldownFilter: DashboardDrilldownFilter?
+    @State private var reverifyingTier: String? = nil
     @State private var drilldownItems: [DrilldownFindingItem] = []
     @State private var loadingDrilldown = false
     @State private var drilldownGrouped = true
@@ -716,12 +717,54 @@ struct MainContentView: View {
                     return (lhs.resolvedAt ?? "") > (rhs.resolvedAt ?? "")
                 }
             let isResolvedTab = drilldownRequestFilter == "resolved"
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                // Row 1: Full-width title (no vertical wrap) + Re-verify + Count + Close
                 HStack(spacing: 10) {
                     Text(filter.title)
                         .font(.title3.bold())
-                    Spacer()
-                    if !drilldownItems.isEmpty || !resolvedRecords.isEmpty {
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    if let tier = filter.tier, ["P0", "P1", "P2", "P3"].contains(tier.uppercased()) {
+                        let normTier = tier.uppercased()
+                        let isReverifyingThis = reverifyingTier == normTier
+                        Button {
+                            Task { await reloadAndAnalyzeRepositories(force: true, tier: normTier) }
+                        } label: {
+                            if isReverifyingThis {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.small)
+                                    Text(english ? "Re-verifying \(normTier)…" : "\(normTier) 再検査中…")
+                                }
+                            } else {
+                                Label(
+                                    english ? "Re-verify \(normTier)" : "\(normTier) を再検査",
+                                    systemImage: "arrow.clockwise"
+                                )
+                                .foregroundStyle(.primary)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(refreshingList || !backend.isReady)
+                        .help(english ? "Force re-scan all repositories that currently have \(normTier) findings to verify whether they still exist." : "現在 \(normTier) 指摘があるリポジトリを強制再スキャンし、脅威が本当に残っているか再検査します。")
+                    }
+                    Text(
+                        isResolvedTab
+                            ? (english ? "\(resolvedRecords.count) resolved" : "修正済 \(resolvedRecords.count) 件")
+                            : (english ? "\(filteredItems.count) / \(drilldownItems.count)" : "\(filteredItems.count) / \(drilldownItems.count) 件")
+                    )
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    Button(english ? "Close" : "閉じる") {
+                        drilldownFilter = nil
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
+
+                // Row 2: Filters, view switcher, and copy actions
+                if !drilldownItems.isEmpty || !resolvedRecords.isEmpty {
+                    HStack(spacing: 10) {
                         Picker("", selection: $drilldownRequestFilter) {
                             Text(english ? "All" : "すべて").tag("all")
                             Text(english ? "Unrequested" : "未依頼").tag("unrequested")
@@ -729,7 +772,8 @@ struct MainContentView: View {
                             Text(english ? "Resolved (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 280)
+                        .labelsHidden()
+                        .frame(width: 290)
 
                         if !isResolvedTab {
                             Picker("", selection: $drilldownGrouped) {
@@ -737,8 +781,11 @@ struct MainContentView: View {
                                 Text(english ? "List" : "一覧").tag(false)
                             }
                             .pickerStyle(.segmented)
+                            .labelsHidden()
                             .frame(width: 190)
                         }
+
+                        Spacer(minLength: 8)
 
                         if isResolvedTab {
                             Button {
@@ -813,17 +860,6 @@ struct MainContentView: View {
                             .disabled(groups.isEmpty && unrequestedItems.isEmpty)
                         }
                     }
-                    Text(
-                        isResolvedTab
-                            ? (english ? "\(resolvedRecords.count) resolved" : "修正済 \(resolvedRecords.count) 件")
-                            : (english ? "\(filteredItems.count) / \(drilldownItems.count)" : "\(filteredItems.count) / \(drilldownItems.count) 件")
-                    )
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Button(english ? "Close" : "閉じる") {
-                        drilldownFilter = nil
-                    }
-                    .keyboardShortcut(.cancelAction)
                 }
                 if let notice = drilldownCopyNotice {
                     HStack(spacing: 6) {
@@ -2940,141 +2976,165 @@ struct MainContentView: View {
         let effectiveText = count > 0 ? textTint : Color.secondary
         let badgeTint = statusIsPositive ? SemanticColors.role("successText") : effectiveText
         let trendDelta: Int? = trendSeries.count >= 2 ? ((trendSeries.last ?? 0) - (trendSeries.first ?? 0)) : nil
-        return Button(action: action) {
-            HStack(spacing: 0) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(effectiveAccent)
-                    .frame(width: 4)
-                    .padding(.vertical, 8)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(tier)
-                            .font(.caption.monospaced().bold())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(effectiveAccent.opacity(0.18), in: Capsule())
-                            .foregroundStyle(effectiveText)
-                        Text(title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: symbol)
-                            .font(.caption)
-                            .foregroundStyle(effectiveText.opacity(0.9))
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("\(count)")
-                            .font(.system(size: 28, weight: .bold).monospacedDigit())
-                            .foregroundStyle(count > 0 ? .primary : .secondary)
-                        Text(String(format: "%.0f%%", sharePct))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                        Spacer(minLength: 0)
-                        if let badge = statusBadge {
-                            Text(badge)
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(badgeTint.opacity(0.16), in: Capsule())
-                                .foregroundStyle(badgeTint)
-                        }
-                    }
-
-                    // Inline mini sparkline + delta badge
-                    HStack(spacing: 6) {
-                        GeometryReader { geo in
-                            let w = max(1, geo.size.width)
-                            let h = max(1, geo.size.height)
-                            let padY: CGFloat = 3
-                            let usableH = max(1, h - padY * 2)
-                            if trendSeries.count >= 2 {
-                                let lo = Double(trendSeries.min() ?? 0)
-                                let hi = Double(trendSeries.max() ?? 0)
-                                let span = max(1.0, hi - lo)
-                                let isFlat = (hi - lo) == 0
-                                ZStack {
-                                    Path { path in
-                                        for (idx, val) in trendSeries.enumerated() {
-                                            let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
-                                            let norm = isFlat ? 0.5 : (Double(val) - lo) / span
-                                            let y = padY + usableH * CGFloat(1.0 - norm)
-                                            if idx == 0 {
-                                                path.move(to: CGPoint(x: x, y: h))
-                                                path.addLine(to: CGPoint(x: x, y: y))
-                                            } else {
-                                                path.addLine(to: CGPoint(x: x, y: y))
-                                            }
-                                        }
-                                        path.addLine(to: CGPoint(x: w, y: h))
-                                        path.closeSubpath()
-                                    }
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [effectiveAccent.opacity(0.20), effectiveAccent.opacity(0.01)],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    )
-
-                                    Path { path in
-                                        for (idx, val) in trendSeries.enumerated() {
-                                            let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
-                                            let norm = isFlat ? 0.5 : (Double(val) - lo) / span
-                                            let y = padY + usableH * CGFloat(1.0 - norm)
-                                            if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
-                                            else { path.addLine(to: CGPoint(x: x, y: y)) }
-                                        }
-                                    }
-                                    .stroke(effectiveAccent.opacity(0.85), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-
-                                    let lastNorm = isFlat ? 0.5 : (Double(trendSeries.last ?? 0) - lo) / span
-                                    Circle()
-                                        .fill(effectiveAccent)
-                                        .frame(width: 4.5, height: 4.5)
-                                        .position(x: w - 2.25, y: padY + usableH * CGFloat(1.0 - lastNorm))
-                                }
+        let isReverifyingThis = reverifyingTier == tier
+        return HStack(spacing: 0) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(effectiveAccent)
+                .frame(width: 4)
+                .padding(.vertical, 8)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(tier)
+                        .font(.caption.monospaced().bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(effectiveAccent.opacity(0.18), in: Capsule())
+                        .foregroundStyle(effectiveText)
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if count > 0 {
+                        Button {
+                            Task { await reloadAndAnalyzeRepositories(force: true, tier: tier) }
+                        } label: {
+                            if isReverifyingThis {
+                                ProgressView().controlSize(.mini)
                             } else {
-                                Path { p in
-                                    p.move(to: CGPoint(x: 0, y: h * 0.5))
-                                    p.addLine(to: CGPoint(x: w, y: h * 0.5))
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text(english ? "Re-verify" : "再検査")
+                                        .font(.system(size: 10, weight: .medium))
                                 }
-                                .stroke(Color.secondary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                .foregroundStyle(.secondary)
                             }
                         }
-                        .frame(height: 20)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(refreshingList || !backend.isReady)
+                        .help(english ? "Force re-scan repositories with \(tier) findings" : "\(tier) 指摘のあるリポジトリを強制再検査")
+                    }
+                    Image(systemName: symbol)
+                        .font(.caption)
+                        .foregroundStyle(effectiveText.opacity(0.9))
+                }
+                Button(action: action) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\(count)")
+                                .font(.system(size: 28, weight: .bold).monospacedDigit())
+                                .foregroundStyle(count > 0 ? .primary : .secondary)
+                            Text(String(format: "%.0f%%", sharePct))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                            Spacer(minLength: 0)
+                            if let badge = statusBadge {
+                                Text(badge)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(badgeTint.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(badgeTint)
+                            }
+                        }
 
-                        if let delta = trendDelta {
-                            let deltaColor: Color = delta < 0
-                                ? SemanticColors.role("successText")
-                                : (delta > 0 ? SemanticColors.role("dangerText") : Color.secondary)
-                            let deltaText = delta < 0 ? "▼\(delta)" : (delta > 0 ? "▲+\(delta)" : "±0")
-                            Text(deltaText)
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(deltaColor)
+                        // Inline mini sparkline + delta badge
+                        HStack(spacing: 6) {
+                            GeometryReader { geo in
+                                let w = max(1, geo.size.width)
+                                let h = max(1, geo.size.height)
+                                let padY: CGFloat = 3
+                                let usableH = max(1, h - padY * 2)
+                                if trendSeries.count >= 2 {
+                                    let lo = Double(trendSeries.min() ?? 0)
+                                    let hi = Double(trendSeries.max() ?? 0)
+                                    let span = max(1.0, hi - lo)
+                                    let isFlat = (hi - lo) == 0
+                                    ZStack {
+                                        Path { path in
+                                            for (idx, val) in trendSeries.enumerated() {
+                                                let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
+                                                let norm = isFlat ? 0.5 : (Double(val) - lo) / span
+                                                let y = padY + usableH * CGFloat(1.0 - norm)
+                                                if idx == 0 {
+                                                    path.move(to: CGPoint(x: x, y: h))
+                                                    path.addLine(to: CGPoint(x: x, y: y))
+                                                } else {
+                                                    path.addLine(to: CGPoint(x: x, y: y))
+                                                }
+                                            }
+                                            path.addLine(to: CGPoint(x: w, y: h))
+                                            path.closeSubpath()
+                                        }
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [effectiveAccent.opacity(0.20), effectiveAccent.opacity(0.01)],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            )
+                                        )
+
+                                        Path { path in
+                                            for (idx, val) in trendSeries.enumerated() {
+                                                let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
+                                                let norm = isFlat ? 0.5 : (Double(val) - lo) / span
+                                                let y = padY + usableH * CGFloat(1.0 - norm)
+                                                if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                                                else { path.addLine(to: CGPoint(x: x, y: y)) }
+                                            }
+                                        }
+                                        .stroke(effectiveAccent.opacity(0.85), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+
+                                        let lastNorm = isFlat ? 0.5 : (Double(trendSeries.last ?? 0) - lo) / span
+                                        Circle()
+                                            .fill(effectiveAccent)
+                                            .frame(width: 4.5, height: 4.5)
+                                            .position(x: w - 2.25, y: padY + usableH * CGFloat(1.0 - lastNorm))
+                                    }
+                                } else {
+                                    Path { p in
+                                        p.move(to: CGPoint(x: 0, y: h * 0.5))
+                                        p.addLine(to: CGPoint(x: w, y: h * 0.5))
+                                    }
+                                    .stroke(Color.secondary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                }
+                            }
+                            .frame(height: 20)
+
+                            if let delta = trendDelta {
+                                let deltaColor: Color = delta < 0
+                                    ? SemanticColors.role("successText")
+                                    : (delta > 0 ? SemanticColors.role("dangerText") : Color.secondary)
+                                let deltaText = delta < 0 ? "▼\(delta)" : (delta > 0 ? "▲+\(delta)" : "±0")
+                                Text(deltaText)
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(deltaColor)
+                            }
+                        }
+
+                        HStack(spacing: 4) {
+                            Text(subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
                         }
                     }
-
-                    HStack(spacing: 4) {
-                        Text(subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .buttonStyle(.plain)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.5)))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.5)))
     }
 
     private func summaryMetricCard(
@@ -4813,12 +4873,16 @@ struct MainContentView: View {
         }
     }
 
-    private func reloadAndAnalyzeRepositories(force: Bool = false) async {
+    private func reloadAndAnalyzeRepositories(force: Bool = false, tier: String? = nil) async {
         guard !refreshingList else { return }
         refreshingList = true
-        listRefreshNote = force
-            ? (english ? "Starting forced full re-analysis…" : "強制フル再解析を開始しています…")
-            : (english ? "Starting analysis…" : "解析を開始しています…")
+        reverifyingTier = tier?.uppercased()
+        let tierLabel = tier?.uppercased()
+        listRefreshNote = tierLabel != nil
+            ? (english ? "Re-verifying \(tierLabel!) repositories…" : "\(tierLabel!) 該当リポジトリを再検査しています…")
+            : (force
+                ? (english ? "Starting forced full re-analysis…" : "強制フル再解析を開始しています…")
+                : (english ? "Starting analysis…" : "解析を開始しています…"))
         syncProgress = SyncProgressInfo(
             status: "running",
             total: max(1, dashboardRepositories.count),
@@ -4827,15 +4891,23 @@ struct MainContentView: View {
             currentStage: english ? "Preparing repositories…" : "対象リポジトリを準備中…",
             etaSeconds: nil,
             logs: [
-                force
-                    ? (english ? "▶ Starting forced full security audit (no skips)…" : "▶ 強制フル再解析を開始しています（スキップなし）…")
-                    : (english ? "▶ Starting security audit…" : "▶ セキュリティ監査を開始しています…")
+                tierLabel != nil
+                    ? (english ? "▶ Starting forced re-verification for \(tierLabel!) findings…" : "▶ \(tierLabel!) 指摘の再検査（強制再スキャン）を開始しています…")
+                    : (force
+                        ? (english ? "▶ Starting forced full security audit (no skips)…" : "▶ 強制フル再解析を開始しています（スキップなし）…")
+                        : (english ? "▶ Starting security audit…" : "▶ セキュリティ監査を開始しています…"))
             ]
         )
-        defer { refreshingList = false }
+        defer {
+            refreshingList = false
+            reverifyingTier = nil
+        }
 
         do {
-            let syncResp = try await requestJSON("/api/sync", body: force ? ["force": true] : [:])
+            var payload: [String: Any] = [:]
+            if force || tierLabel != nil { payload["force"] = true }
+            if let t = tierLabel { payload["tier"] = t }
+            let syncResp = try await requestJSON("/api/sync", body: payload)
             let jobId = syncResp["job_id"] as? String ?? ""
             if !jobId.isEmpty {
                 listRefreshNote = english ? "Analyzing repositories…" : "全リポジトリを解析中…"
@@ -4886,6 +4958,9 @@ struct MainContentView: View {
             await refreshThreatFeed(force: true)
             await refreshAspmPortfolio()
             await refreshRemediationRequests()
+            if let activeFilter = drilldownFilter {
+                openDrilldown(tier: activeFilter.tier, title: activeFilter.title)
+            }
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
             let time = formatter.string(from: Date())
