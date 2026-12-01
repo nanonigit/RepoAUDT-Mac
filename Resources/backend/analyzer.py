@@ -2525,6 +2525,10 @@ def append_scan_history_snapshot(
     repo_name = str(diagram.get("repo") or diagram.get("github_url") or "")
 
     org_risk_score = repo_score
+    org_p0_count = int(counts.get("P0", 0))
+    org_p1_count = int(counts.get("P1", 0))
+    org_p2_count = int(counts.get("P2", 0))
+    org_p3_count = int(counts.get("P3", 0))
     diagrams_for_org = all_diagrams
     if diagrams_for_org is None and history_file is None:
         try:
@@ -2535,8 +2539,15 @@ def append_scan_history_snapshot(
     if diagrams_for_org:
         non_root = [d for d in diagrams_for_org if isinstance(d, dict) and not d.get("is_root")]
         if non_root:
-            scores = [int(compute_risk_score(d).get("risk_score", 0)) for d in non_root]
+            org_risks = [compute_risk_score(d) for d in non_root]
+            scores = [int(r.get("risk_score", 0)) for r in org_risks]
             org_risk_score = round(sum(scores) / len(scores))
+            org_p0_count = sum(int(r["counts"].get("P0", 0)) for r in org_risks)
+            org_p1_count = sum(int(r["counts"].get("P1", 0)) for r in org_risks)
+            org_p2_count = sum(int(r["counts"].get("P2", 0)) for r in org_risks)
+            org_p3_count = sum(int(r["counts"].get("P3", 0)) for r in org_risks)
+    org_total_count = org_p0_count + org_p1_count + org_p2_count + org_p3_count
+    org_p01_pct = round((org_p0_count + org_p1_count) / org_total_count * 100.0, 1) if org_total_count > 0 else 0.0
 
     with _STATE_LOCK:
         history = load_scan_history(target)
@@ -2561,6 +2572,11 @@ def append_scan_history_snapshot(
             "new_since_prev": int(new_since_prev),
             "risk_score": repo_score,
             "org_risk_score": org_risk_score,
+            "org_p0_count": org_p0_count,
+            "org_p1_count": org_p1_count,
+            "org_p2_count": org_p2_count,
+            "org_p3_count": org_p3_count,
+            "org_p01_pct": org_p01_pct,
             "prev_repo_risk_score": prev_repo_score,
             "repo_delta": repo_delta,
         }

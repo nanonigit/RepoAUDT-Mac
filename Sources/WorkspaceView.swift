@@ -200,8 +200,9 @@ struct MainContentView: View {
     @AppStorage("threatFeedPageSize") private var threatFeedPageSize = 5
     @State private var threatFeedPageIndex = 0
     @State private var showRiskTrendReasons = false
+    @AppStorage("riskTrendChartMode") private var riskTrendChartMode = "p0p1_count"
     @State private var showAspmLegend = false
-    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend"
+    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed"
     @AppStorage("revocationCardCollapsed") private var revocationCardCollapsed = false
     @AppStorage("monitorUpdatesCardCollapsed") private var monitorUpdatesCardCollapsed = false
     @AppStorage("remediationTrackerCardCollapsed") private var remediationTrackerCardCollapsed = true
@@ -1610,7 +1611,7 @@ struct MainContentView: View {
                         }
 
                     case "kpi":
-                        dashboardSectionWrapper(id: "kpi", title: english ? "Security KPI & Priority Summary" : "セキュリティKPI・優先度サマリー") {
+                        dashboardSectionWrapper(id: "kpi", title: english ? "Security KPI & Trend" : "セキュリティKPI・推移トレンド") {
                             HStack(spacing: 8) {
                                 if let copyStatus = highRiskCopyStatus {
                                     Text(copyStatus)
@@ -1825,6 +1826,10 @@ struct MainContentView: View {
                                     .clipShape(Capsule())
                                 }
                                 .frame(height: 5)
+
+                                if aspmHistory.filter({ $0.orgRiskScore != nil }).count >= 1 || !aspmRepos.isEmpty {
+                                    riskTrendChartCard()
+                                }
                             }
                         }
 
@@ -1862,15 +1867,6 @@ struct MainContentView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 threatFeedCard()
                                 activeEnginesGrid()
-                            }
-                        }
-
-                    case "risk_trend":
-                        if aspmHistory.filter({ $0.orgRiskScore != nil }).count >= 2 || !aspmRepos.isEmpty {
-                            dashboardSectionWrapper(id: "risk_trend", title: english ? "Risk Score Trend (Org Average)" : "リスクスコア推移（全体平均トレンド）") {
-                                EmptyView()
-                            } content: {
-                                riskTrendChartCard()
                             }
                         }
 
@@ -2028,7 +2024,7 @@ struct MainContentView: View {
     }
 
     private var orderedDashboardSections: [String] {
-        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend"]
+        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed"]
         let parsed = dashboardSectionOrderRaw.split(separator: ",").map(String.init).filter { defaults.contains($0) }
         let missing = defaults.filter { !parsed.contains($0) }
         return parsed + missing
@@ -2170,46 +2166,158 @@ struct MainContentView: View {
 
     @ViewBuilder
     private func riskTrendChartCard() -> some View {
-        let orgHistory = aspmHistory.filter { $0.orgRiskScore != nil }
-        let pts = Array(orgHistory.suffix(20))
-        let liveOrgAvg = aspmRepos.isEmpty ? 0 : Int((Double(aspmRepos.reduce(0) { $0 + $1.riskScore }) / Double(aspmRepos.count)).rounded())
-        let latest = pts.last
-        let prev = pts.count >= 2 ? pts[pts.count - 2] : nil
-        let latestScore = aspmRepos.isEmpty ? (latest?.orgRiskScore ?? 0) : liveOrgAvg
-        let latestColor = riskScoreColor(latestScore)
-        let scoreDelta = prev.flatMap { p in latestScore - (p.orgRiskScore ?? p.riskScore) } ?? 0
-        let avgScore = pts.isEmpty ? liveOrgAvg : pts.reduce(0) { $0 + ($1.orgRiskScore ?? $1.riskScore) } / pts.count
-        let totalNew = pts.reduce(0) { $0 + $1.newCount }
-        let totalResolved = pts.reduce(0) { $0 + $1.resolvedCount }
         let p0Total = aspmRepos.reduce(0) { $0 + $1.p0 }
         let p1Total = aspmRepos.reduce(0) { $0 + $1.p1 }
+        let p2Total = aspmRepos.reduce(0) { $0 + $1.p2 }
+        let p3Total = aspmRepos.reduce(0) { $0 + $1.p3 }
+        let allFindingsTotal = p0Total + p1Total + p2Total + p3Total
+        let liveOrgAvg = aspmRepos.isEmpty ? 0 : Int((Double(aspmRepos.reduce(0) { $0 + $1.riskScore }) / Double(aspmRepos.count)).rounded())
+        let liveP01Pct = allFindingsTotal > 0 ? (Double(p0Total + p1Total) / Double(allFindingsTotal) * 100.0) : 0.0
 
-        let scoreValues = pts.map { $0.orgRiskScore ?? $0.riskScore }
-        let rawMin = scoreValues.min() ?? 0
-        let rawMax = scoreValues.max() ?? 100
-        let minAxis = max(0, min(rawMin - 4, rawMax - 10))
-        let maxAxis = min(100, max(rawMax + 4, minAxis + 10))
-        let axisSpan = max(1, maxAxis - minAxis)
-        let midAxis = (minAxis + maxAxis) / 2
-        let firstLabel = pts.first?.shortTimestamp ?? ""
-        let midLabel = pts.count >= 3 ? pts[pts.count / 2].shortTimestamp : ""
-        let lastLabel = pts.last?.shortTimestamp ?? ""
+        let livePoint = AspmHistoryPoint(
+            id: "live-now",
+            timestamp: "LIVE",
+            repo: english ? "Current" : "現在",
+            riskScore: liveOrgAvg,
+            repoRiskScore: liveOrgAvg,
+            orgRiskScore: liveOrgAvg,
+            orgP0Count: p0Total,
+            orgP1Count: p1Total,
+            orgP2Count: p2Total,
+            orgP3Count: p3Total,
+            orgP01Pct: (liveP01Pct * 10.0).rounded() / 10.0,
+            repoDelta: 0,
+            p0Count: p0Total,
+            p1Count: p1Total,
+            newCount: 0,
+            resolvedCount: 0
+        )
+
+        let orgHistory = aspmHistory.filter { $0.orgRiskScore != nil }
+        let reasonPts = Array(orgHistory.suffix(20))
+
+        let modePts: [AspmHistoryPoint] = {
+            if riskTrendChartMode == "risk_score" {
+                var arr = Array(orgHistory.suffix(20))
+                if !aspmRepos.isEmpty, arr.last?.orgRiskScore != liveOrgAvg {
+                    arr.append(livePoint)
+                    if arr.count > 20 { arr = Array(arr.suffix(20)) }
+                }
+                return arr
+            } else {
+                var arr = Array(aspmHistory.filter { $0.orgP0Count != nil && $0.orgP1Count != nil }.suffix(20))
+                if !aspmRepos.isEmpty, (arr.last?.orgP0Count != p0Total || arr.last?.orgP1Count != p1Total) {
+                    arr.append(livePoint)
+                    if arr.count > 20 { arr = Array(arr.suffix(20)) }
+                }
+                return arr
+            }
+        }()
+
+        let latestScore = aspmRepos.isEmpty ? (reasonPts.last?.orgRiskScore ?? 0) : liveOrgAvg
+        let latestColor = riskScoreColor(latestScore)
+        let prevScorePt = modePts.count >= 2 ? modePts[modePts.count - 2] : nil
+        let scoreDelta = prevScorePt.flatMap { p in latestScore - (p.orgRiskScore ?? p.riskScore) } ?? 0
+        let totalNew = reasonPts.reduce(0) { $0 + $1.newCount }
+        let totalResolved = reasonPts.reduce(0) { $0 + $1.resolvedCount }
+
+        let p0Color = SemanticColors.tierAccent("P0")
+        let p1Color = SemanticColors.tierAccent("P1")
+
+        // Axis calculation per mode
+        let axisBounds: (Double, Double) = {
+            if riskTrendChartMode == "p0p1_count" {
+                let vals = modePts.flatMap { [Double($0.orgP0Count ?? 0), Double($0.orgP1Count ?? 0)] }
+                let mx = max(vals.max() ?? 10.0, 5.0)
+                return (0.0, ceil((mx + max(2.0, mx * 0.15)) / 5.0) * 5.0)
+            } else if riskTrendChartMode == "p0p1_pct" {
+                let vals = modePts.map { $0.orgP01Pct ?? 0.0 }
+                let mx = max(vals.max() ?? 10.0, 5.0)
+                return (0.0, min(100.0, ceil((mx + max(2.0, mx * 0.2)) / 5.0) * 5.0))
+            } else {
+                let vals = modePts.map { Double($0.orgRiskScore ?? $0.riskScore) }
+                let mn = vals.min() ?? 0.0
+                let mx = vals.max() ?? 100.0
+                let lo = max(0.0, min(mn - 4.0, mx - 10.0))
+                let hi = min(100.0, max(mx + 4.0, lo + 10.0))
+                return (lo, hi)
+            }
+        }()
+        let minAxisD = axisBounds.0
+        let maxAxisD = axisBounds.1
+        let midAxisD = (minAxisD + maxAxisD) / 2.0
+        let axisSpanD = max(1.0, maxAxisD - minAxisD)
+
+        let formatAxis: (Double) -> String = { v in
+            if riskTrendChartMode == "p0p1_pct" {
+                return "\(Int(v.rounded()))%"
+            }
+            return "\(Int(v.rounded()))"
+        }
+
+        let firstLabel = modePts.first?.shortTimestamp ?? ""
+        let midLabel = modePts.count >= 3 ? modePts[modePts.count / 2].shortTimestamp : ""
+        let lastLabel = modePts.last?.shortTimestamp ?? ""
 
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    if riskTrendChartMode == "p0p1_count" {
+                        HStack(spacing: 10) {
+                            HStack(spacing: 4) {
+                                Circle().fill(p0Color).frame(width: 7, height: 7)
+                                Text(english ? "P0 Critical" : "P0 緊急")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(SemanticColors.tierColor("P0"))
+                            }
+                            HStack(spacing: 4) {
+                                Circle().fill(p1Color).frame(width: 7, height: 7)
+                                Text(english ? "P1 High" : "P1 最優先")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(SemanticColors.tierColor("P1"))
+                            }
+                        }
+                    } else if riskTrendChartMode == "p0p1_pct" {
+                        HStack(spacing: 5) {
+                            Circle().fill(p0Color).frame(width: 7, height: 7)
+                            Text(english ? "P0+P1 Share of All Findings (%)" : "全指摘に占める P0+P1 の割合推移 (%)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        HStack(spacing: 5) {
+                            Circle().fill(latestColor).frame(width: 7, height: 7)
+                            Text(english ? "Org Average Risk Score (0–100)" : "全体平均リスクスコア推移 (0–100)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer()
+
+                    Picker("", selection: $riskTrendChartMode) {
+                        Text(english ? "P0 / P1 Count" : "P0 / P1 件数").tag("p0p1_count")
+                        Text(english ? "P0+P1 %" : "P0+P1 割合 (%)").tag("p0p1_pct")
+                        Text(english ? "Risk Score" : "リスクスコア").tag("risk_score")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 310)
+                }
+
                 HStack(alignment: .center, spacing: 20) {
                     VStack(spacing: 4) {
                         HStack(alignment: .center, spacing: 6) {
                             VStack {
-                                Text("\(maxAxis)")
+                                Text(formatAxis(maxAxisD))
                                 Spacer()
-                                Text("\(midAxis)")
+                                Text(formatAxis(midAxisD))
                                 Spacer()
-                                Text("\(minAxis)")
+                                Text(formatAxis(minAxisD))
                             }
                             .font(.system(size: 9).monospacedDigit())
                             .foregroundStyle(.tertiary)
-                            .frame(width: 24, height: 88, alignment: .trailing)
+                            .frame(width: 28, height: 88, alignment: .trailing)
 
                             GeometryReader { geo in
                                 let w = max(1, geo.size.width)
@@ -2229,19 +2337,102 @@ struct MainContentView: View {
                                         .stroke(Color.secondary.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                                     }
 
-                                    if pts.count < 2 {
-                                        Text(english ? "Collecting org-wide trend snapshots (chart appears after next scan)" : "全体平均トレンドを蓄積中（次回の解析から推移グラフが表示されます）")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .multilineTextAlignment(.center)
-                                            .padding(.horizontal, 12)
-                                    } else {
-                                        // Area fill
+                                    if modePts.count < 2 {
+                                        Text(
+                                            english
+                                                ? "Collecting org-wide snapshots (trend line appears from next commit/scan)"
+                                                : "全社スナップショットを蓄積中（次回のコミット解析から右肩下がりの推移線が描画されます）"
+                                        )
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 12)
+                                    } else if riskTrendChartMode == "p0p1_count" {
+                                        // P1 Area + Line
                                         Path { path in
-                                            for (idx, pt) in pts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, pts.count - 1))
-                                                let val = Double(pt.orgRiskScore ?? pt.riskScore)
-                                                let norm = min(1.0, max(0.0, (val - Double(minAxis)) / Double(axisSpan)))
+                                            for (idx, pt) in modePts.enumerated() {
+                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let val = Double(pt.orgP1Count ?? 0)
+                                                let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
+                                                let y = pad + usableH * CGFloat(1.0 - norm)
+                                                if idx == 0 {
+                                                    path.move(to: CGPoint(x: x, y: h - pad))
+                                                    path.addLine(to: CGPoint(x: x, y: y))
+                                                } else {
+                                                    path.addLine(to: CGPoint(x: x, y: y))
+                                                }
+                                            }
+                                            path.addLine(to: CGPoint(x: w - pad, y: h - pad))
+                                            path.closeSubpath()
+                                        }
+                                        .fill(LinearGradient(colors: [p1Color.opacity(0.18), p1Color.opacity(0.01)], startPoint: .top, endPoint: .bottom))
+
+                                        Path { path in
+                                            for (idx, pt) in modePts.enumerated() {
+                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let val = Double(pt.orgP1Count ?? 0)
+                                                let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
+                                                let y = pad + usableH * CGFloat(1.0 - norm)
+                                                if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                                                else { path.addLine(to: CGPoint(x: x, y: y)) }
+                                            }
+                                        }
+                                        .stroke(p1Color, style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
+
+                                        // P0 Area + Line
+                                        Path { path in
+                                            for (idx, pt) in modePts.enumerated() {
+                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let val = Double(pt.orgP0Count ?? 0)
+                                                let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
+                                                let y = pad + usableH * CGFloat(1.0 - norm)
+                                                if idx == 0 {
+                                                    path.move(to: CGPoint(x: x, y: h - pad))
+                                                    path.addLine(to: CGPoint(x: x, y: y))
+                                                } else {
+                                                    path.addLine(to: CGPoint(x: x, y: y))
+                                                }
+                                            }
+                                            path.addLine(to: CGPoint(x: w - pad, y: h - pad))
+                                            path.closeSubpath()
+                                        }
+                                        .fill(LinearGradient(colors: [p0Color.opacity(0.24), p0Color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+
+                                        Path { path in
+                                            for (idx, pt) in modePts.enumerated() {
+                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let val = Double(pt.orgP0Count ?? 0)
+                                                let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
+                                                let y = pad + usableH * CGFloat(1.0 - norm)
+                                                if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                                                else { path.addLine(to: CGPoint(x: x, y: y)) }
+                                            }
+                                        }
+                                        .stroke(p0Color, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+
+                                        ForEach(Array(modePts.enumerated()), id: \.offset) { idx, pt in
+                                            let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                            let isLast = idx == modePts.count - 1
+                                            let y1 = pad + usableH * CGFloat(1.0 - min(1.0, max(0.0, (Double(pt.orgP1Count ?? 0) - minAxisD) / axisSpanD)))
+                                            let y0 = pad + usableH * CGFloat(1.0 - min(1.0, max(0.0, (Double(pt.orgP0Count ?? 0) - minAxisD) / axisSpanD)))
+                                            Circle()
+                                                .fill(isLast ? p1Color : p1Color.opacity(0.75))
+                                                .frame(width: isLast ? 6.5 : 4, height: isLast ? 6.5 : 4)
+                                                .position(x: x, y: y1)
+                                            Circle()
+                                                .fill(isLast ? p0Color : p0Color.opacity(0.8))
+                                                .frame(width: isLast ? 7 : 4, height: isLast ? 7 : 4)
+                                                .position(x: x, y: y0)
+                                        }
+                                    } else {
+                                        let strokeColor = riskTrendChartMode == "p0p1_pct" ? p0Color : latestColor
+                                        Path { path in
+                                            for (idx, pt) in modePts.enumerated() {
+                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let val = riskTrendChartMode == "p0p1_pct"
+                                                    ? (pt.orgP01Pct ?? 0.0)
+                                                    : Double(pt.orgRiskScore ?? pt.riskScore)
+                                                let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
                                                 let y = pad + usableH * CGFloat(1.0 - norm)
                                                 if idx == 0 {
                                                     path.move(to: CGPoint(x: x, y: h - pad))
@@ -2255,37 +2446,36 @@ struct MainContentView: View {
                                         }
                                         .fill(
                                             LinearGradient(
-                                                colors: [latestColor.opacity(0.28), latestColor.opacity(0.02)],
+                                                colors: [strokeColor.opacity(0.28), strokeColor.opacity(0.02)],
                                                 startPoint: .top,
                                                 endPoint: .bottom
                                             )
                                         )
 
-                                        // Line stroke
                                         Path { path in
-                                            for (idx, pt) in pts.enumerated() {
-                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, pts.count - 1))
-                                                let val = Double(pt.orgRiskScore ?? pt.riskScore)
-                                                let norm = min(1.0, max(0.0, (val - Double(minAxis)) / Double(axisSpan)))
+                                            for (idx, pt) in modePts.enumerated() {
+                                                let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                                let val = riskTrendChartMode == "p0p1_pct"
+                                                    ? (pt.orgP01Pct ?? 0.0)
+                                                    : Double(pt.orgRiskScore ?? pt.riskScore)
+                                                let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
                                                 let y = pad + usableH * CGFloat(1.0 - norm)
-                                                if idx == 0 {
-                                                    path.move(to: CGPoint(x: x, y: y))
-                                                } else {
-                                                    path.addLine(to: CGPoint(x: x, y: y))
-                                                }
+                                                if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                                                else { path.addLine(to: CGPoint(x: x, y: y)) }
                                             }
                                         }
-                                        .stroke(latestColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                                        .stroke(strokeColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
 
-                                        // Data point markers
-                                        ForEach(Array(pts.enumerated()), id: \.offset) { idx, pt in
-                                            let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, pts.count - 1))
-                                            let val = Double(pt.orgRiskScore ?? pt.riskScore)
-                                            let norm = min(1.0, max(0.0, (val - Double(minAxis)) / Double(axisSpan)))
+                                        ForEach(Array(modePts.enumerated()), id: \.offset) { idx, pt in
+                                            let x = pad + usableW * CGFloat(idx) / CGFloat(max(1, modePts.count - 1))
+                                            let val = riskTrendChartMode == "p0p1_pct"
+                                                ? (pt.orgP01Pct ?? 0.0)
+                                                : Double(pt.orgRiskScore ?? pt.riskScore)
+                                            let norm = min(1.0, max(0.0, (val - minAxisD) / axisSpanD))
                                             let y = pad + usableH * CGFloat(1.0 - norm)
-                                            let isLast = idx == pts.count - 1
+                                            let isLast = idx == modePts.count - 1
                                             Circle()
-                                                .fill(isLast ? latestColor : latestColor.opacity(0.75))
+                                                .fill(isLast ? strokeColor : strokeColor.opacity(0.75))
                                                 .frame(width: isLast ? 7 : 4, height: isLast ? 7 : 4)
                                                 .position(x: x, y: y)
                                         }
@@ -2296,7 +2486,7 @@ struct MainContentView: View {
                             .background(Color(nsColor: .windowBackgroundColor).opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.4)))
                         }
-                        if pts.count >= 2 {
+                        if modePts.count >= 2 {
                             HStack {
                                 Text(firstLabel)
                                 Spacer()
@@ -2308,38 +2498,45 @@ struct MainContentView: View {
                             }
                             .font(.system(size: 9.5).monospacedDigit())
                             .foregroundStyle(.tertiary)
-                            .padding(.leading, 30)
+                            .padding(.leading, 34)
                             .padding(.trailing, 4)
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("P0: \(p0Total)")
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundStyle(SemanticColors.tierColor("P0"))
+                            Text("·").foregroundStyle(.tertiary)
+                            Text("P1: \(p1Total)")
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundStyle(SemanticColors.tierColor("P1"))
+                            Text(String(format: "(%.1f%%)", liveP01Pct))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                         HStack(spacing: 6) {
-                            Text(english ? "Latest:" : "直近スコア:")
+                            Text(english ? "Risk Score:" : "リスクスコア:")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("\(latestScore) / 100")
-                                .font(.subheadline.bold().monospacedDigit())
+                                .font(.caption.bold().monospacedDigit())
                                 .foregroundStyle(latestColor)
-                            if prev != nil && scoreDelta != 0 {
+                            if riskTrendChartMode == "risk_score", prevScorePt != nil, scoreDelta != 0 {
                                 Text(scoreDelta > 0 ? "▲+\(scoreDelta)" : "▼\(scoreDelta)")
                                     .font(.caption2.bold().monospacedDigit())
                                     .foregroundStyle(scoreDelta > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
                             }
-                            Text(english ? "(Avg \(avgScore))" : "(平均 \(avgScore))")
-                                .font(.caption2.monospacedDigit().weight(.medium))
-                                .foregroundStyle(riskScoreColor(avgScore))
                         }
-                        Text("P0: \(p0Total) · P1: \(p1Total)")
-                            .font(.caption.monospacedDigit().weight(.semibold))
                         Text(english ? "New: +\(totalNew) · Resolved: -\(totalResolved)" : "新規: +\(totalNew) · 解消: -\(totalResolved)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
-                            Text(english ? "Last \(pts.count) scans" : "直近 \(pts.count) スキャン")
+                            Text(english ? "Last \(reasonPts.count) scans" : "直近 \(reasonPts.count) スキャン")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
-                            if !pts.isEmpty {
+                            if !reasonPts.isEmpty {
                                 Button {
                                     withAnimation(.easeInOut(duration: 0.16)) {
                                         showRiskTrendReasons.toggle()
@@ -2359,13 +2556,13 @@ struct MainContentView: View {
                     .frame(width: 230, alignment: .leading)
                 }
 
-                if showRiskTrendReasons && !pts.isEmpty {
+                if showRiskTrendReasons && !reasonPts.isEmpty {
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
                         Text(english ? "Recent Scan Score Changes (Newest First)" : "直近スキャンのスコア変動理由（新しい順）")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        ForEach(Array(pts.reversed().prefix(10))) { pt in
+                        ForEach(Array(reasonPts.reversed().prefix(10))) { pt in
                             HStack(spacing: 10) {
                                 Text(pt.shortTimestamp)
                                     .font(.caption2.monospacedDigit())
@@ -4764,6 +4961,12 @@ struct MainContentView: View {
             let parsedHistory: [AspmHistoryPoint] = rawHistory.enumerated().map { idx, h in
                 let repoScore = (h["risk_score"] as? Int) ?? 0
                 let orgScore = h["org_risk_score"] as? Int
+                let orgP0 = h["org_p0_count"] as? Int
+                let orgP1 = h["org_p1_count"] as? Int
+                let orgP2 = h["org_p2_count"] as? Int
+                let orgP3 = h["org_p3_count"] as? Int
+                let orgPct: Double? = (h["org_p01_pct"] as? Double)
+                    ?? (h["org_p01_pct"] as? Int).map { Double($0) }
                 return AspmHistoryPoint(
                     id: "\(idx)-\((h["timestamp"] as? String) ?? "")",
                     timestamp: (h["timestamp"] as? String) ?? "",
@@ -4771,6 +4974,11 @@ struct MainContentView: View {
                     riskScore: orgScore ?? repoScore,
                     repoRiskScore: repoScore,
                     orgRiskScore: orgScore,
+                    orgP0Count: orgP0,
+                    orgP1Count: orgP1,
+                    orgP2Count: orgP2,
+                    orgP3Count: orgP3,
+                    orgP01Pct: orgPct,
                     repoDelta: (h["repo_delta"] as? Int) ?? 0,
                     p0Count: (h["p0_count"] as? Int) ?? 0,
                     p1Count: (h["p1_count"] as? Int) ?? 0,
@@ -7100,6 +7308,11 @@ private struct AspmHistoryPoint: Identifiable {
     let riskScore: Int
     let repoRiskScore: Int
     let orgRiskScore: Int?
+    let orgP0Count: Int?
+    let orgP1Count: Int?
+    let orgP2Count: Int?
+    let orgP3Count: Int?
+    let orgP01Pct: Double?
     let repoDelta: Int
     let p0Count: Int
     let p1Count: Int
@@ -7107,6 +7320,7 @@ private struct AspmHistoryPoint: Identifiable {
     let resolvedCount: Int
 
     var shortTimestamp: String {
+        if timestamp == "LIVE" { return "現在" }
         guard !timestamp.isEmpty else { return "-" }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
