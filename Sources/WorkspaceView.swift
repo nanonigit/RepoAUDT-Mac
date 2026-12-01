@@ -1443,13 +1443,24 @@ struct MainContentView: View {
                         }
                     }
                     Button {
-                        triggerSidebarAppUpdate = true
-                        showPage(.system)
+                        Task { await checkForAppUpdates() }
                     } label: {
-                        Label(english ? "Update" : "アップデート", systemImage: "arrow.down.circle")
+                        if checkingAppUpdate {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.small)
+                                Text(english ? "Checking…" : "確認中…")
+                            }
+                        } else if applyingAppUpdate {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.small)
+                                Text(english ? "Updating…" : "更新中…")
+                            }
+                        } else {
+                            Label(english ? "Update" : "アップデート", systemImage: "arrow.down.circle")
+                        }
                     }
                     .buttonStyle(.bordered)
-                    .disabled(!backend.isReady)
+                    .disabled(!backend.isReady || checkingAppUpdate || applyingAppUpdate)
                 }
                 .task {
                     await refreshDashboardVersionHeader()
@@ -4017,6 +4028,7 @@ struct MainContentView: View {
                     ? "RepoAUDT Mac is up to date (\(localCommit))."
                     : "RepoAUDT Mac は最新です (\(localCommit))。"
             }
+            await refreshDashboardVersionHeader()
         } catch {
             appUpdateStatusMessage = error.localizedDescription
         }
