@@ -5167,26 +5167,27 @@ struct MainContentView: View {
                     parts.append("\(n) \(v)")
                 }
             }
-            return (!parts.isEmpty, parts.isEmpty ? (english ? "Built-in scanner" : "内蔵エンジン稼働中") : parts.joined(separator: " · "))
+            return (!parts.isEmpty, parts.isEmpty ? (english ? "Built-in engine" : "内蔵エンジン稼働中") : parts.joined(separator: " · "))
         }
-        let scaTools = toolVer(["trivy", "yara"])
-        let sastTools = toolVer(["semgrep", "ruff", "hadolint"])
+        let scaTools = toolVer(["trivy"])
+        let yaraTools = toolVer(["yara"])
         let secretTools = toolVer(["gitleaks", "trufflehog"])
-        let ciTools = toolVer(["zizmor", "actionlint"])
+        let sastCiTools = toolVer(["semgrep", "ruff", "hadolint", "zizmor", "actionlint"])
+        let formattedMonitorLast = formattedAnalysisDate(monitorLastCheckTime) ?? monitorLastCheckTime
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             liveEngineCard(
-                title: english ? "Dependencies & Malware (OSV + Trivy + YARA)" : "依存関係・マルウェア（OSV + Trivy + YARA）",
+                title: english ? "Dependencies & Supply Chain (OSV + Trivy)" : "依存関係・サプライチェーン（OSV + Trivy）",
                 active: true,
                 statusText: scaTools.text,
                 freshnessText: !vulnDbTrivyAt.isEmpty
-                    ? "Trivy DB: \(vulnDbTrivyAt)" + (!vulnDbOsvEpssAt.isEmpty ? " · OSV: \(vulnDbOsvEpssAt)" : "")
-                    : (!vulnDbOsvEpssAt.isEmpty ? "OSV / EPSS: \(vulnDbOsvEpssAt)" : (english ? "Live API + Local YARA" : "API照合＋ローカルYARA")),
+                    ? "Trivy DB: \(vulnDbTrivyAt)"
+                    : (english ? "Live OSV / EPSS lookup" : "OSV / EPSS リアルタイム照合"),
                 summary: english
-                    ? "CVEs (KEV/EPSS), MAL-* malware, local offline YARA rules (WebShell/Miner/ReverseShell), EOL & CycloneDX SBOM."
-                    : "既知 CVE（KEV/EPSS）・MAL-*・完全ローカル YARA マルウェア検知（WebShell/マイナー/バックドア）・SBOM 出力。",
+                    ? "Detects CVEs (KEV/EPSS), MAL-* packages, EOL runtimes, copyleft licenses & exports CycloneDX SBOM."
+                    : "既知 CVE（KEV/EPSS）・悪性パッケージ（MAL-*）・EOL・ライセンス違反を検出し SBOM を出力。",
                 symbol: "shippingbox.fill",
-                tint: SemanticColors.tierColor("P0"),
+                tint: SemanticColors.tierColor("P1"),
                 actionLabel: english ? "Update DB" : "DB更新",
                 actionBusy: updatingAuditDb
             ) {
@@ -5194,64 +5195,64 @@ struct MainContentView: View {
             }
 
             liveEngineCard(
-                title: english ? "SAST, Web Config & IaC" : "ソースコード・Web設定・IaC 監査",
-                active: sastTools.active,
-                statusText: sastTools.text,
-                freshnessText: english ? "Covering \(repositories.count) repos" : "対象 \(repositories.count) リポジトリ監査中",
+                title: english ? "Local Malware & AI Backdoor (YARA + Unicode)" : "ローカルマルウェア・AI バックドア検知（YARA）",
+                active: true,
+                statusText: yaraTools.active ? "\(yaraTools.text) · Trojan Source" : (english ? "Built-in Unicode/AI Backdoor" : "内蔵スキャナ稼働中"),
+                freshnessText: english ? "100% offline · 0 data sent" : "完全ローカル（外部送信ゼロ）",
                 summary: english
-                    ? "SQLi/XSS, CORS & Next.js misconfigs, Terraform & Dockerfile checks."
-                    : "SQLi/XSS・危険な CORS・Next.js・Terraform / Dockerfile 設定ミスを検出。",
-                symbol: "magnifyingglass.circle.fill",
-                tint: SemanticColors.tierColor("P1")
+                    ? "YARA rules (WebShell, miner, reverse shell, stealer), hidden BiDi/Unicode Tags & .cursorrules / CLAUDE.md backdoors (P0)."
+                    : "YARA（WebShell・マイナー・リバースシェル・Stealer）、隠し Unicode、AI ルールファイルバックドアを P0 検知。",
+                symbol: "ant.fill",
+                tint: SemanticColors.tierColor("P0")
             )
 
             liveEngineCard(
-                title: english ? "Secrets, Git History & Revocation" : "シークレット・Git履歴＆失効確認",
+                title: english ? "Secrets, Git History & Revocation" : "シークレット・Git 履歴＆失効確認",
                 active: secretTools.active,
                 statusText: secretTools.text,
-                freshnessText: english ? "800+ rules · Public key filter ON" : "800+ ルール · 公開キー除外・API失効確認対応",
+                freshnessText: english ? "800+ rules · Public key filter ON" : "800+ ルール · 公開キー除外・API 失効確認",
                 summary: english
-                    ? "Masks HEAD & Git history secrets, detects Trojan Source / hidden Unicode & AI rules backdoors, plus opt-in AWS/OpenAI/GitHub revocation checks."
-                    : "HEAD＋過去履歴の鍵露出・隠しUnicode・AIルールバックドアをP0検出し、AWS/OpenAI/GitHub失効確認に対応。",
+                    ? "Masks HEAD & Git history leaks, checks commit history persistence, and verifies AWS/OpenAI/GitHub revocation."
+                    : "HEAD＋過去履歴の鍵露出をマスク検出し、履歴残存の自動判定と AWS/OpenAI/GitHub 失効確認に対応。",
                 symbol: "key.fill",
                 tint: SemanticColors.role("actionText")
             )
 
             liveEngineCard(
-                title: english ? "GitHub Actions & ASPM Gate" : "GitHub Actions・Posture・ASPM ゲート",
-                active: ciTools.active,
-                statusText: ciTools.text,
-                freshnessText: english ? "Evaluating \(aspmRepos.count) repos" : "\(aspmRepos.count) リポジトリをゲート評価中",
+                title: english ? "SAST, IaC & GitHub Actions" : "コード・IaC・GitHub Actions 監査",
+                active: sastCiTools.active,
+                statusText: sastCiTools.text,
+                freshnessText: english ? "\(repositories.count) repos · ASPM gate" : "\(repositories.count) リポジトリ · ASPM ゲート評価",
                 summary: english
-                    ? "Workflow injection/permissions, repo protection, tier-budgeted Risk Score & PASS/WARN/BLOCK gate."
-                    : "ワークフロー権限・インジェクション・保護設定・Risk Score と BLOCK/WARN ゲートを評価。",
-                symbol: "gearshape.2.fill",
+                    ? "SQLi/XSS, CORS, Next.js, Terraform/Dockerfile, workflow injection/permissions & tier-budgeted Risk Score."
+                    : "SQLi/XSS・CORS・Next.js・Terraform/Dockerfile・Actions 権限/インジェクションと BLOCK/WARN ゲートを評価。",
+                symbol: "magnifyingglass.circle.fill",
                 tint: SemanticColors.tierColor("P2")
             )
 
             liveEngineCard(
                 title: english ? "AI Second Opinion & Deduplication" : "AI セカンドオピニオン & 重複マージ",
                 active: !engineAiSummary.isEmpty,
-                statusText: engineAiSummary.isEmpty ? (english ? "Configure in AI Connections" : "AI接続タブで設定可能") : engineAiSummary,
-                freshnessText: english ? "Redacted code context enabled" : "マスク済みコード文脈＋静的解析マージ有効",
+                statusText: engineAiSummary.isEmpty ? (english ? "Configure in AI Connections" : "AI 接続タブで設定可能") : engineAiSummary,
+                freshnessText: english ? "Redacted context · Static merge" : "マスク済みコード文脈＋静的解析マージ",
                 summary: english
-                    ? "Cross-checks findings with secondary AI, deduplicates AI + OSV/Actions alerts, and powers repo AI Chat."
-                    : "セカンド AI で過検知を検証し、AI と OSV/Actions の重複統合・リポジトリ別相談を提供。",
+                    ? "Cross-checks findings with secondary AI, merges overlapping AI + OSV/Actions alerts, and powers repo AI Chat."
+                    : "セカンド AI で過検知を検証し、AI と OSV/Actions の重複統合・リポジトリ別 AI 相談を提供。",
                 symbol: "sparkles",
                 tint: Color.purple
             )
 
             liveEngineCard(
-                title: english ? "Auto Commit Monitor (launchd)" : "新着コミット自動監視（launchd 常駐）",
+                title: english ? "Auto Commit Monitor & Alerts (launchd)" : "新着コミット自動監視・通知（launchd 常駐）",
                 active: monitorEnabled,
                 statusText: monitorEnabled
                     ? (monitorLaunchdInstalled ? (english ? "Background daemon active" : "アプリ未起動時も常駐中") : (english ? "In-app active" : "アプリ起動中監視"))
                     : (english ? "Paused" : "停止中"),
-                freshnessText: !monitorLastCheckTime.isEmpty
-                    ? (english ? "Last check: \(monitorLastCheckTime)" : "最終確認: \(monitorLastCheckTime)")
+                freshnessText: !formattedMonitorLast.isEmpty
+                    ? (english ? "Last check: \(formattedMonitorLast)" : "最終確認: \(formattedMonitorLast)")
                     : (english ? "Monitoring \(repositories.count) repos" : "\(repositories.count) リポジトリ監視中"),
                 summary: english
-                    ? "Re-audits new commits automatically, tracks P0/P1 remediation resolution, and notifies via macOS / Google Chat."
+                    ? "Re-audits new commits automatically, tracks P0/P1 resolution, and alerts via macOS & Google Chat."
                     : "新着コミットを自動再監査し、P0/P1 解消追跡および macOS / Google Chat 通知を実行。",
                 symbol: "arrow.triangle.2.circlepath.circle.fill",
                 tint: SemanticColors.role("successText")
