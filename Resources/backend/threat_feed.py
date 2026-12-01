@@ -469,6 +469,7 @@ def fetch_and_correlate_threat_feed(
     findings_by_repo = _build_global_finding_index(non_root)
     repo_inventories: List[Tuple[str, str, Dict[str, List[str]], Set[str]]] = []
     stack_repo_counts: Dict[str, int] = {}
+    stack_repos_map: Dict[str, List[Dict[str, str]]] = {}
     for d in non_root:
         did = str(d.get("id") or "").strip()
         rname = str(d.get("repo") or d.get("github_url") or "Repository").strip()
@@ -476,6 +477,7 @@ def fetch_and_correlate_threat_feed(
         repo_inventories.append((did, rname, st_map, cve_set))
         for sk in st_map:
             stack_repo_counts[sk] = stack_repo_counts.get(sk, 0) + 1
+            stack_repos_map.setdefault(sk, []).append({"id": did, "repo": rname})
 
     # Correlate each threat item against repository inventories
     correlated: List[Dict[str, Any]] = []
@@ -543,6 +545,10 @@ def fetch_and_correlate_threat_feed(
         "db_freshness": db_freshness,
         "scanned_repos": len(non_root),
         "stack_inventory": dict(sorted(stack_repo_counts.items(), key=lambda kv: -kv[1])),
+        "stack_repos": {
+            k: sorted(v, key=lambda x: x["repo"].lower())
+            for k, v in sorted(stack_repos_map.items(), key=lambda kv: -len(kv[1]))
+        },
         "matched_count": matched_count,
         "unaffected_count": len(correlated) - matched_count,
         "items": correlated,

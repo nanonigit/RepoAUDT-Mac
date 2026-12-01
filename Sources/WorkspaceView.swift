@@ -185,6 +185,8 @@ struct MainContentView: View {
     @State private var threatFeedScannedRepos = 0
     @State private var threatFeedFetchedAt = ""
     @State private var threatFeedStackSummary = ""
+    @State private var threatFeedStacks: [(name: String, repos: [(id: String, repo: String)])] = []
+    @State private var selectedStackPopover: String? = nil
     @State private var threatFeedSourceWarnings: [String] = []
     @State private var vulnDbOsvEpssAt = ""
     @State private var vulnDbFeedAt = ""
@@ -5864,6 +5866,18 @@ struct MainContentView: View {
             }
             let stackDict = json["stack_inventory"] as? [String: Int] ?? [:]
             let stackStr = stackDict.sorted { $0.value > $1.value }.prefix(6).map { "\($0.key)(\($0.value))" }.joined(separator: " · ")
+            let rawStackRepos = json["stack_repos"] as? [String: [[String: Any]]] ?? [:]
+            let parsedStacks: [(name: String, repos: [(id: String, repo: String)])] = stackDict
+                .sorted { $0.value > $1.value }
+                .prefix(8)
+                .map { key, _ in
+                    let items = (rawStackRepos[key] ?? []).compactMap { entry -> (id: String, repo: String)? in
+                        let r = (entry["repo"] as? String) ?? ""
+                        let i = (entry["id"] as? String) ?? ""
+                        return r.isEmpty ? nil : (id: i, repo: r)
+                    }
+                    return (name: key, repos: items)
+                }
             var sourceWarnings: [String] = []
             if let sources = json["sources"] as? [String: [String: Any]] {
                 if let kev = sources["cisa_kev"], (kev["ok"] as? Bool) == false {
@@ -5885,6 +5899,7 @@ struct MainContentView: View {
                 threatFeedScannedRepos = (json["scanned_repos"] as? Int) ?? 0
                 threatFeedFetchedAt = (json["fetched_at"] as? String) ?? ""
                 threatFeedStackSummary = stackStr
+                threatFeedStacks = parsedStacks
                 threatFeedSourceWarnings = sourceWarnings
                 vulnDbOsvEpssAt = osvAt
                 vulnDbFeedAt = feedAt
@@ -6134,21 +6149,7 @@ struct MainContentView: View {
 
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Text(english ? "Affected: \(threatFeedMatchedCount)" : "影響あり: \(threatFeedMatchedCount)件")
-                        .font(.caption.bold().monospacedDigit())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            (threatFeedMatchedCount > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText")).opacity(0.16),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(threatFeedMatchedCount > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
-
-                    Text(english ? "Not Affected: \(threatFeedUnaffectedCount)" : "影響なし確認済: \(threatFeedUnaffectedCount)件")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-
+                HStack(spacing: 8) {
                     if !threatFeedSourceWarnings.isEmpty {
                         Label(
                             english
@@ -6163,13 +6164,85 @@ struct MainContentView: View {
                         .foregroundStyle(SemanticColors.role("warningText"))
                     }
 
-                    if !threatFeedStackSummary.isEmpty {
-                        Text(english ? "Detected Stacks: \(threatFeedStackSummary)" : "自社構成: \(threatFeedStackSummary)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
+                    if !threatFeedStacks.isEmpty {
+                        Text(english ? "Detected Stacks:" : "自社構成:")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(threatFeedStacks, id: \.name) { st in
+                                    Button {
+                                        selectedStackPopover = (selectedStackPopover == st.name) ? nil : st.name
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(st.name)
+                                                .font(.caption2.monospaced().weight(.medium))
+                                            Text("\(st.repos.count)")
+                                                .font(.caption2.monospacedDigit().bold())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                        .overlay(Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 0.8))
+                                        .foregroundStyle(.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(english ? "Click to view \(st.repos.count) repositories using \(st.name)" : "クリックして \(st.name) を使用している \(st.repos.count) リポジトリを表示")
+                                    .popover(
+                                        isPresented: Binding(
+                                            get: { selectedStackPopover == st.name },
+                                            set: { if !$0 && selectedStackPopover == st.name { selectedStackPopover = nil } }
+                                        ),
+                                        arrowEdge: .bottom
+                                    ) {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            HStack {
+                                                Text(english ? "\(st.name) — \(st.repos.count) repositories" : "\(st.name) を使用中のリポジトリ（\(st.repos.count)件）")
+                                                    .font(.caption.bold())
+                                                Spacer()
+                                            }
+                                            Divider()
+                                            ScrollView {
+                                                VStack(alignment: .leading, spacing: 4) {
+                                                    ForEach(st.repos, id: \.repo) { r in
+                                                        Button {
+                                                            selectedStackPopover = nil
+                                                            if !r.id.isEmpty {
+                                                                selection = ["repo:\(r.id)"]
+                                                            }
+                                                        } label: {
+                                                            HStack(spacing: 6) {
+                                                                Image(systemName: "folder.fill")
+                                                                    .font(.caption2)
+                                                                    .foregroundStyle(.secondary)
+                                                                Text(r.repo)
+                                                                    .font(.caption.monospaced())
+                                                                    .foregroundStyle(.primary)
+                                                                    .lineLimit(1)
+                                                                Spacer()
+                                                                Image(systemName: "arrow.up.right")
+                                                                    .font(.caption2)
+                                                                    .foregroundStyle(.tertiary)
+                                                            }
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 4)
+                                                            .contentShape(Rectangle())
+                                                        }
+                                                        .buttonStyle(.plain)
+                                                    }
+                                                }
+                                            }
+                                            .frame(maxHeight: 240)
+                                        }
+                                        .padding(12)
+                                        .frame(width: 320)
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     Picker("", selection: Binding(
                         get: { threatFeedShowAll },
                         set: { newVal in
