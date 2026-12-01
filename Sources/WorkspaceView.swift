@@ -3381,6 +3381,40 @@ struct MainContentView: View {
         }
     }
 
+    private func resolvedTier(for item: ResolvedFindingSummary, repo: String) -> String {
+        let badge = remediationIndexBadge(repo: repo, file: item.file, title: item.title)
+        if badge.hasPrefix("P0") { return "P0" }
+        if badge.hasPrefix("P1") { return "P1" }
+        if badge.hasPrefix("P2") { return "P2" }
+        if badge.hasPrefix("P3") { return "P3" }
+        if item.requiresRevoke { return "P0" }
+        switch item.severity.lowercased() {
+        case "critical", "high": return "P1"
+        case "medium", "warning": return "P2"
+        default: return "P3"
+        }
+    }
+
+    private func resolvedTierSummaryPills(for updates: [MonitorUpdateEvent]) -> [(tier: String, count: Int, color: Color)] {
+        var counts: [String: Int] = ["P0": 0, "P1": 0, "P2": 0, "P3": 0]
+        for upd in updates {
+            for item in upd.resolvedFindings {
+                let t = resolvedTier(for: item, repo: upd.repo)
+                counts[t, default: 0] += 1
+            }
+        }
+        let defs: [(String, Color)] = [
+            ("P0", Color(red: 0.92, green: 0.24, blue: 0.28)),
+            ("P1", .orange),
+            ("P2", .yellow),
+            ("P3", SemanticColors.role("infoText")),
+        ]
+        return defs.compactMap { tier, col in
+            let c = counts[tier] ?? 0
+            return c > 0 ? (tier: tier, count: c, color: col) : nil
+        }
+    }
+
     @ViewBuilder
     private func monitorUpdatesCard() -> some View {
         let totalCount = monitorUpdates.count
@@ -3390,6 +3424,7 @@ struct MainContentView: View {
         let startIdx = safePage * pageSize
         let endIdx = min(totalCount, startIdx + pageSize)
         let pageSlice = startIdx < endIdx ? Array(monitorUpdates[startIdx..<endIdx]) : []
+        let totalTierPills = resolvedTierSummaryPills(for: monitorUpdates)
 
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
@@ -3413,6 +3448,14 @@ struct MainContentView: View {
                             Text(english ? "(\(totalCount))" : "(\(totalCount)件)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
+                            ForEach(totalTierPills, id: \.tier) { pill in
+                                Text(english ? "\(pill.tier): \(pill.count)" : "\(pill.tier): \(pill.count)件")
+                                    .font(.caption2.monospacedDigit().bold())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(pill.color.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(pill.color)
+                            }
                         }
                         .contentShape(Rectangle())
                     }
@@ -3498,12 +3541,23 @@ struct MainContentView: View {
                 }
                 Spacer()
                 if upd.resolvedCount > 0 {
-                    Text(english ? "✓ \(upd.resolvedCount) resolved" : "✓ \(upd.resolvedCount)件解消")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
-                        .foregroundStyle(SemanticColors.role("successText"))
+                    let rowTierPills = resolvedTierSummaryPills(for: [upd])
+                    HStack(spacing: 5) {
+                        ForEach(rowTierPills, id: \.tier) { pill in
+                            Text(english ? "\(pill.tier): \(pill.count)" : "\(pill.tier): \(pill.count)件")
+                                .font(.caption2.monospacedDigit().bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(pill.color.opacity(0.16), in: Capsule())
+                                .foregroundStyle(pill.color)
+                        }
+                        Text(english ? "✓ \(upd.resolvedCount) resolved" : "✓ \(upd.resolvedCount)件解消")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
+                            .foregroundStyle(SemanticColors.role("successText"))
+                    }
                 } else {
                     Text(english ? "Remaining: \(upd.findings)" : "残存指摘: \(upd.findings)件")
                         .font(.caption)
