@@ -202,7 +202,8 @@ struct MainContentView: View {
     @State private var showRiskTrendReasons = false
     @AppStorage("riskTrendChartMode") private var riskTrendChartMode = "p0p1_count"
     @State private var showAspmLegend = false
-    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed"
+    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "kpi,details"
+    @AppStorage("dashboardDetailTab") private var dashboardDetailTab = "remediation"
     @AppStorage("revocationCardCollapsed") private var revocationCardCollapsed = false
     @AppStorage("monitorUpdatesCardCollapsed") private var monitorUpdatesCardCollapsed = false
     @AppStorage("remediationTrackerCardCollapsed") private var remediationTrackerCardCollapsed = true
@@ -1581,35 +1582,6 @@ struct MainContentView: View {
 
                 ForEach(orderedDashboardSections, id: \.self) { sectionId in
                     switch sectionId {
-                    case "remediation_tracker":
-                        if remediationRequestedCount > 0 || remediationResolvedCount > 0 || !revocationChecks.isEmpty {
-                            dashboardSectionWrapper(id: "remediation_tracker", title: english ? "Remediation & Key Revocation Tracker" : "修正依頼・キー失効トラッカー") {
-                                EmptyView()
-                            } content: {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    if remediationRequestedCount > 0 || remediationResolvedCount > 0 {
-                                        remediationTrackerSummaryBar()
-                                    }
-                                    if !revocationChecks.isEmpty {
-                                        revocationChecklistCard()
-                                    }
-                                }
-                            }
-                        }
-                    case "commit_monitor":
-                        if !allRepos.isEmpty {
-                            dashboardSectionWrapper(id: "commit_monitor", title: english ? "New Commit Monitor & Resolved Log" : "新着コミット監視・解消ログ") {
-                                EmptyView()
-                            } content: {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    commitMonitorBar()
-                                    if !monitorUpdates.isEmpty {
-                                        monitorUpdatesCard()
-                                    }
-                                }
-                            }
-                        }
-
                     case "kpi":
                         dashboardSectionWrapper(id: "kpi", title: english ? "Security KPI & Trend" : "セキュリティKPI・推移トレンド") {
                             HStack(spacing: 8) {
@@ -1833,40 +1805,110 @@ struct MainContentView: View {
                             }
                         }
 
-                    case "threat_feed":
-                        dashboardSectionWrapper(id: "threat_feed", title: english ? "Threat Intelligence & Active Audit Engines" : "脅威フィード・監査エンジン稼働状況") {
-                            HStack(spacing: 8) {
-                                if !auditDbUpdateNotice.isEmpty {
-                                    Text(auditDbUpdateNotice)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(SemanticColors.role("successText"))
+                    case "details":
+                        VStack(alignment: .leading, spacing: 12) {
+                            let pendingRevocations = revocationChecks.filter { !$0.revokedConfirmed }.count
+                            let remediationBadgeCount = remediationRequestedCount + pendingRevocations
+
+                            HStack(spacing: 10) {
+                                Picker("", selection: $dashboardDetailTab) {
+                                    Text(
+                                        remediationBadgeCount > 0
+                                            ? (english ? "Remediation & Keys (\(remediationBadgeCount))" : "修正依頼 & キー失効 (\(remediationBadgeCount))")
+                                            : (english ? "Remediation & Keys" : "修正依頼 & キー失効")
+                                    ).tag("remediation")
+                                    Text(
+                                        monitorUpdates.isEmpty
+                                            ? (english ? "Commit Monitor" : "コミット監視")
+                                            : (english ? "Commit Monitor (\(monitorUpdates.count))" : "コミット監視 (\(monitorUpdates.count))")
+                                    ).tag("monitor")
+                                    Text(
+                                        threatFeedMatchedCount > 0
+                                            ? (english ? "Threats & Engines (\(threatFeedMatchedCount))" : "脅威 & エンジン (\(threatFeedMatchedCount))")
+                                            : (english ? "Threats & Engines" : "脅威 & エンジン")
+                                    ).tag("threat")
                                 }
-                                if !threatFeedFetchedAt.isEmpty {
-                                    Text(threatFeedFetchedAt)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.tertiary)
-                                }
-                                Button {
-                                    Task { await updateAllFeedsAndDatabases() }
-                                } label: {
-                                    if loadingThreatFeed || updatingAuditTarget != nil {
-                                        HStack(spacing: 5) {
-                                            ProgressView().controlSize(.small)
-                                            Text(english ? "Updating…" : "更新中…")
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(maxWidth: 560)
+
+                                Spacer(minLength: 8)
+
+                                if dashboardDetailTab == "threat" {
+                                    if !auditDbUpdateNotice.isEmpty {
+                                        Text(auditDbUpdateNotice)
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(SemanticColors.role("successText"))
+                                    }
+                                    if !threatFeedFetchedAt.isEmpty {
+                                        Text(threatFeedFetchedAt)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Button {
+                                        Task { await updateAllFeedsAndDatabases() }
+                                    } label: {
+                                        if loadingThreatFeed || updatingAuditTarget != nil {
+                                            HStack(spacing: 5) {
+                                                ProgressView().controlSize(.small)
+                                                Text(english ? "Updating…" : "更新中…")
+                                            }
+                                        } else {
+                                            Label(english ? "Update Feeds & DB" : "フィード・DBを一括更新", systemImage: "arrow.clockwise")
+                                                .foregroundStyle(.primary)
                                         }
-                                    } else {
-                                        Label(english ? "Update Feeds & DB" : "フィード・DBを一括更新", systemImage: "arrow.clockwise")
-                                            .foregroundStyle(.primary)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(loadingThreatFeed || updatingAuditTarget != nil || !backend.isReady)
+                                }
+                            }
+
+                            switch dashboardDetailTab {
+                            case "monitor":
+                                if !allRepos.isEmpty {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        commitMonitorBar()
+                                        if !monitorUpdates.isEmpty {
+                                            monitorUpdatesCard()
+                                        }
+                                    }
+                                } else {
+                                    ContentUnavailableView(
+                                        english ? "No repositories monitored yet" : "監視対象のリポジトリはまだありません",
+                                        systemImage: "arrow.triangle.2.circlepath",
+                                        description: Text(english ? "Add a repository to enable automatic commit monitoring." : "リポジトリを追加すると新着コミット監視が有効になります。")
+                                    )
+                                }
+
+                            case "threat":
+                                VStack(alignment: .leading, spacing: 12) {
+                                    threatFeedCard()
+                                    activeEnginesGrid()
+                                }
+
+                            default:
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if remediationRequestedCount > 0 || remediationResolvedCount > 0 {
+                                        remediationTrackerSummaryBar()
+                                    }
+                                    if !revocationChecks.isEmpty {
+                                        revocationChecklistCard()
+                                    }
+                                    if remediationRequestedCount == 0 && remediationResolvedCount == 0 && revocationChecks.isEmpty {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "checkmark.shield.fill")
+                                                .foregroundStyle(SemanticColors.role("successText"))
+                                            Text(english ? "No active remediation requests or pending key revocations." : "現在、対応待ちの修正依頼や未確認のキー失効はありません。")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(14)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.45)))
                                     }
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(loadingThreatFeed || updatingAuditTarget != nil || !backend.isReady)
-                            }
-                        } content: {
-                            VStack(alignment: .leading, spacing: 12) {
-                                threatFeedCard()
-                                activeEnginesGrid()
                             }
                         }
 
@@ -2024,7 +2066,7 @@ struct MainContentView: View {
     }
 
     private var orderedDashboardSections: [String] {
-        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed"]
+        let defaults = ["kpi", "details"]
         let parsed = dashboardSectionOrderRaw.split(separator: ",").map(String.init).filter { defaults.contains($0) }
         let missing = defaults.filter { !parsed.contains($0) }
         return parsed + missing
