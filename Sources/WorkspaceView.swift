@@ -194,6 +194,8 @@ struct MainContentView: View {
     @State private var showRiskTrendReasons = false
     @State private var showAspmLegend = false
     @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos,aspm,audit_scope"
+    @AppStorage("revocationCardCollapsed") private var revocationCardCollapsed = false
+    @AppStorage("monitorUpdatesCardCollapsed") private var monitorUpdatesCardCollapsed = false
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -2982,65 +2984,85 @@ struct MainContentView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    Label(
-                        english ? "Resolved Risks from New Commits" : "新着コミットで解消された監査結果",
-                        systemImage: "checkmark.seal.fill"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SemanticColors.role("successText"))
-                    Text(english ? "(\(totalCount))" : "(\(totalCount)件)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    HStack(spacing: 6) {
-                        Text(english ? "Show:" : "表示件数:")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Picker("", selection: Binding(
-                            get: { monitorPageSize },
-                            set: { newSize in
-                                monitorPageSize = newSize
-                                monitorPageIndex = 0
-                            }
-                        )) {
-                            Text("10").tag(10)
-                            Text("50").tag(50)
-                            Text("100").tag(100)
-                            Text("200").tag(200)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            monitorUpdatesCardCollapsed.toggle()
                         }
-                        .labelsHidden()
-                        .frame(width: 72)
-                    }
-                    if totalPages > 1 {
-                        HStack(spacing: 4) {
-                            Button {
-                                monitorPageIndex = max(0, safePage - 1)
-                            } label: {
-                                Image(systemName: "chevron.left")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(safePage <= 0)
-
-                            Text("\(safePage + 1) / \(totalPages)")
-                                .font(.caption2.monospacedDigit())
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: monitorUpdatesCardCollapsed ? "chevron.right" : "chevron.down")
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                                .frame(minWidth: 42)
-
-                            Button {
-                                monitorPageIndex = min(totalPages - 1, safePage + 1)
-                            } label: {
-                                Image(systemName: "chevron.right")
+                                .frame(width: 12)
+                            Label(
+                                english ? "Resolved Risks from New Commits" : "新着コミットで解消された監査結果",
+                                systemImage: "checkmark.seal.fill"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(SemanticColors.role("successText"))
+                            Text(english ? "(\(totalCount))" : "(\(totalCount)件)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    if !monitorUpdatesCardCollapsed {
+                        HStack(spacing: 6) {
+                            Text(english ? "Show:" : "表示件数:")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Picker("", selection: Binding(
+                                get: { monitorPageSize },
+                                set: { newSize in
+                                    monitorPageSize = newSize
+                                    monitorPageIndex = 0
+                                }
+                            )) {
+                                Text("3").tag(3)
+                                Text("5").tag(5)
+                                Text("10").tag(10)
+                                Text("50").tag(50)
+                                Text("100").tag(100)
+                                Text("200").tag(200)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(safePage >= totalPages - 1)
+                            .labelsHidden()
+                            .frame(width: 72)
+                        }
+                        if totalPages > 1 {
+                            HStack(spacing: 4) {
+                                Button {
+                                    monitorPageIndex = max(0, safePage - 1)
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(safePage <= 0)
+
+                                Text("\(safePage + 1) / \(totalPages)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(minWidth: 42)
+
+                                Button {
+                                    monitorPageIndex = min(totalPages - 1, safePage + 1)
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(safePage >= totalPages - 1)
+                            }
                         }
                     }
                 }
 
-                ForEach(pageSlice) { upd in
-                    monitorUpdateRow(upd)
+                if !monitorUpdatesCardCollapsed {
+                    ForEach(pageSlice) { upd in
+                        monitorUpdateRow(upd)
+                    }
                 }
             }
             .padding(12)
@@ -3159,40 +3181,55 @@ struct MainContentView: View {
         let pendingCount = revocationChecks.filter { !$0.revokedConfirmed }.count
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: pendingCount > 0 ? "key.fill" : "checkmark.shield.fill")
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        revocationCardCollapsed.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: revocationCardCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Image(systemName: pendingCount > 0 ? "key.fill" : "checkmark.shield.fill")
+                            .foregroundStyle(pendingCount > 0 ? SemanticColors.role("warningText") : SemanticColors.role("successText"))
+                        Text(
+                            english
+                                ? "Git History & Provider Key Revocation Checklist"
+                                : "Git 履歴残存・キー失効（Revoke / Rotate）確認"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(
+                            pendingCount > 0
+                                ? (english ? "\(pendingCount) pending" : "未確認 \(pendingCount)件")
+                                : (english ? "All verified" : "すべて確認済み")
+                        )
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(
+                            (pendingCount > 0 ? SemanticColors.role("warningText") : SemanticColors.role("successText")).opacity(0.16),
+                            in: Capsule()
+                        )
                         .foregroundStyle(pendingCount > 0 ? SemanticColors.role("warningText") : SemanticColors.role("successText"))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !revocationCardCollapsed {
                     Text(
                         english
-                            ? "Git History & Provider Key Revocation Checklist"
-                            : "Git 履歴残存・キー失効（Revoke / Rotate）確認"
+                            ? "Even after removal from HEAD, keys remain in Git commit history. Confirm that each key has been revoked/rotated in AWS IAM, OpenAI, or RDS."
+                            : "HEAD から削除されても過去コミット履歴にはキーが残るため、AWS IAM / OpenAI / RDS 等での無効化・変更が完了したらチェックを入れてください。"
                     )
-                    .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(
-                        pendingCount > 0
-                            ? (english ? "\(pendingCount) pending" : "未確認 \(pendingCount)件")
-                            : (english ? "All verified" : "すべて確認済み")
-                    )
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(
-                        (pendingCount > 0 ? SemanticColors.role("warningText") : SemanticColors.role("successText")).opacity(0.16),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(pendingCount > 0 ? SemanticColors.role("warningText") : SemanticColors.role("successText"))
-                }
-                Text(
-                    english
-                        ? "Even after removal from HEAD, keys remain in Git commit history. Confirm that each key has been revoked/rotated in AWS IAM, OpenAI, or RDS."
-                        : "HEAD から削除されても過去コミット履歴にはキーが残るため、AWS IAM / OpenAI / RDS 等での無効化・変更が完了したらチェックを入れてください。"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-                ForEach(revocationChecks.prefix(10)) { rev in
-                    revocationRow(rev)
+                    ForEach(revocationChecks.prefix(10)) { rev in
+                        revocationRow(rev)
+                    }
                 }
             }
             .padding(12)
