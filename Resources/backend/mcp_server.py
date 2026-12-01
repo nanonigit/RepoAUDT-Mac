@@ -21,9 +21,10 @@ if str(BACKEND_DIR) not in sys.path:
 
 import analyzer  # noqa: E402
 import security_audit_engine  # noqa: E402
+import threat_feed  # noqa: E402
 
 MCP_SERVER_NAME = "repoaudt-mac-mcp"
-MCP_SERVER_VERSION = "1.2.0"
+MCP_SERVER_VERSION = "1.3.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 JSONRPC_PARSE_ERROR = -32700
@@ -160,6 +161,92 @@ def get_mcp_tools() -> List[Dict[str, Any]]:
                     }
                 },
                 "required": ["repo"],
+            },
+        },
+        {
+            "name": "list_priority_findings",
+            "description": (
+                "List P0/P1/P2/P3 prioritized security findings across analyzed repositories with their "
+                "index codes (e.g. P0-01, P1-21), fingerprints, file locations, and remediation request status."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tier": {
+                        "type": "string",
+                        "description": "Optional priority tier filter: 'P0', 'P1', 'P2', or 'P3'.",
+                    },
+                    "repo": {
+                        "type": "string",
+                        "description": "Optional repository name substring filter.",
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "Optional remediation status filter: 'all' (default), 'unrequested', or 'requested'.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of findings to return (default 50, max 200).",
+                    },
+                },
+            },
+        },
+        {
+            "name": "get_remediation_tracker",
+            "description": (
+                "Retrieve RepoAUDT Mac's Remediation Tracker summary and records (open Slack/GitHub Issue "
+                "requests and auto-detected resolved findings)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "description": "Optional filter: 'all' (default), 'requested' (open), or 'resolved'.",
+                    },
+                    "tier": {
+                        "type": "string",
+                        "description": "Optional tier filter: 'P0', 'P1', 'P2', or 'P3'.",
+                    },
+                },
+            },
+        },
+        {
+            "name": "mark_remediation_status",
+            "description": (
+                "Mark or unmark security findings in RepoAUDT Mac's Remediation Tracker as requested "
+                "(e.g. reported on Slack or GitHub Issue) using index codes (P0-01, P1-21) or fingerprints."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "index_codes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "List of finding index codes (e.g. ['P1-21', 'P1-22']).",
+                    },
+                    "fingerprints": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional list of finding fingerprints.",
+                    },
+                    "requested": {
+                        "type": "boolean",
+                        "description": "True (default) to mark as requested; false to unmark.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Reporting channel: 'slack' (default), 'github_issue', or 'manual'.",
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "Optional short note (e.g. Slack thread summary).",
+                    },
+                    "issue_url": {
+                        "type": "string",
+                        "description": "Optional GitHub Issue or Slack message URL.",
+                    },
+                },
             },
         },
     ]
@@ -440,6 +527,165 @@ def execute_mcp_tool(name: str, arguments: Optional[Dict[str, Any]] = None) -> D
         sarif = security_audit_engine.generate_sarif_report(matched)
         return {
             "content": [{"type": "text", "text": json.dumps(sarif, ensure_ascii=False, indent=2)}],
+            "isError": False,
+        }
+
+    if name == "list_priority_findings":
+        tier_filter = str(args.get("tier") or "").strip().upper()
+        repo_filter = str(args.get("repo") or "").strip().lower()
+        status_filter = str(args.get("status") or "all").strip().lower()
+        try:
+            limit = max(1, min(200, int(args.get("limit") or 50)))
+        except (TypeError, ValueError):
+            limit = 50
+        non_root = [d for d in diagrams if isinstance(d, dict) and not d.get("is_root")]
+        indexed_by_repo = threat_feed._build_global_finding_index(non_root)
+        reqs = state.get("remediation_requests") if isinstance(state.get("remediation_requests"), dict) else {}
+        results: List[Dict[str, Any]] = []
+        for repo_entries in indexed_by_repo.values():
+            for entry in repo_entries:
+                tier = str(entry.get("tier") or "P2").upper()
+                if tier_filter and tier != tier_filter:
+                    continue
+                repo_name = str(entry.get("repo") or "")
+                if repo_filter and repo_filter not in repo_name.lower():
+                    continue
+                fp = str(entry.get("fingerprint") or "")
+                rec = reqs.get(fp) if isinstance(reqs.get(fp), dict) else None
+                rem_status = str(rec.get("status") or "requested") if rec else "unrequested"
+                if status_filter == "unrequested" and rem_status != "unrequested":
+                    continue
+                if status_filter == "requested" and rem_status != "requested":
+                    continue
+                results.append({
+                    "index_code": str((rec or {}).get("index_code") or entry.get("index_code") or ""),
+                    "tier": tier,
+                    "repo": repo_name,
+                    "file": str(entry.get("file") or ""),
+                    "title": str(entry.get("title") or ""),
+                    "fingerprint": fp,
+                    "remediation_status": rem_status,
+                    "requested_at": (rec or {}).get("requested_at"),
+                    "channel": (rec or {}).get("channel"),
+                    "note": (rec or {}).get("note") or "",
+                    "issue_url": (rec or {}).get("issue_url") or "",
+                })
+        tier_order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+        results.sort(key=lambda x: (tier_order.get(x["tier"], 9), x["index_code"], x["repo"], x["file"]))
+        payload = {
+            "total_matched": len(results),
+            "returned": min(len(results), limit),
+            "findings": results[:limit],
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
+            "isError": False,
+        }
+
+    if name == "get_remediation_tracker":
+        status_filter = str(args.get("status") or "all").strip().lower()
+        tier_filter = str(args.get("tier") or "").strip().upper()
+        summary = analyzer.get_remediation_summary(state)
+        items_map = summary.get("requests") if isinstance(summary.get("requests"), dict) else {}
+        records = list(items_map.values())
+        if status_filter in ("requested", "open"):
+            records = [r for r in records if isinstance(r, dict) and str(r.get("status") or "") == "requested"]
+        elif status_filter == "resolved":
+            records = [r for r in records if isinstance(r, dict) and str(r.get("status") or "") == "resolved"]
+        if tier_filter:
+            records = [r for r in records if isinstance(r, dict) and str(r.get("tier") or "").upper() == tier_filter]
+        records.sort(key=lambda r: (str(r.get("tier") or "P9"), str(r.get("index_code") or ""), str(r.get("repo") or "")))
+        payload = {
+            "open_count": summary.get("requested_count", 0),
+            "resolved_count": summary.get("resolved_count", 0),
+            "overdue_3d_count": summary.get("overdue_3d_count", 0),
+            "overdue_7d_count": summary.get("overdue_7d_count", 0),
+            "total_count": len(items_map),
+            "records": records,
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
+            "isError": False,
+        }
+
+    if name == "mark_remediation_status":
+        raw_codes = args.get("index_codes") or []
+        raw_fps = args.get("fingerprints") or []
+        codes = {str(c).strip().upper() for c in raw_codes if str(c).strip()}
+        fps = {str(f).strip() for f in raw_fps if str(f).strip()}
+        if not codes and not fps:
+            return {
+                "content": [{"type": "text", "text": "Error: provide 'index_codes' (e.g. ['P1-21']) or 'fingerprints'."}],
+                "isError": True,
+            }
+        requested = True if args.get("requested") is None else bool(args.get("requested"))
+        channel = str(args.get("channel") or "slack").strip().lower()
+        note = str(args.get("note") or "").strip()
+        issue_url = str(args.get("issue_url") or "").strip()
+
+        non_root = [d for d in diagrams if isinstance(d, dict) and not d.get("is_root")]
+        indexed_by_repo = threat_feed._build_global_finding_index(non_root)
+        reqs = state.get("remediation_requests") if isinstance(state.get("remediation_requests"), dict) else {}
+
+        matched_items: List[Dict[str, Any]] = []
+        seen_fps: set = set()
+
+        for fp, rec in reqs.items():
+            if not isinstance(rec, dict):
+                continue
+            rec_code = str(rec.get("index_code") or "").strip().upper()
+            if fp in fps or (rec_code and rec_code in codes):
+                if fp not in seen_fps:
+                    seen_fps.add(fp)
+                    matched_items.append({
+                        "fingerprint": fp,
+                        "index_code": rec_code,
+                        "repo": str(rec.get("repo") or ""),
+                        "title": str(rec.get("title") or ""),
+                        "file": str(rec.get("file") or ""),
+                        "tier": str(rec.get("tier") or "P1").upper(),
+                    })
+
+        for repo_entries in indexed_by_repo.values():
+            for entry in repo_entries:
+                fp = str(entry.get("fingerprint") or "").strip()
+                entry_code = str(entry.get("index_code") or "").strip().upper()
+                if not fp or fp in seen_fps:
+                    continue
+                if fp in fps or (entry_code and entry_code in codes):
+                    seen_fps.add(fp)
+                    matched_items.append({
+                        "fingerprint": fp,
+                        "index_code": entry_code,
+                        "repo": str(entry.get("repo") or ""),
+                        "title": str(entry.get("title") or ""),
+                        "file": str(entry.get("file") or ""),
+                        "tier": str(entry.get("tier") or "P1").upper(),
+                    })
+
+        if not matched_items:
+            return {
+                "content": [{"type": "text", "text": f"No matching findings found for index_codes={sorted(codes)} fingerprints={sorted(fps)}."}],
+                "isError": True,
+            }
+
+        summary = analyzer.mark_remediation_requests(
+            matched_items,
+            requested=requested,
+            channel=channel,
+            note=note,
+            issue_url=issue_url,
+        )
+        payload = {
+            "status": "updated",
+            "requested": requested,
+            "updated_count": len(matched_items),
+            "updated_items": matched_items,
+            "open_count": summary.get("requested_count", 0),
+            "resolved_count": summary.get("resolved_count", 0),
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
             "isError": False,
         }
 
