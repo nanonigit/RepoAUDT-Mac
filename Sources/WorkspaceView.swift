@@ -479,22 +479,22 @@ struct MainContentView: View {
                                           (aspm.p0 + aspm.p1 + aspm.p2 + aspm.p3) > 0 {
                                     HStack(spacing: 3) {
                                         if aspm.p0 > 0 {
-                                            sidebarTierPill(count: aspm.p0, color: Color(red: 0.92, green: 0.24, blue: 0.28), solid: true) {
+                                            sidebarTierPill(count: aspm.p0, color: SemanticColors.tierAccent("P0"), solid: true) {
                                                 openDrilldown(tier: "P0", diagramId: repo.id, title: "\(repo.name) — P0")
                                             }
                                         }
                                         if aspm.p1 > 0 {
-                                            sidebarTierPill(count: aspm.p1, color: .orange) {
+                                            sidebarTierPill(count: aspm.p1, color: SemanticColors.tierColor("P1")) {
                                                 openDrilldown(tier: "P1", diagramId: repo.id, title: "\(repo.name) — P1")
                                             }
                                         }
                                         if aspm.p2 > 0 {
-                                            sidebarTierPill(count: aspm.p2, color: .yellow) {
+                                            sidebarTierPill(count: aspm.p2, color: SemanticColors.tierColor("P2").opacity(0.68)) {
                                                 openDrilldown(tier: "P2", diagramId: repo.id, title: "\(repo.name) — P2")
                                             }
                                         }
                                         if aspm.p3 > 0 {
-                                            sidebarTierPill(count: aspm.p3, color: SemanticColors.role("infoText")) {
+                                            sidebarTierPill(count: aspm.p3, color: SemanticColors.tierColor("P3").opacity(0.72)) {
                                                 openDrilldown(tier: "P3", diagramId: repo.id, title: "\(repo.name) — P3")
                                             }
                                         }
@@ -1445,6 +1445,7 @@ struct MainContentView: View {
                         showAddRepoSheet = true
                     } label: {
                         Label(english ? "Add Repository" : "リポジトリを追加", systemImage: "plus")
+                            .foregroundStyle(.primary)
                     }
                     .buttonStyle(.bordered)
                     .disabled(!backend.isReady)
@@ -1476,6 +1477,7 @@ struct MainContentView: View {
                             }
                         } else {
                             Label(english ? "Update" : "アップデート", systemImage: "arrow.down.circle")
+                                .foregroundStyle(.primary)
                         }
                     }
                     .buttonStyle(.bordered)
@@ -1658,6 +1660,7 @@ struct MainContentView: View {
                                         Task { await reloadAndAnalyzeRepositories() }
                                     } label: {
                                         Label(english ? "Refresh" : "最新化", systemImage: "arrow.clockwise")
+                                            .foregroundStyle(.primary)
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.mini)
@@ -1676,11 +1679,13 @@ struct MainContentView: View {
                                         subtitle: english ? "Secrets / Malware" : "シークレット漏洩 / マルウェア",
                                         statusBadge: p0Total > 0
                                             ? (p0Requested >= p0Total
-                                                ? (english ? "All requested" : "全件依頼済")
+                                                ? (english ? "✓ All requested" : "✓ 全件依頼済")
                                                 : (english ? "\(max(0, p0Total - p0Requested)) unrequested" : "未依頼 \(max(0, p0Total - p0Requested))件"))
                                             : nil,
+                                        statusIsPositive: p0Total > 0 && p0Requested >= p0Total,
                                         symbol: "flame.fill",
-                                        accent: Color(red: 0.92, green: 0.24, blue: 0.28)
+                                        accent: SemanticColors.tierAccent("P0"),
+                                        textTint: SemanticColors.tierColor("P0")
                                     ) {
                                         openDrilldown(tier: "P0", title: english ? "P0 Critical Findings" : "P0 緊急対応一覧（シークレット・マルウェア）")
                                     }
@@ -1691,12 +1696,16 @@ struct MainContentView: View {
                                         sharePct: Double(p1Total) / Double(grandTotal) * 100.0,
                                         subtitle: english ? "KEV / RCE / Auth Bypass" : "KEV / RCE / 認証バイパス",
                                         statusBadge: p1Total > 0
-                                            ? (p1Requested > 0
-                                                ? (english ? "\(p1Requested) requested" : "依頼済 \(p1Requested)件")
-                                                : (english ? "\(p1Total) unrequested" : "未依頼 \(p1Total)件"))
+                                            ? (p1Requested >= p1Total
+                                                ? (english ? "✓ All requested" : "✓ 全件依頼済")
+                                                : (p1Requested > 0
+                                                    ? (english ? "\(p1Requested) requested" : "依頼済 \(p1Requested)件")
+                                                    : (english ? "\(p1Total) unrequested" : "未依頼 \(p1Total)件")))
                                             : nil,
+                                        statusIsPositive: p1Total > 0 && p1Requested >= p1Total,
                                         symbol: "exclamationmark.triangle.fill",
-                                        accent: .orange
+                                        accent: SemanticColors.tierAccent("P1"),
+                                        textTint: SemanticColors.tierColor("P1")
                                     ) {
                                         openDrilldown(tier: "P1", title: english ? "P1 High Findings" : "P1 最優先対応一覧（KEV / RCE 等）")
                                     }
@@ -1707,8 +1716,10 @@ struct MainContentView: View {
                                         sharePct: Double(p2Total) / Double(grandTotal) * 100.0,
                                         subtitle: english ? "CI/CD / IaC / License" : "CI/CD / IaC / ライセンス",
                                         statusBadge: nil,
+                                        statusIsPositive: false,
                                         symbol: "wrench.and.screwdriver.fill",
-                                        accent: .yellow
+                                        accent: SemanticColors.tierAccent("P2"),
+                                        textTint: SemanticColors.tierColor("P2")
                                     ) {
                                         openDrilldown(tier: "P2", title: english ? "P2 Planned Findings" : "P2 計画対応一覧")
                                     }
@@ -1719,8 +1730,10 @@ struct MainContentView: View {
                                         sharePct: Double(p3Total) / Double(grandTotal) * 100.0,
                                         subtitle: english ? "Dev tools / Revoked" : "開発ツール / 失効済み等",
                                         statusBadge: nil,
+                                        statusIsPositive: false,
                                         symbol: "tray.full.fill",
-                                        accent: SemanticColors.role("infoText")
+                                        accent: SemanticColors.tierAccent("P3"),
+                                        textTint: SemanticColors.tierColor("P3")
                                     ) {
                                         openDrilldown(tier: "P3", title: english ? "P3 Backlog Findings" : "P3 低優先バックログ一覧")
                                     }
@@ -1733,10 +1746,10 @@ struct MainContentView: View {
                                     let p2W = p2Total > 0 ? max(4, w * CGFloat(p2Total) / CGFloat(grandTotal)) : 0
                                     let p3W = max(0, w - p0W - p1W - p2W)
                                     HStack(spacing: 1) {
-                                        if p0W > 0 { Rectangle().fill(Color(red: 0.92, green: 0.24, blue: 0.28)).frame(width: p0W) }
-                                        if p1W > 0 { Rectangle().fill(Color.orange).frame(width: p1W) }
-                                        if p2W > 0 { Rectangle().fill(Color.yellow.opacity(0.85)).frame(width: p2W) }
-                                        if p3W > 0 { Rectangle().fill(SemanticColors.role("infoText").opacity(0.8)).frame(width: p3W) }
+                                        if p0W > 0 { Rectangle().fill(SemanticColors.tierAccent("P0")).frame(width: p0W) }
+                                        if p1W > 0 { Rectangle().fill(SemanticColors.tierAccent("P1")).frame(width: p1W) }
+                                        if p2W > 0 { Rectangle().fill(SemanticColors.tierAccent("P2").opacity(0.85)).frame(width: p2W) }
+                                        if p3W > 0 { Rectangle().fill(SemanticColors.tierAccent("P3").opacity(0.75)).frame(width: p3W) }
                                     }
                                     .clipShape(Capsule())
                                 }
@@ -2430,11 +2443,15 @@ struct MainContentView: View {
         sharePct: Double,
         subtitle: String,
         statusBadge: String?,
+        statusIsPositive: Bool = false,
         symbol: String,
         accent: Color,
+        textTint: Color,
         action: @escaping () -> Void
     ) -> some View {
         let effectiveAccent = count > 0 ? accent : Color.secondary
+        let effectiveText = count > 0 ? textTint : Color.secondary
+        let badgeTint = statusIsPositive ? SemanticColors.role("successText") : effectiveText
         return Button(action: action) {
             HStack(spacing: 0) {
                 RoundedRectangle(cornerRadius: 2)
@@ -2447,8 +2464,8 @@ struct MainContentView: View {
                             .font(.caption.monospaced().bold())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
-                            .background(effectiveAccent.opacity(0.16), in: Capsule())
-                            .foregroundStyle(effectiveAccent)
+                            .background(effectiveAccent.opacity(0.18), in: Capsule())
+                            .foregroundStyle(effectiveText)
                         Text(title)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -2456,7 +2473,7 @@ struct MainContentView: View {
                         Spacer(minLength: 4)
                         Image(systemName: symbol)
                             .font(.caption)
-                            .foregroundStyle(effectiveAccent.opacity(0.85))
+                            .foregroundStyle(effectiveText.opacity(0.9))
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("\(count)")
@@ -2469,10 +2486,10 @@ struct MainContentView: View {
                         if let badge = statusBadge {
                             Text(badge)
                                 .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(effectiveAccent.opacity(0.14), in: Capsule())
-                                .foregroundStyle(effectiveAccent)
+                                .background(badgeTint.opacity(0.16), in: Capsule())
+                                .foregroundStyle(badgeTint)
                         }
                     }
                     HStack(spacing: 4) {
@@ -3109,6 +3126,7 @@ struct MainContentView: View {
                         }
                     } else {
                         Label(english ? "Check now" : "今すぐ確認", systemImage: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(.primary)
                     }
                 }
                 .buttonStyle(.bordered)
@@ -3120,6 +3138,7 @@ struct MainContentView: View {
                     Task { await loadNotificationSettings() }
                 } label: {
                     Label(english ? "Alerts" : "通知設定", systemImage: "bell.badge")
+                        .foregroundStyle(.primary)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -3404,10 +3423,10 @@ struct MainContentView: View {
             }
         }
         let defs: [(String, Color)] = [
-            ("P0", Color(red: 0.92, green: 0.24, blue: 0.28)),
-            ("P1", .orange),
-            ("P2", .yellow),
-            ("P3", SemanticColors.role("infoText")),
+            ("P0", SemanticColors.tierColor("P0")),
+            ("P1", SemanticColors.tierColor("P1")),
+            ("P2", SemanticColors.tierColor("P2")),
+            ("P3", SemanticColors.tierColor("P3")),
         ]
         return defs.compactMap { tier, col in
             let c = counts[tier] ?? 0
@@ -3603,23 +3622,25 @@ struct MainContentView: View {
 
     @ViewBuilder
     private func resolvedFindingRow(_ item: ResolvedFindingSummary, repo: String = "") -> some View {
-        let sevTint = SemanticColors.severityColor(item.severity)
+        let tier = resolvedTier(for: item, repo: repo)
+        let tierTint = SemanticColors.tierColor(tier)
         let idxBadge = remediationIndexBadge(repo: repo, file: item.file, title: item.title)
         HStack(spacing: 6) {
             if !idxBadge.isEmpty {
+                let badgeTint = SemanticColors.tierColor(String(idxBadge.prefix(2)))
                 Text(idxBadge)
                     .font(.caption2.monospaced().bold())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
-                    .background(Color(red: 0.92, green: 0.24, blue: 0.28).opacity(0.18), in: Capsule())
-                    .foregroundStyle(Color(red: 0.92, green: 0.24, blue: 0.28))
+                    .background(badgeTint.opacity(0.18), in: Capsule())
+                    .foregroundStyle(badgeTint)
             }
             Text(item.severity.uppercased())
                 .font(.caption2.weight(.bold))
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(sevTint.opacity(0.16), in: Capsule())
-                .foregroundStyle(sevTint)
+                .background(tierTint.opacity(0.16), in: Capsule())
+                .foregroundStyle(tierTint)
             Text(item.title)
                 .font(.caption)
                 .lineLimit(1)

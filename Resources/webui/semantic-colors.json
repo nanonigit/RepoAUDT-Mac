@@ -2,11 +2,11 @@
   "dark": {
     "background": "#303030", "surface": "#262626", "raised": "#353535",
     "border": "#808087", "text": "#f2f2f2", "muted": "#b8b8bd",
-    "action": "#0a61d8", "onAction": "#ffffff", "actionText": "#78b8ff", "selection": "#193b64",
-    "dangerText": "#ff9494", "dangerSurface": "#43272b",
-    "warningText": "#ffca80", "warningSurface": "#44351e",
-    "successText": "#83dba3", "successSurface": "#203d2c",
-    "infoText": "#91c4ff", "infoSurface": "#243a52"
+    "action": "#2563eb", "onAction": "#ffffff", "actionText": "#93c5fd", "selection": "#193b64",
+    "dangerText": "#fb7185", "dangerSurface": "#3b1620",
+    "warningText": "#fb923c", "warningSurface": "#3a2110",
+    "successText": "#34d399", "successSurface": "#0f3327",
+    "infoText": "#60a5fa", "infoSurface": "#162a45"
   },
   "light": {
     "background": "#f5f5f5", "surface": "#ffffff", "raised": "#ededed",

@@ -37,6 +37,28 @@ enum SemanticColors {
         return meaning == "neutral" ? role("muted") : role(meaning + "Text")
     }
 
+    /// Canonical P0–P3 text/badge colors (GitHub Primer / Snyk / Linear dark-mode split-token palette).
+    static func tierColor(_ tier: String) -> Color {
+        switch tier.uppercased() {
+        case "P0": return Color(red: 0.984, green: 0.443, blue: 0.522) // #FB7185 Crimson Rose
+        case "P1": return Color(red: 0.984, green: 0.573, blue: 0.235) // #FB923C Warm Orange
+        case "P2": return Color(red: 0.918, green: 0.702, blue: 0.031) // #EAB308 Soft Gold
+        case "P3": return Color(red: 0.580, green: 0.639, blue: 0.722) // #94A3B8 Cool Slate
+        default: return role("muted")
+        }
+    }
+
+    /// Canonical P0–P3 accent colors for vertical bars, solid badges, and charts.
+    static func tierAccent(_ tier: String) -> Color {
+        switch tier.uppercased() {
+        case "P0": return Color(red: 0.957, green: 0.247, blue: 0.369) // #F43F5E
+        case "P1": return Color(red: 0.976, green: 0.451, blue: 0.086) // #F97316
+        case "P2": return Color(red: 0.792, green: 0.541, blue: 0.016) // #CA8A04
+        case "P3": return Color(red: 0.392, green: 0.455, blue: 0.545) // #64748B
+        default: return role("muted")
+        }
+    }
+
     static func severitySymbol(_ severity: String) -> String {
         switch severityRole(severity) {
         case "danger": return "exclamationmark.octagon"
