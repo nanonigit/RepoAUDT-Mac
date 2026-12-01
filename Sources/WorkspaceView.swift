@@ -1798,6 +1798,9 @@ struct MainContentView: View {
                                     }
 
                                     if aspmHistory.filter({ $0.orgRiskScore != nil }).count >= 1 || !aspmRepos.isEmpty {
+                                        Text(english ? "Sparklines: Last 20 scans" : "ミニグラフ: 直近20回")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
                                         Button {
                                             withAnimation(.easeInOut(duration: 0.16)) {
                                                 showDetailedTrendChart.toggle()

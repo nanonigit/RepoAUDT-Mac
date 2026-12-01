@@ -8994,21 +8994,19 @@ def build_portal_html(data, is_shareable=False):
             <button type="button" data-quick-tier="P2" class="tier-badge-p2" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p2Cnt>0 ? '1' : '0.45'};">P2 (${p2Cnt})</button>
             <button type="button" data-quick-tier="P3" class="tier-badge-p3" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p3Cnt>0 ? '1' : '0.45'};">P3 (${p3Cnt})</button>
           </div>
-          <details id="repo-risk-trend-panel" ${(typeof safeStorageGet === 'function' && safeStorageGet('repoaudt_repo_trend_open') === '1') ? 'open' : ''} ontoggle="if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_repo_trend_open', this.open ? '1' : '0')" style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 14px;">
-            <summary style="cursor: pointer; font-weight: 700; font-size: 0.88rem;">📈 ${en ? 'Repository Risk Score Trend' : 'このリポジトリのリスクスコア推移'}</summary>
-            <div id="repo-risk-trend-body" style="margin-top: 10px; font-size: 0.82rem; color: var(--workspace-muted);">${en ? 'Loading trend…' : '推移を読み込み中…'}</div>
-          </details>
-
           ${enrichedIssues.length > 0 ? `
-          <details id="triage-controls-panel" ${(ts.controlsOpen !== false && (typeof safeStorageGet !== 'function' || safeStorageGet('repoaudt_triage_controls_open') !== '0')) ? 'open' : ''} style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 8px 12px;">
-            <summary style="cursor: pointer; font-weight: 700; font-size: 0.86rem;">🛡️ ${en ? `AutoTriage, KPI & Filters (P0: ${p0Cnt} · P1: ${p1Cnt} · P2: ${p2Cnt} · P3: ${p3Cnt})` : `AutoTriage・KPI・絞り込み（P0: ${p0Cnt} · P1: ${p1Cnt} · P2: ${p2Cnt} · P3: ${p3Cnt}）`}</summary>
+          <details id="triage-controls-panel" ${(ts.controlsOpen !== false && (typeof safeStorageGet !== 'function' || safeStorageGet('repoaudt_triage_controls_open') !== '0')) ? 'open' : ''} style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 12px;">
+            <summary style="cursor: pointer; font-weight: 700; font-size: 0.86rem; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+              <span>🛡️ ${en ? `Security KPI & AutoTriage (P0: ${p0Cnt} · P1: ${p1Cnt} · P2: ${p2Cnt} · P3: ${p3Cnt})` : `セキュリティKPI・AutoTriage（P0: ${p0Cnt} · P1: ${p1Cnt} · P2: ${p2Cnt} · P3: ${p3Cnt}）`}</span>
+              <span style="font-size: 0.74rem; font-weight: 500; color: var(--workspace-muted);">${en ? 'Sparklines: Last 20 scans' : 'ミニグラフ: 直近20回'}</span>
+            </summary>
             <div style="margin-top: 10px;">
-          <div style="padding: 10px 14px; border-radius: 10px; border: 1px solid var(--workspace-border); background: rgba(56, 189, 248, 0.08); margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-            <div style="font-size: 0.88rem;">
+          <div style="padding: 10px 14px; border-radius: 10px; border: 1px solid var(--workspace-border); background: rgba(56, 189, 248, 0.08); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+            <div style="font-size: 0.86rem;">
               <strong>🛡️ AutoTriage:</strong>
               ${en
-                ? `Narrowed <strong>${enrichedIssues.length}</strong> raw detections down to <strong>${actionableCnt}</strong> actionable P0/P1 items${noiseReducedPct > 0 ? ` (${noiseReducedPct}% noise reduced)` : ''}.`
-                : `全スキャン検出 <strong>${enrichedIssues.length}件</strong> → 要対応（P0/P1）<strong>${actionableCnt}件</strong> に絞り込み${noiseReducedPct > 0 ? `（ノイズ <strong>${noiseReducedPct}%</strong> 削減）` : ''}。`}
+                ? `Narrowed <strong>${enrichedIssues.length}</strong> raw detections down to <strong>${actionableCnt}</strong> actionable P0/P1 items${noiseReducedPct > 0 ? ` (${noiseReducedPct}% noise reduced)` : ''}${newCnt > 0 ? ` · <span style="color:#60a5fa;font-weight:700;">New +${newCnt}</span>` : ''}.`
+                : `全スキャン検出 <strong>${enrichedIssues.length}件</strong> → 要対応（P0/P1）<strong>${actionableCnt}件</strong> に絞り込み${noiseReducedPct > 0 ? `（ノイズ <strong>${noiseReducedPct}%</strong> 削減）` : ''}${newCnt > 0 ? ` · <span style="color:#60a5fa;font-weight:700;">新規 +${newCnt}件</span>` : ''}。`}
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap;">
               <button type="button" data-triage-tab="actionable" style="${tabBtnStyle(ts.tab === 'actionable')}">${en ? `Actionable (${actionableCnt})` : `要対応 P0/P1 (${actionableCnt})`}</button>
@@ -9018,24 +9016,47 @@ def build_portal_html(data, is_shareable=False):
             </div>
           </div>
 
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px;">
-            <button type="button" data-kpi-tier="P0" class="tier-kpi-card tier-kpi-p0 ${ts.tier === 'P0' ? 'is-active' : ''}">
-              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P0 ${en ? 'CRITICAL · SECRETS' : '緊急（シークレット漏洩）'}</span>
-              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p0Cnt}</strong>
-            </button>
-            <button type="button" data-kpi-tier="P1" class="tier-kpi-card tier-kpi-p1 ${ts.tier === 'P1' ? 'is-active' : ''}">
-              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P1 ${en ? 'HIGH · KEV / RCE' : '高リスク（KEV / RCE / 認証）'}</span>
-              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p1Cnt}</strong>
-            </button>
-            <button type="button" data-kpi-tier="P2" class="tier-kpi-card tier-kpi-p2 ${ts.tier === 'P2' ? 'is-active' : ''}">
-              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P2 ${en ? 'PLANNED · CI/CD & IaC' : '計画対応（CI/CD / IaC）'}</span>
-              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p2Cnt}</strong>
-            </button>
-            <button type="button" data-kpi-new="1" class="tier-kpi-card tier-kpi-new ${ts.newOnly ? 'is-active' : ''}">
-              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">🆕 ${en ? 'NEW FINDINGS' : '新規検出 (前回比)'}</span>
-              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">+${newCnt}</strong>
-            </button>
-          </div>
+          ${(() => {
+            const grandTot = Math.max(1, p0Cnt + p1Cnt + p2Cnt + p3Cnt);
+            const pctOf = (c) => Math.round((c / grandTot) * 100);
+            const cardDefs = [
+              { tier: 'P0', cls: 'tier-kpi-p0', title: en ? 'Critical (Immediate)' : '緊急対応', sub: en ? 'Secrets / Malware' : 'シークレット漏洩 / マルウェア', cnt: p0Cnt, color: '#FB7185' },
+              { tier: 'P1', cls: 'tier-kpi-p1', title: en ? 'High (This Week)' : '最優先', sub: en ? 'KEV / RCE / Auth Bypass' : 'KEV / RCE / 認証バイパス', cnt: p1Cnt, color: '#FB923C' },
+              { tier: 'P2', cls: 'tier-kpi-p2', title: en ? 'Planned' : '計画対応', sub: en ? 'CI/CD / IaC / License' : 'CI/CD / IaC / ライセンス', cnt: p2Cnt, color: '#EAB308' },
+              { tier: 'P3', cls: 'tier-kpi-p3', title: en ? 'Backlog' : '低優先', sub: en ? 'Dev tools / Revoked' : '開発ツール / 失効済み等', cnt: p3Cnt, color: '#94A3B8' },
+            ];
+            return `
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 8px;">
+              ${cardDefs.map(c => `
+                <button type="button" data-kpi-tier="${c.tier}" class="tier-kpi-card ${c.cls} ${ts.tier === c.tier ? 'is-active' : ''}" style="text-align:left;padding:10px 12px;border-left:4px solid ${c.cnt > 0 ? c.color : 'rgba(148,163,184,0.35)'};display:flex;flex-direction:column;gap:5px;">
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span style="font-size:0.7rem;font-weight:700;padding:1px 6px;border-radius:999px;background:${c.color}28;color:${c.cnt > 0 ? c.color : 'var(--workspace-muted)'};">${c.tier}</span>
+                    <span style="font-size:0.76rem;font-weight:600;color:var(--workspace-muted);">${c.title}</span>
+                  </div>
+                  <div style="display:flex;align-items:baseline;gap:6px;">
+                    <strong class="tier-kpi-val" style="font-size:1.65rem;line-height:1.1;font-variant-numeric:tabular-nums;">${c.cnt}</strong>
+                    <span style="font-size:0.72rem;color:var(--workspace-muted);font-variant-numeric:tabular-nums;">${pctOf(c.cnt)}%</span>
+                  </div>
+                  <div id="repo-kpi-spark-${c.tier}" style="height:22px;display:flex;align-items:center;gap:6px;">
+                    <div style="flex:1;border-bottom:1px dashed rgba(148,163,184,0.25);"></div>
+                  </div>
+                  <div style="font-size:0.7rem;color:var(--workspace-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.sub}</div>
+                </button>
+              `).join('')}
+            </div>
+            <div style="height:5px;border-radius:999px;overflow:hidden;display:flex;gap:1px;background:rgba(148,163,184,0.14);margin-bottom:10px;">
+              ${p0Cnt > 0 ? `<div style="flex:${p0Cnt};background:#FB7185;"></div>` : ''}
+              ${p1Cnt > 0 ? `<div style="flex:${p1Cnt};background:#FB923C;"></div>` : ''}
+              ${p2Cnt > 0 ? `<div style="flex:${p2Cnt};background:#EAB308;"></div>` : ''}
+              ${p3Cnt > 0 ? `<div style="flex:${p3Cnt};background:#94A3B8;"></div>` : ''}
+            </div>
+            `;
+          })()}
+
+          <details id="repo-risk-trend-panel" ${(typeof safeStorageGet === 'function' && safeStorageGet('repoaudt_repo_trend_open') === '1') ? 'open' : ''} ontoggle="if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_repo_trend_open', this.open ? '1' : '0')" style="margin-bottom: 10px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-background); padding: 7px 12px;">
+            <summary style="cursor: pointer; font-weight: 600; font-size: 0.8rem; color: var(--workspace-muted);">📈 ${en ? 'Detailed Trend Chart (Last 20 Scans)' : '推移詳細グラフを開く（直近20回スキャン）'}</summary>
+            <div id="repo-risk-trend-body" style="margin-top: 10px; font-size: 0.82rem; color: var(--workspace-muted);">${en ? 'Loading trend…' : '推移を読み込み中…'}</div>
+          </details>
 
           <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--workspace-border); background: var(--workspace-surface);">
             <select id="triage-cat-filter" style="font-size: 0.82rem; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-background); color: var(--workspace-text);">
@@ -9563,6 +9584,46 @@ def build_portal_html(data, is_shareable=False):
               }];
             }
             if (repoHist.length > 0) {
+              // Render inline 20-scan mini sparklines inside each P0-P3 KPI card
+              const sparkSpecs = [
+                { tier: 'P0', key: 'p0_count', cur: p0Cnt, color: '#FB7185' },
+                { tier: 'P1', key: 'p1_count', cur: p1Cnt, color: '#FB923C' },
+                { tier: 'P2', key: 'p2_count', cur: p2Cnt, color: '#EAB308' },
+                { tier: 'P3', key: 'p3_count', cur: p3Cnt, color: '#94A3B8' },
+              ];
+              sparkSpecs.forEach((sp) => {
+                const slot = view.querySelector(`#repo-kpi-spark-${sp.tier}`);
+                if (!slot) return;
+                const vals = repoHist.map((pt) => Number(pt[sp.key] ?? 0));
+                if (vals[vals.length - 1] !== sp.cur) vals.push(sp.cur);
+                const series = vals.slice(-20);
+                if (series.length < 2) return;
+                const lo = Math.min(...series);
+                const hi = Math.max(...series);
+                const span = Math.max(1, hi - lo);
+                const isFlat = hi === lo;
+                const sw = 120;
+                const sh = 20;
+                const pts = series.map((v, i) => {
+                  const x = (sw * i) / Math.max(1, series.length - 1);
+                  const norm = isFlat ? 0.5 : (v - lo) / span;
+                  const y = 3 + (sh - 6) * (1 - norm);
+                  return [x.toFixed(1), y.toFixed(1)];
+                });
+                const lineD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0]},${p[1]}`).join(' ');
+                const areaD = `${lineD} L${sw},${sh} L0,${sh} Z`;
+                const lastPt = pts[pts.length - 1];
+                const dVal = series[series.length - 1] - series[0];
+                const dColor = dVal < 0 ? '#34D399' : (dVal > 0 ? '#FB7185' : '#94A3B8');
+                const dText = dVal < 0 ? `▼${dVal}` : (dVal > 0 ? `▲+${dVal}` : '±0');
+                const strokeCol = sp.cur > 0 ? sp.color : '#64748B';
+                slot.innerHTML = `<svg viewBox="0 0 ${sw} ${sh}" preserveAspectRatio="none" style="flex:1;height:20px;overflow:visible;">
+                  <path d="${areaD}" fill="${strokeCol}" fill-opacity="0.16"></path>
+                  <path d="${lineD}" fill="none" stroke="${strokeCol}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+                  <circle cx="${lastPt[0]}" cy="${lastPt[1]}" r="2.5" fill="${strokeCol}"></circle>
+                </svg><span style="font-size:0.68rem;font-weight:700;font-variant-numeric:tabular-nums;color:${dColor};">${dText}</span>`;
+              });
+
               const plotPts = repoHist.length === 1 ? [repoHist[0], repoHist[0]] : repoHist;
               const latestPt = repoHist[repoHist.length - 1];
               const prevPt = repoHist.length >= 2 ? repoHist[repoHist.length - 2] : null;
