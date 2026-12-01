@@ -703,7 +703,7 @@ def _probe_cli_version(binary: str, flag: str = "--version") -> Optional[str]:
             [exe, flag],
             capture_output=True,
             text=True,
-            timeout=2.5,
+            timeout=5.0,
             env=env,
         )
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
@@ -711,6 +711,108 @@ def _probe_cli_version(binary: str, flag: str = "--version") -> Optional[str]:
         return m.group(1) if m else "installed"
     except Exception:
         return "installed"
+
+
+_COMMUNITY_YARA_SOURCES: Tuple[Tuple[str, str], ...] = (
+    (
+        "neo23x0_webshells.yar",
+        "https://raw.githubusercontent.com/Neo23x0/signature-base/master/yara/gen_webshells.yar",
+    ),
+    (
+        "neo23x0_coinminers.yar",
+        "https://raw.githubusercontent.com/Neo23x0/signature-base/master/yara/crime_coinminer_generic.yar",
+    ),
+)
+
+
+def _yara_rules_summary() -> Dict[str, Any]:
+    bundled_dir = Path(__file__).resolve().parent / "yara_rules"
+    user_dir = Path.home() / "Library" / "Application Support" / "RepoAUDT-Mac" / "yara_rules"
+    rule_count = 0
+    latest_mtime = 0.0
+    for d in (bundled_dir, user_dir):
+        if not d.is_dir():
+            continue
+        for f in d.glob("*.yar*"):
+            if not f.is_file():
+                continue
+            try:
+                txt = f.read_text(encoding="utf-8", errors="ignore")
+                rule_count += len(re.findall(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+[A-Za-z0-9_]+", txt))
+                mt = f.stat().st_mtime
+                if d == user_dir and mt > latest_mtime:
+                    latest_mtime = mt
+            except OSError:
+                pass
+    updated_at = datetime.fromtimestamp(latest_mtime).strftime("%Y/%m/%d %H:%M") if latest_mtime > 0 else ""
+    return {"rule_count": rule_count, "updated_at": updated_at}
+
+
+def _update_yara_rules() -> Tuple[bool, str]:
+    env = os.environ.copy()
+    extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+    cur_path = env.get("PATH", "")
+    env["PATH"] = ":".join(extra_paths + ([cur_path] if cur_path else []))
+    yara_exe = shutil.which("yara", path=env["PATH"])
+    user_dir = Path.home() / "Library" / "Application Support" / "RepoAUDT-Mac" / "yara_rules"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    updated = 0
+    skipped = 0
+    for fname, url in _COMMUNITY_YARA_SOURCES:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "RepoAUDT-Mac/1.3"})
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+            if "rule " not in raw:
+                skipped += 1
+                continue
+            tmp_file = user_dir / f".tmp_{fname}"
+            tmp_file.write_text(raw, encoding="utf-8")
+            valid = True
+            if yara_exe:
+                chk = subprocess.run(
+                    [yara_exe, "-w", str(tmp_file), "/dev/null"],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    env=env,
+                )
+                valid = chk.returncode == 0
+            if valid:
+                tmp_file.replace(user_dir / fname)
+                updated += 1
+            else:
+                tmp_file.unlink(missing_ok=True)
+                skipped += 1
+        except Exception:
+            skipped += 1
+    summary = _yara_rules_summary()
+    if updated > 0:
+        return True, f"YARA ルールを更新しました（有効ルール計 {summary['rule_count']}件）"
+    return False, f"公開 YARA ルールの取得/検証をスキップしました（同梱ルール {summary['rule_count']}件は有効）"
+
+
+def _upgrade_brew_formulae(formulae: List[str]) -> Tuple[bool, str]:
+    brew_exe = shutil.which("brew", path="/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", ""))
+    if not brew_exe:
+        return False, "Homebrew が見つかりませんでした"
+    env = os.environ.copy()
+    env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+    env["NONINTERACTIVE"] = "1"
+    try:
+        proc = subprocess.run(
+            [brew_exe, "upgrade"] + formulae,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+        )
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        if proc.returncode == 0 or "already installed" in out.lower():
+            return True, f"{', '.join(formulae)} を最新確認しました"
+        return False, f"更新エラー: {out[-140:]}"
+    except Exception as exc:
+        return False, f"更新エラー: {exc}"
 
 
 def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
@@ -758,11 +860,14 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
             except Exception:
                 pass
 
+    yara_info = _yara_rules_summary()
     data = {
         "ok": True,
         "checked_at": datetime.now().strftime("%Y/%m/%d %H:%M"),
         "tools": tools,
         "trivy_db_at": trivy_db_at,
+        "yara_rule_count": yara_info["rule_count"],
+        "yara_updated_at": yara_info["updated_at"],
         "ai": {
             "active_provider": active_p,
             "secondary_provider": sec_p,
@@ -776,32 +881,54 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
     return data
 
 
-def update_audit_databases() -> Dict[str, Any]:
-    env = os.environ.copy()
-    extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
-    cur_path = env.get("PATH", "")
-    env["PATH"] = ":".join(extra_paths + ([cur_path] if cur_path else []))
-    trivy_exe = shutil.which("trivy", path=env["PATH"])
-    trivy_ok = False
-    trivy_msg = "Trivy 未導入のためスキップ"
-    if trivy_exe:
-        try:
-            proc = subprocess.run(
-                [trivy_exe, "image", "--download-db-only"],
-                capture_output=True,
-                text=True,
-                timeout=90,
-                env=env,
-            )
-            trivy_ok = proc.returncode == 0
-            trivy_msg = "Trivy 脆弱性 DB を最新化しました" if trivy_ok else f"Trivy DB 更新失敗: {(proc.stderr or proc.stdout or '').strip()[:140]}"
-        except Exception as exc:
-            trivy_msg = f"Trivy DB 更新エラー: {exc}"
+def update_audit_databases(target: str = "trivy") -> Dict[str, Any]:
+    tgt = str(target or "trivy").strip().lower()
+    messages: List[str] = []
+    any_ok = False
+
+    if tgt in ("trivy", "all"):
+        env = os.environ.copy()
+        extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+        cur_path = env.get("PATH", "")
+        env["PATH"] = ":".join(extra_paths + ([cur_path] if cur_path else []))
+        trivy_exe = shutil.which("trivy", path=env["PATH"])
+        if trivy_exe:
+            try:
+                proc = subprocess.run(
+                    [trivy_exe, "image", "--download-db-only"],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    env=env,
+                )
+                if proc.returncode == 0:
+                    any_ok = True
+                    messages.append("Trivy DB 最新化完了")
+                else:
+                    messages.append(f"Trivy DB 更新失敗")
+            except Exception as exc:
+                messages.append(f"Trivy DB エラー: {exc}")
+
+    if tgt in ("yara", "all"):
+        ok_y, msg_y = _update_yara_rules()
+        any_ok = any_ok or ok_y
+        messages.append(msg_y)
+
+    if tgt == "secrets":
+        ok_s, msg_s = _upgrade_brew_formulae(["gitleaks", "trufflehog"])
+        any_ok = any_ok or ok_s
+        messages.append(msg_s)
+
+    if tgt == "sast":
+        ok_a, msg_a = _upgrade_brew_formulae(["semgrep", "ruff", "hadolint", "zizmor", "actionlint"])
+        any_ok = any_ok or ok_a
+        messages.append(msg_a)
+
     status = collect_audit_engines_status(force=True)
     return {
-        "ok": trivy_ok or not trivy_exe,
-        "trivy_updated": trivy_ok,
-        "message": trivy_msg,
+        "ok": any_ok,
+        "target": tgt,
+        "message": " / ".join(messages) if messages else "更新完了",
         "engines": status,
     }
 
@@ -1440,7 +1567,9 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
 
         if self.path.startswith("/api/engines/update-db"):
             try:
-                self._send_json(200, update_audit_databases())
+                body = json.loads(body_raw) if body_raw else {}
+                target = str(body.get("target") or "trivy").strip().lower()
+                self._send_json(200, update_audit_databases(target=target))
             except Exception as exc:
                 self._send_json(400, {"ok": False, "message": str(exc)})
             return

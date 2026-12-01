@@ -191,7 +191,9 @@ struct MainContentView: View {
     @State private var vulnDbTrivyAt = ""
     @State private var engineToolVersions: [String: String] = [:]
     @State private var engineAiSummary = ""
-    @State private var updatingAuditDb = false
+    @State private var engineYaraRuleCount = 5
+    @State private var engineYaraUpdatedAt = ""
+    @State private var updatingAuditTarget: String? = nil
     @State private var auditDbUpdateNotice = ""
     @State private var loadingThreatFeed = false
     @State private var threatFeedShowAll = false
@@ -1780,7 +1782,7 @@ struct MainContentView: View {
                                 Button {
                                     Task { await updateAllFeedsAndDatabases() }
                                 } label: {
-                                    if loadingThreatFeed || updatingAuditDb {
+                                    if loadingThreatFeed || updatingAuditTarget != nil {
                                         HStack(spacing: 5) {
                                             ProgressView().controlSize(.small)
                                             Text(english ? "Updating…" : "更新中…")
@@ -1792,7 +1794,7 @@ struct MainContentView: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
-                                .disabled(loadingThreatFeed || updatingAuditDb || !backend.isReady)
+                                .disabled(loadingThreatFeed || updatingAuditTarget != nil || !backend.isReady)
                             }
                         } content: {
                             VStack(alignment: .leading, spacing: 12) {
@@ -5173,7 +5175,6 @@ struct MainContentView: View {
         let yaraTools = toolVer(["yara"])
         let secretTools = toolVer(["gitleaks", "trufflehog"])
         let sastCiTools = toolVer(["semgrep", "ruff", "hadolint", "zizmor", "actionlint"])
-        let formattedMonitorLast = formattedAnalysisDate(monitorLastCheckTime) ?? monitorLastCheckTime
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             liveEngineCard(
@@ -5189,22 +5190,28 @@ struct MainContentView: View {
                 symbol: "shippingbox.fill",
                 tint: SemanticColors.tierColor("P1"),
                 actionLabel: english ? "Update DB" : "DB更新",
-                actionBusy: updatingAuditDb
+                actionBusy: updatingAuditTarget == "trivy" || updatingAuditTarget == "all"
             ) {
-                Task { await updateTrivyDatabaseOnly() }
+                Task { await updateAuditEngine(target: "trivy") }
             }
 
             liveEngineCard(
                 title: english ? "Local Malware & AI Backdoor (YARA + Unicode)" : "ローカルマルウェア・AI バックドア検知（YARA）",
                 active: true,
-                statusText: yaraTools.active ? "\(yaraTools.text) · Trojan Source" : (english ? "Built-in Unicode/AI Backdoor" : "内蔵スキャナ稼働中"),
-                freshnessText: english ? "100% offline · 0 data sent" : "完全ローカル（外部送信ゼロ）",
+                statusText: yaraTools.active ? "\(yaraTools.text) · \(engineYaraRuleCount)ルール" : (english ? "Built-in Unicode/AI Backdoor" : "内蔵スキャナ稼働中"),
+                freshnessText: !engineYaraUpdatedAt.isEmpty
+                    ? (english ? "Rules updated: \(engineYaraUpdatedAt)" : "ルール更新: \(engineYaraUpdatedAt) · 外部送信ゼロ")
+                    : (english ? "100% offline · 0 data sent" : "完全ローカル（外部送信ゼロ）"),
                 summary: english
                     ? "YARA rules (WebShell, miner, reverse shell, stealer), hidden BiDi/Unicode Tags & .cursorrules / CLAUDE.md backdoors (P0)."
                     : "YARA（WebShell・マイナー・リバースシェル・Stealer）、隠し Unicode、AI ルールファイルバックドアを P0 検知。",
                 symbol: "ant.fill",
-                tint: SemanticColors.tierColor("P0")
-            )
+                tint: SemanticColors.tierColor("P0"),
+                actionLabel: english ? "Update Rules" : "ルール更新",
+                actionBusy: updatingAuditTarget == "yara" || updatingAuditTarget == "all"
+            ) {
+                Task { await updateAuditEngine(target: "yara") }
+            }
 
             liveEngineCard(
                 title: english ? "Secrets, Git History & Revocation" : "シークレット・Git 履歴＆失効確認",
@@ -5215,8 +5222,12 @@ struct MainContentView: View {
                     ? "Masks HEAD & Git history leaks, checks commit history persistence, and verifies AWS/OpenAI/GitHub revocation."
                     : "HEAD＋過去履歴の鍵露出をマスク検出し、履歴残存の自動判定と AWS/OpenAI/GitHub 失効確認に対応。",
                 symbol: "key.fill",
-                tint: SemanticColors.role("actionText")
-            )
+                tint: SemanticColors.role("actionText"),
+                actionLabel: english ? "Update Tools" : "ツール更新",
+                actionBusy: updatingAuditTarget == "secrets"
+            ) {
+                Task { await updateAuditEngine(target: "secrets") }
+            }
 
             liveEngineCard(
                 title: english ? "SAST, IaC & GitHub Actions" : "コード・IaC・GitHub Actions 監査",
@@ -5227,36 +5238,12 @@ struct MainContentView: View {
                     ? "SQLi/XSS, CORS, Next.js, Terraform/Dockerfile, workflow injection/permissions & tier-budgeted Risk Score."
                     : "SQLi/XSS・CORS・Next.js・Terraform/Dockerfile・Actions 権限/インジェクションと BLOCK/WARN ゲートを評価。",
                 symbol: "magnifyingglass.circle.fill",
-                tint: SemanticColors.tierColor("P2")
-            )
-
-            liveEngineCard(
-                title: english ? "AI Second Opinion & Deduplication" : "AI セカンドオピニオン & 重複マージ",
-                active: !engineAiSummary.isEmpty,
-                statusText: engineAiSummary.isEmpty ? (english ? "Configure in AI Connections" : "AI 接続タブで設定可能") : engineAiSummary,
-                freshnessText: english ? "Redacted context · Static merge" : "マスク済みコード文脈＋静的解析マージ",
-                summary: english
-                    ? "Cross-checks findings with secondary AI, merges overlapping AI + OSV/Actions alerts, and powers repo AI Chat."
-                    : "セカンド AI で過検知を検証し、AI と OSV/Actions の重複統合・リポジトリ別 AI 相談を提供。",
-                symbol: "sparkles",
-                tint: Color.purple
-            )
-
-            liveEngineCard(
-                title: english ? "Auto Commit Monitor & Alerts (launchd)" : "新着コミット自動監視・通知（launchd 常駐）",
-                active: monitorEnabled,
-                statusText: monitorEnabled
-                    ? (monitorLaunchdInstalled ? (english ? "Background daemon active" : "アプリ未起動時も常駐中") : (english ? "In-app active" : "アプリ起動中監視"))
-                    : (english ? "Paused" : "停止中"),
-                freshnessText: !formattedMonitorLast.isEmpty
-                    ? (english ? "Last check: \(formattedMonitorLast)" : "最終確認: \(formattedMonitorLast)")
-                    : (english ? "Monitoring \(repositories.count) repos" : "\(repositories.count) リポジトリ監視中"),
-                summary: english
-                    ? "Re-audits new commits automatically, tracks P0/P1 resolution, and alerts via macOS & Google Chat."
-                    : "新着コミットを自動再監査し、P0/P1 解消追跡および macOS / Google Chat 通知を実行。",
-                symbol: "arrow.triangle.2.circlepath.circle.fill",
-                tint: SemanticColors.role("successText")
-            )
+                tint: SemanticColors.tierColor("P2"),
+                actionLabel: english ? "Update Tools" : "ツール更新",
+                actionBusy: updatingAuditTarget == "sast"
+            ) {
+                Task { await updateAuditEngine(target: "sast") }
+            }
         }
     }
 
@@ -5352,9 +5339,13 @@ struct MainContentView: View {
                 }
             }
             let trivyAt = (json["trivy_db_at"] as? String) ?? ""
+            let yaraCount = (json["yara_rule_count"] as? Int) ?? 5
+            let yaraAt = (json["yara_updated_at"] as? String) ?? ""
             await MainActor.run {
                 engineToolVersions = versions
                 engineAiSummary = aiDesc
+                engineYaraRuleCount = yaraCount
+                engineYaraUpdatedAt = yaraAt
                 if !trivyAt.isEmpty {
                     vulnDbTrivyAt = trivyAt
                 }
@@ -5364,35 +5355,35 @@ struct MainContentView: View {
         }
     }
 
-    private func updateTrivyDatabaseOnly() async {
+    private func updateAuditEngine(target: String) async {
         guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/engines/update-db") else { return }
         await MainActor.run {
-            updatingAuditDb = true
+            updatingAuditTarget = target
             auditDbUpdateNotice = ""
         }
-        defer { Task { @MainActor in updatingAuditDb = false } }
+        defer { Task { @MainActor in updatingAuditTarget = nil } }
         do {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = Data("{}".utf8)
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["target": target])
             let (data, _) = try await URLSession.shared.data(for: req)
             if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let msg = (json["message"] as? String) ?? ""
                 await MainActor.run { auditDbUpdateNotice = msg }
             }
             await refreshEngineStatus(force: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
                 auditDbUpdateNotice = ""
             }
         } catch {
-            await MainActor.run { auditDbUpdateNotice = english ? "DB update failed" : "DB 更新に失敗しました" }
+            await MainActor.run { auditDbUpdateNotice = english ? "Update failed" : "更新に失敗しました" }
         }
     }
 
     private func updateAllFeedsAndDatabases() async {
         await refreshThreatFeed(force: true)
-        await updateTrivyDatabaseOnly()
+        await updateAuditEngine(target: "all")
     }
 
     @ViewBuilder
