@@ -189,11 +189,15 @@ struct MainContentView: View {
     @State private var vulnDbFeedAt = ""
     @State private var vulnDbFeedCached = false
     @State private var vulnDbTrivyAt = ""
+    @State private var engineToolVersions: [String: String] = [:]
+    @State private var engineAiSummary = ""
+    @State private var updatingAuditDb = false
+    @State private var auditDbUpdateNotice = ""
     @State private var loadingThreatFeed = false
     @State private var threatFeedShowAll = false
     @State private var showRiskTrendReasons = false
     @State private var showAspmLegend = false
-    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos,audit_scope"
+    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos"
     @AppStorage("revocationCardCollapsed") private var revocationCardCollapsed = false
     @AppStorage("monitorUpdatesCardCollapsed") private var monitorUpdatesCardCollapsed = false
     @AppStorage("remediationTrackerCardCollapsed") private var remediationTrackerCardCollapsed = true
@@ -1496,6 +1500,7 @@ struct MainContentView: View {
                     await refreshAspmPortfolio()
                     await refreshRemediationRequests()
                     await refreshThreatFeed(force: false)
+                    await refreshEngineStatus(force: false)
                     while !Task.isCancelled {
                         await fetchMonitorStatus()
                         await refreshAspmPortfolio()
@@ -1760,28 +1765,40 @@ struct MainContentView: View {
                         }
 
                     case "threat_feed":
-                        dashboardSectionWrapper(id: "threat_feed", title: english ? "Live Threat Feed Correlation (CISA KEV / GHSA Critical)" : "最新重大脅威フィード照合（CISA KEV / GHSA Critical）") {
+                        dashboardSectionWrapper(id: "threat_feed", title: english ? "Threat Intelligence & Active Audit Engines" : "脅威フィード・監査エンジン稼働状況") {
                             HStack(spacing: 8) {
+                                if !auditDbUpdateNotice.isEmpty {
+                                    Text(auditDbUpdateNotice)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(SemanticColors.role("successText"))
+                                }
                                 if !threatFeedFetchedAt.isEmpty {
                                     Text(threatFeedFetchedAt)
                                         .font(.caption2.monospaced())
                                         .foregroundStyle(.tertiary)
                                 }
                                 Button {
-                                    Task { await refreshThreatFeed(force: true) }
+                                    Task { await updateAllFeedsAndDatabases() }
                                 } label: {
-                                    if loadingThreatFeed {
-                                        ProgressView().controlSize(.small)
+                                    if loadingThreatFeed || updatingAuditDb {
+                                        HStack(spacing: 5) {
+                                            ProgressView().controlSize(.small)
+                                            Text(english ? "Updating…" : "更新中…")
+                                        }
                                     } else {
-                                        Label(english ? "Fetch Live" : "最新を取得", systemImage: "arrow.clockwise")
+                                        Label(english ? "Update Feeds & DB" : "フィード・DBを一括更新", systemImage: "arrow.clockwise")
+                                            .foregroundStyle(.primary)
                                     }
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
-                                .disabled(loadingThreatFeed || !backend.isReady)
+                                .disabled(loadingThreatFeed || updatingAuditDb || !backend.isReady)
                             }
                         } content: {
-                            threatFeedCard()
+                            VStack(alignment: .leading, spacing: 12) {
+                                threatFeedCard()
+                                activeEnginesGrid()
+                            }
                         }
 
                     case "risk_trend":
@@ -2065,7 +2082,7 @@ struct MainContentView: View {
     }
 
     private var orderedDashboardSections: [String] {
-        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend", "priority_repos", "audit_scope"]
+        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend", "priority_repos"]
         let parsed = dashboardSectionOrderRaw.split(separator: ",").map(String.init).filter { defaults.contains($0) }
         let missing = defaults.filter { !parsed.contains($0) }
         return parsed + missing
@@ -5139,6 +5156,241 @@ struct MainContentView: View {
         } catch {
             // Non-fatal dashboard enhancement
         }
+    }
+
+    private func activeEnginesGrid() -> some View {
+        func toolVer(_ names: [String]) -> (active: Bool, text: String) {
+            var parts: [String] = []
+            for n in names {
+                if let v = engineToolVersions[n], !v.isEmpty {
+                    parts.append("\(n) \(v)")
+                }
+            }
+            return (!parts.isEmpty, parts.isEmpty ? (english ? "Built-in scanner" : "内蔵エンジン稼働中") : parts.joined(separator: " · "))
+        }
+        let scaTools = toolVer(["trivy"])
+        let sastTools = toolVer(["semgrep", "ruff", "hadolint"])
+        let secretTools = toolVer(["gitleaks", "trufflehog"])
+        let ciTools = toolVer(["zizmor", "actionlint"])
+
+        return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            liveEngineCard(
+                title: english ? "Dependencies & Malware (OSV + Trivy)" : "依存関係・マルウェア（OSV + Trivy）",
+                active: true,
+                statusText: scaTools.text,
+                freshnessText: !vulnDbTrivyAt.isEmpty
+                    ? "Trivy DB: \(vulnDbTrivyAt)" + (!vulnDbOsvEpssAt.isEmpty ? " · OSV: \(vulnDbOsvEpssAt)" : "")
+                    : (!vulnDbOsvEpssAt.isEmpty ? "OSV / EPSS: \(vulnDbOsvEpssAt)" : (english ? "Live API lookup" : "スキャン時リアルタイム照合")),
+                summary: english
+                    ? "CVEs (KEV/EPSS), MAL-* malware, EOL runtimes, AGPL/GPL licenses & CycloneDX SBOM."
+                    : "既知 CVE（KEV/EPSS）・MAL-* マルウェア・EOL・ライセンス・SBOM を自動照合。",
+                symbol: "shippingbox.fill",
+                tint: SemanticColors.tierColor("P0"),
+                actionLabel: english ? "Update DB" : "DB更新",
+                actionBusy: updatingAuditDb
+            ) {
+                Task { await updateTrivyDatabaseOnly() }
+            }
+
+            liveEngineCard(
+                title: english ? "SAST, Web Config & IaC" : "ソースコード・Web設定・IaC 監査",
+                active: sastTools.active,
+                statusText: sastTools.text,
+                freshnessText: english ? "Covering \(repositories.count) repos" : "対象 \(repositories.count) リポジトリ監査中",
+                summary: english
+                    ? "SQLi/XSS, CORS & Next.js misconfigs, Terraform & Dockerfile checks."
+                    : "SQLi/XSS・危険な CORS・Next.js・Terraform / Dockerfile 設定ミスを検出。",
+                symbol: "magnifyingglass.circle.fill",
+                tint: SemanticColors.tierColor("P1")
+            )
+
+            liveEngineCard(
+                title: english ? "Secrets, Git History & Revocation" : "シークレット・Git履歴＆失効確認",
+                active: secretTools.active,
+                statusText: secretTools.text,
+                freshnessText: english ? "800+ rules · Public key filter ON" : "800+ ルール · 公開キー除外・API失効確認対応",
+                summary: english
+                    ? "Masks HEAD & Git history secrets with automatic history check and opt-in AWS/OpenAI/GitHub revocation check."
+                    : "HEAD＋過去履歴の鍵露出をマスク検出し、履歴残存判定と AWS/OpenAI/GitHub 失効確認に対応。",
+                symbol: "key.fill",
+                tint: SemanticColors.role("actionText")
+            )
+
+            liveEngineCard(
+                title: english ? "GitHub Actions & ASPM Gate" : "GitHub Actions・Posture・ASPM ゲート",
+                active: ciTools.active,
+                statusText: ciTools.text,
+                freshnessText: english ? "Evaluating \(aspmRepos.count) repos" : "\(aspmRepos.count) リポジトリをゲート評価中",
+                summary: english
+                    ? "Workflow injection/permissions, repo protection, tier-budgeted Risk Score & PASS/WARN/BLOCK gate."
+                    : "ワークフロー権限・インジェクション・保護設定・Risk Score と BLOCK/WARN ゲートを評価。",
+                symbol: "gearshape.2.fill",
+                tint: SemanticColors.tierColor("P2")
+            )
+
+            liveEngineCard(
+                title: english ? "AI Second Opinion & Deduplication" : "AI セカンドオピニオン & 重複マージ",
+                active: !engineAiSummary.isEmpty,
+                statusText: engineAiSummary.isEmpty ? (english ? "Configure in AI Connections" : "AI接続タブで設定可能") : engineAiSummary,
+                freshnessText: english ? "Redacted code context enabled" : "マスク済みコード文脈＋静的解析マージ有効",
+                summary: english
+                    ? "Cross-checks findings with secondary AI, deduplicates AI + OSV/Actions alerts, and powers repo AI Chat."
+                    : "セカンド AI で過検知を検証し、AI と OSV/Actions の重複統合・リポジトリ別相談を提供。",
+                symbol: "sparkles",
+                tint: Color.purple
+            )
+
+            liveEngineCard(
+                title: english ? "Auto Commit Monitor (launchd)" : "新着コミット自動監視（launchd 常駐）",
+                active: monitorEnabled,
+                statusText: monitorEnabled
+                    ? (monitorLaunchdInstalled ? (english ? "Background daemon active" : "アプリ未起動時も常駐中") : (english ? "In-app active" : "アプリ起動中監視"))
+                    : (english ? "Paused" : "停止中"),
+                freshnessText: !monitorLastCheckTime.isEmpty
+                    ? (english ? "Last check: \(monitorLastCheckTime)" : "最終確認: \(monitorLastCheckTime)")
+                    : (english ? "Monitoring \(repositories.count) repos" : "\(repositories.count) リポジトリ監視中"),
+                summary: english
+                    ? "Re-audits new commits automatically, tracks P0/P1 remediation resolution, and notifies via macOS / Google Chat."
+                    : "新着コミットを自動再監査し、P0/P1 解消追跡および macOS / Google Chat 通知を実行。",
+                symbol: "arrow.triangle.2.circlepath.circle.fill",
+                tint: SemanticColors.role("successText")
+            )
+        }
+    }
+
+    private func liveEngineCard(
+        title: String,
+        active: Bool,
+        statusText: String,
+        freshnessText: String,
+        summary: String,
+        symbol: String,
+        tint: Color,
+        actionLabel: String? = nil,
+        actionBusy: Bool = false,
+        action: (() -> Void)? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(active ? SemanticColors.role("successText") : SemanticColors.tierColor("P3"))
+                        .frame(width: 6, height: 6)
+                    Text(active ? (english ? "Active" : "稼働中") : (english ? "Standby" : "待機"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(active ? SemanticColors.role("successText") : .secondary)
+                }
+                if let label = actionLabel, let action {
+                    Button {
+                        action()
+                    } label: {
+                        if actionBusy {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Text(label).foregroundStyle(.primary)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(actionBusy || !backend.isReady)
+                }
+            }
+            HStack(spacing: 6) {
+                Text(statusText)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(1)
+                Text("·").foregroundStyle(.tertiary)
+                Text(freshnessText)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.45)))
+    }
+
+    private func refreshEngineStatus(force: Bool) async {
+        guard backend.isReady,
+              let url = URL(string: "http://127.0.0.1:\(backend.port)/api/engines/status\(force ? "?force=1" : "")") else { return }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            var versions: [String: String] = [:]
+            if let tools = json["tools"] as? [String: [String: Any]] {
+                for (name, info) in tools {
+                    if (info["installed"] as? Bool) == true, let v = info["version"] as? String {
+                        versions[name] = v
+                    }
+                }
+            }
+            var aiDesc = ""
+            if let ai = json["ai"] as? [String: Any] {
+                let primary = (ai["active_provider"] as? String) ?? ""
+                let sec = (ai["secondary_provider"] as? String) ?? "none"
+                let conf = (ai["configured"] as? [String]) ?? []
+                if sec != "none" && !sec.isEmpty {
+                    aiDesc = "Primary: \(primary) / 2nd: \(sec)"
+                } else if !conf.isEmpty {
+                    aiDesc = conf.prefix(3).joined(separator: ", ")
+                }
+            }
+            let trivyAt = (json["trivy_db_at"] as? String) ?? ""
+            await MainActor.run {
+                engineToolVersions = versions
+                engineAiSummary = aiDesc
+                if !trivyAt.isEmpty {
+                    vulnDbTrivyAt = trivyAt
+                }
+            }
+        } catch {
+            // non-fatal
+        }
+    }
+
+    private func updateTrivyDatabaseOnly() async {
+        guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/engines/update-db") else { return }
+        await MainActor.run {
+            updatingAuditDb = true
+            auditDbUpdateNotice = ""
+        }
+        defer { Task { @MainActor in updatingAuditDb = false } }
+        do {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data("{}".utf8)
+            let (data, _) = try await URLSession.shared.data(for: req)
+            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let msg = (json["message"] as? String) ?? ""
+                await MainActor.run { auditDbUpdateNotice = msg }
+            }
+            await refreshEngineStatus(force: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                auditDbUpdateNotice = ""
+            }
+        } catch {
+            await MainActor.run { auditDbUpdateNotice = english ? "DB update failed" : "DB 更新に失敗しました" }
+        }
+    }
+
+    private func updateAllFeedsAndDatabases() async {
+        await refreshThreatFeed(force: true)
+        await updateTrivyDatabaseOnly()
     }
 
     @ViewBuilder

@@ -8988,11 +8988,11 @@ def build_portal_html(data, is_shareable=False):
           })()}
 
           <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px;">
-            <button type="button" data-quick-tier="ALL" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${!ts.tier ? '#38bdf8' : 'var(--workspace-border)'};background:${!ts.tier ? 'rgba(56,189,248,0.16)' : 'var(--workspace-surface)'};color:var(--workspace-text);font-weight:${!ts.tier ? '700' : '500'};">${en ? `All (${activePool.length})` : `すべて (${activePool.length})`}</button>
-            <button type="button" data-quick-tier="P0" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P0' ? '#ef4444' : 'var(--workspace-border)'};background:${p0Cnt>0 ? (ts.tier==='P0' ? '#dc2626' : 'rgba(220,38,38,0.2)') : 'var(--workspace-surface)'};color:${p0Cnt>0 ? '#fff' : 'var(--workspace-muted)'};font-weight:700;">P0 (${p0Cnt})</button>
-            <button type="button" data-quick-tier="P1" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P1' ? '#f97316' : 'var(--workspace-border)'};background:${p1Cnt>0 ? (ts.tier==='P1' ? 'rgba(249,115,22,0.32)' : 'rgba(249,115,22,0.14)') : 'var(--workspace-surface)'};color:${p1Cnt>0 ? '#fb923c' : 'var(--workspace-muted)'};font-weight:700;">P1 (${p1Cnt})</button>
-            <button type="button" data-quick-tier="P2" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P2' ? '#eab308' : 'var(--workspace-border)'};background:${p2Cnt>0 ? (ts.tier==='P2' ? 'rgba(234,179,8,0.28)' : 'rgba(234,179,8,0.12)') : 'var(--workspace-surface)'};color:${p2Cnt>0 ? '#facc15' : 'var(--workspace-muted)'};font-weight:700;">P2 (${p2Cnt})</button>
-            <button type="button" data-quick-tier="P3" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P3' ? '#38bdf8' : 'var(--workspace-border)'};background:${p3Cnt>0 ? (ts.tier==='P3' ? 'rgba(56,189,248,0.26)' : 'rgba(56,189,248,0.12)') : 'var(--workspace-surface)'};color:${p3Cnt>0 ? '#38bdf8' : 'var(--workspace-muted)'};font-weight:700;">P3 (${p3Cnt})</button>
+            <button type="button" data-quick-tier="ALL" class="table-view-btn" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;font-weight:${!ts.tier ? '700' : '500'};">${en ? `All (${activePool.length})` : `すべて (${activePool.length})`}</button>
+            <button type="button" data-quick-tier="P0" class="tier-badge-p0" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p0Cnt>0 ? '1' : '0.45'};">P0 (${p0Cnt})</button>
+            <button type="button" data-quick-tier="P1" class="tier-badge-p1" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p1Cnt>0 ? '1' : '0.45'};">P1 (${p1Cnt})</button>
+            <button type="button" data-quick-tier="P2" class="tier-badge-p2" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p2Cnt>0 ? '1' : '0.45'};">P2 (${p2Cnt})</button>
+            <button type="button" data-quick-tier="P3" class="tier-badge-p3" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p3Cnt>0 ? '1' : '0.45'};">P3 (${p3Cnt})</button>
           </div>
           <details id="repo-risk-trend-panel" ${(typeof safeStorageGet === 'function' && safeStorageGet('repoaudt_repo_trend_open') === '1') ? 'open' : ''} ontoggle="if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_repo_trend_open', this.open ? '1' : '0')" style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 14px;">
             <summary style="cursor: pointer; font-weight: 700; font-size: 0.88rem;">📈 ${en ? 'Repository Risk Score Trend' : 'このリポジトリのリスクスコア推移'}</summary>
@@ -9019,21 +9019,21 @@ def build_portal_html(data, is_shareable=False):
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px;">
-            <button type="button" data-kpi-tier="P0" style="${kpiCardStyle(ts.tier === 'P0')}">
-              <span style="font-size: 0.78rem; color: var(--workspace-danger-text); font-weight: 700;">P0 ${en ? 'CRITICAL · SECRETS' : '緊急（シークレット漏洩）'}</span>
-              <strong style="font-size: 1.35rem;">${p0Cnt}</strong>
+            <button type="button" data-kpi-tier="P0" class="tier-kpi-card tier-kpi-p0 ${ts.tier === 'P0' ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P0 ${en ? 'CRITICAL · SECRETS' : '緊急（シークレット漏洩）'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p0Cnt}</strong>
             </button>
-            <button type="button" data-kpi-tier="P1" style="${kpiCardStyle(ts.tier === 'P1')}">
-              <span style="font-size: 0.78rem; color: #fb923c; font-weight: 700;">P1 ${en ? 'HIGH · KEV / RCE' : '高リスク（KEV / RCE / 認証）'}</span>
-              <strong style="font-size: 1.35rem;">${p1Cnt}</strong>
+            <button type="button" data-kpi-tier="P1" class="tier-kpi-card tier-kpi-p1 ${ts.tier === 'P1' ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P1 ${en ? 'HIGH · KEV / RCE' : '高リスク（KEV / RCE / 認証）'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p1Cnt}</strong>
             </button>
-            <button type="button" data-kpi-tier="P2" style="${kpiCardStyle(ts.tier === 'P2')}">
-              <span style="font-size: 0.78rem; color: var(--workspace-warning-text); font-weight: 700;">P2 ${en ? 'PLANNED · CI/CD & IaC' : '計画対応（CI/CD / IaC）'}</span>
-              <strong style="font-size: 1.35rem;">${p2Cnt}</strong>
+            <button type="button" data-kpi-tier="P2" class="tier-kpi-card tier-kpi-p2 ${ts.tier === 'P2' ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P2 ${en ? 'PLANNED · CI/CD & IaC' : '計画対応（CI/CD / IaC）'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p2Cnt}</strong>
             </button>
-            <button type="button" data-kpi-new="1" style="${kpiCardStyle(ts.newOnly)}">
-              <span style="font-size: 0.78rem; color: var(--workspace-accent); font-weight: 700;">🆕 ${en ? 'NEW FINDINGS' : '新規検出 (前回比)'}</span>
-              <strong style="font-size: 1.35rem;">+${newCnt}</strong>
+            <button type="button" data-kpi-new="1" class="tier-kpi-card tier-kpi-new ${ts.newOnly ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">🆕 ${en ? 'NEW FINDINGS' : '新規検出 (前回比)'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">+${newCnt}</strong>
             </button>
           </div>
 
@@ -9114,7 +9114,8 @@ def build_portal_html(data, is_shareable=False):
                 : '';
               const findingRawDate = issue.detected_at || repoAuditRawDate;
               const findingShortDate = formatFindingDate(findingRawDate, false);
-              const tierTag = `<span class="issue-severity ${issue._tier === 'P0' || issue._tier === 'P1' ? 'danger' : issue._tier === 'P2' ? 'warning' : 'info'}" style="font-weight:700;">${escapeHtml(issue._tier)}</span>`;
+              const tierCls = issue._tier === 'P0' ? 'tier-badge-p0' : issue._tier === 'P1' ? 'tier-badge-p1' : issue._tier === 'P2' ? 'tier-badge-p2' : 'tier-badge-p3';
+              const tierTag = `<span class="issue-severity ${tierCls}" style="font-weight:700;">${escapeHtml(issue._tier)}</span>`;
               const confLabel = issue.confidence ? `<span class="issue-severity neutral" title="SSVC Confidence">Confidence: ${escapeHtml(String(issue.confidence).charAt(0).toUpperCase() + String(issue.confidence).slice(1))}</span>` : '';
               const evChips = Array.isArray(issue.priority_evidence) ? issue.priority_evidence.slice(0, 3).map(ev => `<span class="issue-severity neutral" style="font-size:0.68rem;">${escapeHtml(String(ev))}</span>`).join('') : '';
               const catTag = `<span class="issue-severity neutral">${escapeHtml(issue._cat)}</span>`;

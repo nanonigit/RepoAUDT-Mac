@@ -4344,7 +4344,7 @@
       backdrop-filter: blur(10px);
     }
 </style>
-<style>:root{--workspace-background:#303030;--workspace-surface:#262626;--workspace-raised:#353535;--workspace-border:#808087;--workspace-text:#f2f2f2;--workspace-muted:#b8b8bd;--workspace-action:#2563eb;--workspace-on-action:#ffffff;--workspace-action-text:#93c5fd;--workspace-selection:#193b64;--workspace-danger-text:#fb7185;--workspace-danger-surface:#3b1620;--workspace-warning-text:#fb923c;--workspace-warning-surface:#3a2110;--workspace-success-text:#34d399;--workspace-success-surface:#0f3327;--workspace-info-text:#60a5fa;--workspace-info-surface:#162a45} @media(prefers-color-scheme:light){:root{--workspace-background:#f5f5f5;--workspace-surface:#ffffff;--workspace-raised:#ededed;--workspace-border:#76767d;--workspace-text:#242424;--workspace-muted:#606066;--workspace-action:#005cc8;--workspace-on-action:#ffffff;--workspace-action-text:#005cc8;--workspace-selection:#e4efff;--workspace-danger-text:#a51d2d;--workspace-danger-surface:#fff0f1;--workspace-warning-text:#8a4b00;--workspace-warning-surface:#fff3df;--workspace-success-text:#19723b;--workspace-success-surface:#eafaee;--workspace-info-text:#005cc8;--workspace-info-surface:#eaf3ff}}/* Sibling-app work surface. Navigation and window chrome belong to SwiftUI. */
+<style>:root{--workspace-background:#1c1c1e;--workspace-surface:#242426;--workspace-raised:#2c2c2e;--workspace-border:#3a3a3d;--workspace-text:#f2f2f7;--workspace-muted:#98989f;--workspace-action:#2563eb;--workspace-on-action:#ffffff;--workspace-action-text:#93c5fd;--workspace-selection:#193b64;--workspace-danger-text:#fb7185;--workspace-danger-surface:#3b1620;--workspace-warning-text:#fb923c;--workspace-warning-surface:#3a2110;--workspace-success-text:#34d399;--workspace-success-surface:#0f3327;--workspace-info-text:#60a5fa;--workspace-info-surface:#162a45} @media(prefers-color-scheme:light){:root{--workspace-background:#f5f5f5;--workspace-surface:#ffffff;--workspace-raised:#ededed;--workspace-border:#76767d;--workspace-text:#242424;--workspace-muted:#606066;--workspace-action:#005cc8;--workspace-on-action:#ffffff;--workspace-action-text:#005cc8;--workspace-selection:#e4efff;--workspace-danger-text:#a51d2d;--workspace-danger-surface:#fff0f1;--workspace-warning-text:#8a4b00;--workspace-warning-surface:#fff3df;--workspace-success-text:#19723b;--workspace-success-surface:#eafaee;--workspace-info-text:#005cc8;--workspace-info-surface:#eaf3ff}}/* Sibling-app work surface. Navigation and window chrome belong to SwiftUI. */
 :root {
   --workspace-bg: var(--workspace-background);
   --workspace-accent: var(--workspace-action-text);
@@ -4604,6 +4604,36 @@
 .audit-chat-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .audit-chat-composer-bar select { font-size: 0.78rem; font-weight: 400; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--workspace-border); background: var(--workspace-background); color: var(--workspace-text); max-width: 340px; }
 .audit-chat-send-btn { padding: 6px 14px; border-radius: 999px; border: none; background: #2563eb; color: #ffffff; font-size: 0.82rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Canonical GitHub/Snyk/Linear dark-mode P0–P3 tokens (matching native SwiftUI SemanticColors) */
+.native-host body .tier-kpi-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  padding: 10px 14px !important; border-radius: 10px !important; text-align: left;
+  background: var(--workspace-surface) !important;
+  border: 1px solid var(--workspace-border) !important;
+  border-left-width: 4px !important;
+}
+.native-host body .tier-kpi-card.is-active { box-shadow: 0 0 0 1px currentColor !important; }
+.native-host body .tier-kpi-p0 { border-left-color: #f43f5e !important; }
+.native-host body .tier-kpi-p0 .tier-kpi-label,
+.native-host body .tier-kpi-p0 .tier-kpi-val { color: #fb7185 !important; }
+.native-host body .tier-kpi-p1 { border-left-color: #f97316 !important; }
+.native-host body .tier-kpi-p1 .tier-kpi-label,
+.native-host body .tier-kpi-p1 .tier-kpi-val { color: #fb923c !important; }
+.native-host body .tier-kpi-p2 { border-left-color: #ca8a04 !important; }
+.native-host body .tier-kpi-p2 .tier-kpi-label,
+.native-host body .tier-kpi-p2 .tier-kpi-val { color: #eab308 !important; }
+.native-host body .tier-kpi-p3 { border-left-color: #64748b !important; }
+.native-host body .tier-kpi-p3 .tier-kpi-label,
+.native-host body .tier-kpi-p3 .tier-kpi-val { color: #94a3b8 !important; }
+.native-host body .tier-kpi-new { border-left-color: #3b82f6 !important; }
+.native-host body .tier-kpi-new .tier-kpi-label,
+.native-host body .tier-kpi-new .tier-kpi-val { color: #60a5fa !important; }
+
+.native-host body .tier-badge-p0 { background: rgba(244, 63, 94, 0.18) !important; color: #fb7185 !important; border: 1px solid rgba(244, 63, 94, 0.35) !important; }
+.native-host body .tier-badge-p1 { background: rgba(249, 115, 22, 0.18) !important; color: #fb923c !important; border: 1px solid rgba(249, 115, 22, 0.35) !important; }
+.native-host body .tier-badge-p2 { background: rgba(234, 179, 8, 0.16) !important; color: #eab308 !important; border: 1px solid rgba(234, 179, 8, 0.32) !important; }
+.native-host body .tier-badge-p3 { background: rgba(148, 163, 184, 0.16) !important; color: #94a3b8 !important; border: 1px solid rgba(148, 163, 184, 0.30) !important; }
 .audit-chat-send-btn:hover:not(:disabled) { background: #1d4ed8; }
 .audit-chat-send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .audit-chat-error { color: var(--workspace-danger-text); font-size: 0.85rem; padding: 8px 12px; border-radius: 8px; border: 1px solid currentColor; }
@@ -4760,7 +4790,7 @@
           <div class="sync-meta-box" style="margin-top: 0; border: none; padding: 0; background: transparent;">
             <div class="sync-timestamp-row">
               <span data-i18n="last_updated">🔄 最終更新:</span>
-              <strong id="portal-sync-time">2026/12/01 20:54:49</strong>
+              <strong id="portal-sync-time">2026/12/01 21:05:22</strong>
             </div>
             
             <!-- Live Uptime & Health Monitoring Widget -->
@@ -8960,11 +8990,11 @@
           })()}
 
           <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px;">
-            <button type="button" data-quick-tier="ALL" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${!ts.tier ? '#38bdf8' : 'var(--workspace-border)'};background:${!ts.tier ? 'rgba(56,189,248,0.16)' : 'var(--workspace-surface)'};color:var(--workspace-text);font-weight:${!ts.tier ? '700' : '500'};">${en ? `All (${activePool.length})` : `すべて (${activePool.length})`}</button>
-            <button type="button" data-quick-tier="P0" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P0' ? '#ef4444' : 'var(--workspace-border)'};background:${p0Cnt>0 ? (ts.tier==='P0' ? '#dc2626' : 'rgba(220,38,38,0.2)') : 'var(--workspace-surface)'};color:${p0Cnt>0 ? '#fff' : 'var(--workspace-muted)'};font-weight:700;">P0 (${p0Cnt})</button>
-            <button type="button" data-quick-tier="P1" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P1' ? '#f97316' : 'var(--workspace-border)'};background:${p1Cnt>0 ? (ts.tier==='P1' ? 'rgba(249,115,22,0.32)' : 'rgba(249,115,22,0.14)') : 'var(--workspace-surface)'};color:${p1Cnt>0 ? '#fb923c' : 'var(--workspace-muted)'};font-weight:700;">P1 (${p1Cnt})</button>
-            <button type="button" data-quick-tier="P2" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P2' ? '#eab308' : 'var(--workspace-border)'};background:${p2Cnt>0 ? (ts.tier==='P2' ? 'rgba(234,179,8,0.28)' : 'rgba(234,179,8,0.12)') : 'var(--workspace-surface)'};color:${p2Cnt>0 ? '#facc15' : 'var(--workspace-muted)'};font-weight:700;">P2 (${p2Cnt})</button>
-            <button type="button" data-quick-tier="P3" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;border:1px solid ${ts.tier==='P3' ? '#38bdf8' : 'var(--workspace-border)'};background:${p3Cnt>0 ? (ts.tier==='P3' ? 'rgba(56,189,248,0.26)' : 'rgba(56,189,248,0.12)') : 'var(--workspace-surface)'};color:${p3Cnt>0 ? '#38bdf8' : 'var(--workspace-muted)'};font-weight:700;">P3 (${p3Cnt})</button>
+            <button type="button" data-quick-tier="ALL" class="table-view-btn" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;font-weight:${!ts.tier ? '700' : '500'};">${en ? `All (${activePool.length})` : `すべて (${activePool.length})`}</button>
+            <button type="button" data-quick-tier="P0" class="tier-badge-p0" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p0Cnt>0 ? '1' : '0.45'};">P0 (${p0Cnt})</button>
+            <button type="button" data-quick-tier="P1" class="tier-badge-p1" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p1Cnt>0 ? '1' : '0.45'};">P1 (${p1Cnt})</button>
+            <button type="button" data-quick-tier="P2" class="tier-badge-p2" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p2Cnt>0 ? '1' : '0.45'};">P2 (${p2Cnt})</button>
+            <button type="button" data-quick-tier="P3" class="tier-badge-p3" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p3Cnt>0 ? '1' : '0.45'};">P3 (${p3Cnt})</button>
           </div>
           <details id="repo-risk-trend-panel" ${(typeof safeStorageGet === 'function' && safeStorageGet('repoaudt_repo_trend_open') === '1') ? 'open' : ''} ontoggle="if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_repo_trend_open', this.open ? '1' : '0')" style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 14px;">
             <summary style="cursor: pointer; font-weight: 700; font-size: 0.88rem;">📈 ${en ? 'Repository Risk Score Trend' : 'このリポジトリのリスクスコア推移'}</summary>
@@ -8991,21 +9021,21 @@
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px;">
-            <button type="button" data-kpi-tier="P0" style="${kpiCardStyle(ts.tier === 'P0')}">
-              <span style="font-size: 0.78rem; color: var(--workspace-danger-text); font-weight: 700;">P0 ${en ? 'CRITICAL · SECRETS' : '緊急（シークレット漏洩）'}</span>
-              <strong style="font-size: 1.35rem;">${p0Cnt}</strong>
+            <button type="button" data-kpi-tier="P0" class="tier-kpi-card tier-kpi-p0 ${ts.tier === 'P0' ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P0 ${en ? 'CRITICAL · SECRETS' : '緊急（シークレット漏洩）'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p0Cnt}</strong>
             </button>
-            <button type="button" data-kpi-tier="P1" style="${kpiCardStyle(ts.tier === 'P1')}">
-              <span style="font-size: 0.78rem; color: #fb923c; font-weight: 700;">P1 ${en ? 'HIGH · KEV / RCE' : '高リスク（KEV / RCE / 認証）'}</span>
-              <strong style="font-size: 1.35rem;">${p1Cnt}</strong>
+            <button type="button" data-kpi-tier="P1" class="tier-kpi-card tier-kpi-p1 ${ts.tier === 'P1' ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P1 ${en ? 'HIGH · KEV / RCE' : '高リスク（KEV / RCE / 認証）'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p1Cnt}</strong>
             </button>
-            <button type="button" data-kpi-tier="P2" style="${kpiCardStyle(ts.tier === 'P2')}">
-              <span style="font-size: 0.78rem; color: var(--workspace-warning-text); font-weight: 700;">P2 ${en ? 'PLANNED · CI/CD & IaC' : '計画対応（CI/CD / IaC）'}</span>
-              <strong style="font-size: 1.35rem;">${p2Cnt}</strong>
+            <button type="button" data-kpi-tier="P2" class="tier-kpi-card tier-kpi-p2 ${ts.tier === 'P2' ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">P2 ${en ? 'PLANNED · CI/CD & IaC' : '計画対応（CI/CD / IaC）'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">${p2Cnt}</strong>
             </button>
-            <button type="button" data-kpi-new="1" style="${kpiCardStyle(ts.newOnly)}">
-              <span style="font-size: 0.78rem; color: var(--workspace-accent); font-weight: 700;">🆕 ${en ? 'NEW FINDINGS' : '新規検出 (前回比)'}</span>
-              <strong style="font-size: 1.35rem;">+${newCnt}</strong>
+            <button type="button" data-kpi-new="1" class="tier-kpi-card tier-kpi-new ${ts.newOnly ? 'is-active' : ''}">
+              <span class="tier-kpi-label" style="font-size: 0.78rem; font-weight: 700;">🆕 ${en ? 'NEW FINDINGS' : '新規検出 (前回比)'}</span>
+              <strong class="tier-kpi-val" style="font-size: 1.45rem; font-variant-numeric: tabular-nums;">+${newCnt}</strong>
             </button>
           </div>
 
@@ -9086,7 +9116,8 @@
                 : '';
               const findingRawDate = issue.detected_at || repoAuditRawDate;
               const findingShortDate = formatFindingDate(findingRawDate, false);
-              const tierTag = `<span class="issue-severity ${issue._tier === 'P0' || issue._tier === 'P1' ? 'danger' : issue._tier === 'P2' ? 'warning' : 'info'}" style="font-weight:700;">${escapeHtml(issue._tier)}</span>`;
+              const tierCls = issue._tier === 'P0' ? 'tier-badge-p0' : issue._tier === 'P1' ? 'tier-badge-p1' : issue._tier === 'P2' ? 'tier-badge-p2' : 'tier-badge-p3';
+              const tierTag = `<span class="issue-severity ${tierCls}" style="font-weight:700;">${escapeHtml(issue._tier)}</span>`;
               const confLabel = issue.confidence ? `<span class="issue-severity neutral" title="SSVC Confidence">Confidence: ${escapeHtml(String(issue.confidence).charAt(0).toUpperCase() + String(issue.confidence).slice(1))}</span>` : '';
               const evChips = Array.isArray(issue.priority_evidence) ? issue.priority_evidence.slice(0, 3).map(ev => `<span class="issue-severity neutral" style="font-size:0.68rem;">${escapeHtml(String(ev))}</span>`).join('') : '';
               const catTag = `<span class="issue-severity neutral">${escapeHtml(issue._cat)}</span>`;

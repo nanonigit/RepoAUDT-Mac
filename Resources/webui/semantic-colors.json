@@ -1,7 +1,7 @@
 {
   "dark": {
-    "background": "#303030", "surface": "#262626", "raised": "#353535",
-    "border": "#808087", "text": "#f2f2f2", "muted": "#b8b8bd",
+    "background": "#1c1c1e", "surface": "#242426", "raised": "#2c2c2e",
+    "border": "#3a3a3d", "text": "#f2f2f7", "muted": "#98989f",
     "action": "#2563eb", "onAction": "#ffffff", "actionText": "#93c5fd", "selection": "#193b64",
     "dangerText": "#fb7185", "dangerSurface": "#3b1620",
     "warningText": "#fb923c", "warningSurface": "#3a2110",

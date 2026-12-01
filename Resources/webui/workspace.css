@@ -258,6 +258,36 @@
 .audit-chat-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .audit-chat-composer-bar select { font-size: 0.78rem; font-weight: 400; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--workspace-border); background: var(--workspace-background); color: var(--workspace-text); max-width: 340px; }
 .audit-chat-send-btn { padding: 6px 14px; border-radius: 999px; border: none; background: #2563eb; color: #ffffff; font-size: 0.82rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Canonical GitHub/Snyk/Linear dark-mode P0–P3 tokens (matching native SwiftUI SemanticColors) */
+.native-host body .tier-kpi-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  padding: 10px 14px !important; border-radius: 10px !important; text-align: left;
+  background: var(--workspace-surface) !important;
+  border: 1px solid var(--workspace-border) !important;
+  border-left-width: 4px !important;
+}
+.native-host body .tier-kpi-card.is-active { box-shadow: 0 0 0 1px currentColor !important; }
+.native-host body .tier-kpi-p0 { border-left-color: #f43f5e !important; }
+.native-host body .tier-kpi-p0 .tier-kpi-label,
+.native-host body .tier-kpi-p0 .tier-kpi-val { color: #fb7185 !important; }
+.native-host body .tier-kpi-p1 { border-left-color: #f97316 !important; }
+.native-host body .tier-kpi-p1 .tier-kpi-label,
+.native-host body .tier-kpi-p1 .tier-kpi-val { color: #fb923c !important; }
+.native-host body .tier-kpi-p2 { border-left-color: #ca8a04 !important; }
+.native-host body .tier-kpi-p2 .tier-kpi-label,
+.native-host body .tier-kpi-p2 .tier-kpi-val { color: #eab308 !important; }
+.native-host body .tier-kpi-p3 { border-left-color: #64748b !important; }
+.native-host body .tier-kpi-p3 .tier-kpi-label,
+.native-host body .tier-kpi-p3 .tier-kpi-val { color: #94a3b8 !important; }
+.native-host body .tier-kpi-new { border-left-color: #3b82f6 !important; }
+.native-host body .tier-kpi-new .tier-kpi-label,
+.native-host body .tier-kpi-new .tier-kpi-val { color: #60a5fa !important; }
+
+.native-host body .tier-badge-p0 { background: rgba(244, 63, 94, 0.18) !important; color: #fb7185 !important; border: 1px solid rgba(244, 63, 94, 0.35) !important; }
+.native-host body .tier-badge-p1 { background: rgba(249, 115, 22, 0.18) !important; color: #fb923c !important; border: 1px solid rgba(249, 115, 22, 0.35) !important; }
+.native-host body .tier-badge-p2 { background: rgba(234, 179, 8, 0.16) !important; color: #eab308 !important; border: 1px solid rgba(234, 179, 8, 0.32) !important; }
+.native-host body .tier-badge-p3 { background: rgba(148, 163, 184, 0.16) !important; color: #94a3b8 !important; border: 1px solid rgba(148, 163, 184, 0.30) !important; }
 .audit-chat-send-btn:hover:not(:disabled) { background: #1d4ed8; }
 .audit-chat-send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .audit-chat-error { color: var(--workspace-danger-text); font-size: 0.85rem; padding: 8px 12px; border-radius: 8px; border: 1px solid currentColor; }

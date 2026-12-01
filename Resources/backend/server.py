@@ -686,6 +686,125 @@ def check_live_health(port: int) -> Dict[str, Any]:
     }
 
 
+_ENGINE_STATUS_LOCK = threading.Lock()
+_ENGINE_STATUS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _probe_cli_version(binary: str, flag: str = "--version") -> Optional[str]:
+    env = os.environ.copy()
+    extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+    cur_path = env.get("PATH", "")
+    env["PATH"] = ":".join(extra_paths + ([cur_path] if cur_path else []))
+    exe = shutil.which(binary, path=env["PATH"])
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run(
+            [exe, flag],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            env=env,
+        )
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", out)
+        return m.group(1) if m else "installed"
+    except Exception:
+        return "installed"
+
+
+def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
+    now_ts = time.time()
+    with _ENGINE_STATUS_LOCK:
+        if not force and _ENGINE_STATUS_CACHE["data"] is not None and (now_ts - _ENGINE_STATUS_CACHE["ts"]) < 300:
+            return _ENGINE_STATUS_CACHE["data"]
+
+    specs = (
+        ("trivy", "--version"),
+        ("semgrep", "--version"),
+        ("ruff", "--version"),
+        ("hadolint", "--version"),
+        ("gitleaks", "version"),
+        ("trufflehog", "--version"),
+        ("zizmor", "--version"),
+        ("actionlint", "-version"),
+    )
+    tools: Dict[str, Dict[str, Any]] = {}
+    for name, flag in specs:
+        ver = _probe_cli_version(name, flag)
+        tools[name] = {"installed": bool(ver), "version": ver or ""}
+
+    settings = security_audit_engine.get_masked_settings()
+    active_p = str(settings.get("active_provider") or "auto")
+    sec_p = str(settings.get("secondary_provider") or "none")
+    sec_m = str(settings.get("secondary_model") or "")
+    configured_map = settings.get("configured") if isinstance(settings.get("configured"), dict) else {}
+    configured_ai = [k for k, v in configured_map.items() if v]
+
+    trivy_db_at = ""
+    home = Path.home()
+    for cand in (
+        home / "Library" / "Caches" / "trivy" / "db" / "metadata.json",
+        home / ".cache" / "trivy" / "db" / "metadata.json",
+    ):
+        if cand.is_file():
+            try:
+                import threat_feed
+                meta = json.loads(cand.read_text(encoding="utf-8"))
+                trivy_db_at = threat_feed._format_local_timestamp(str(meta.get("UpdatedAt") or ""))
+                if trivy_db_at:
+                    break
+            except Exception:
+                pass
+
+    data = {
+        "ok": True,
+        "checked_at": datetime.now().strftime("%Y/%m/%d %H:%M"),
+        "tools": tools,
+        "trivy_db_at": trivy_db_at,
+        "ai": {
+            "active_provider": active_p,
+            "secondary_provider": sec_p,
+            "secondary_model": sec_m,
+            "configured": configured_ai,
+        },
+    }
+    with _ENGINE_STATUS_LOCK:
+        _ENGINE_STATUS_CACHE["ts"] = now_ts
+        _ENGINE_STATUS_CACHE["data"] = data
+    return data
+
+
+def update_audit_databases() -> Dict[str, Any]:
+    env = os.environ.copy()
+    extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+    cur_path = env.get("PATH", "")
+    env["PATH"] = ":".join(extra_paths + ([cur_path] if cur_path else []))
+    trivy_exe = shutil.which("trivy", path=env["PATH"])
+    trivy_ok = False
+    trivy_msg = "Trivy 未導入のためスキップ"
+    if trivy_exe:
+        try:
+            proc = subprocess.run(
+                [trivy_exe, "image", "--download-db-only"],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=env,
+            )
+            trivy_ok = proc.returncode == 0
+            trivy_msg = "Trivy 脆弱性 DB を最新化しました" if trivy_ok else f"Trivy DB 更新失敗: {(proc.stderr or proc.stdout or '').strip()[:140]}"
+        except Exception as exc:
+            trivy_msg = f"Trivy DB 更新エラー: {exc}"
+    status = collect_audit_engines_status(force=True)
+    return {
+        "ok": trivy_ok or not trivy_exe,
+        "trivy_updated": trivy_ok,
+        "message": trivy_msg,
+        "engines": status,
+    }
+
+
 class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
     server_port: int = 18765
 
@@ -814,6 +933,10 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 history=analyzer.load_scan_history(),
             )
             self._send_json(200, {"ok": True, **portfolio})
+            return
+        if self.path.startswith("/api/engines/status"):
+            force_flag = "force=1" in self.path
+            self._send_json(200, collect_audit_engines_status(force=force_flag))
             return
         if self.path.startswith("/api/threat-feed"):
             import threat_feed
@@ -1312,6 +1435,13 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
 
         if self.path.startswith("/api/monitor/check"):
             self._send_json(200, _SYNC_DAEMON.trigger_check_async())
+            return
+
+        if self.path.startswith("/api/engines/update-db"):
+            try:
+                self._send_json(200, update_audit_databases())
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "message": str(exc)})
             return
 
         if self.path.startswith("/api/notifications/test"):
