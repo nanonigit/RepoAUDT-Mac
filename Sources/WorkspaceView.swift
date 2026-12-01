@@ -1600,89 +1600,147 @@ struct MainContentView: View {
                         dashboardSectionWrapper(id: "kpi", title: english ? "Security KPI & Priority Summary" : "セキュリティKPI・優先度サマリー") {
                             EmptyView()
                         } content: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                    summaryMetricCard(
-                                        title: english ? "Repositories" : "対象リポジトリ",
-                                        value: "\(allRepos.count)",
-                                        subtitle: english ? "Saved analyses" : "保存済み解析",
-                                        symbol: "folder.fill",
-                                        tint: SemanticColors.role("actionText")
-                                    ) {
-                                        showPage(.audit)
+                            let p01Total = p0Total + p1Total
+                            let grandTotal = max(1, p0Total + p1Total + p2Total + p3Total)
+                            let p0Requested = remediationRequests.values.filter { $0.status == "requested" && $0.tier == "P0" }.count
+                            let p1Requested = remediationRequests.values.filter { $0.status == "requested" && $0.tier == "P1" }.count
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 12) {
+                                    Button { showPage(.audit) } label: {
+                                        Label(
+                                            english ? "\(allRepos.count) repos" : "\(allRepos.count) リポジトリ",
+                                            systemImage: "folder.fill"
+                                        )
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.primary)
                                     }
-                                    summaryMetricCard(
-                                        title: english ? "Total Findings" : "総指摘件数",
-                                        value: "\(totalFindings)",
-                                        subtitle: english ? "Across all repos" : "全リポジトリ合計",
-                                        symbol: "exclamationmark.bubble.fill",
-                                        tint: SemanticColors.role("warningText")
-                                    ) {
+                                    .buttonStyle(.plain)
+
+                                    Text("·").foregroundStyle(.tertiary)
+
+                                    Button {
                                         openDrilldown(tier: nil, title: english ? "All Findings" : "全リポジトリの指摘一覧")
+                                    } label: {
+                                        Text(english ? "Total: \(totalFindings) findings" : "総指摘: \(totalFindings)件")
+                                            .font(.caption.monospacedDigit().weight(.medium))
+                                            .foregroundStyle(.primary)
                                     }
-                                    summaryMetricCard(
-                                        title: english ? "Critical / High" : "重大・高リスク",
-                                        value: english ? "\(highRiskRepos.count) repos" : "\(highRiskRepos.count) リポジトリ",
-                                        subtitle: english
-                                            ? "Out of \(allRepos.count) total · \(highRiskFindings) findings"
-                                            : "全\(allRepos.count)件中 · 該当指摘 \(highRiskFindings)件",
-                                        symbol: "shield.lefthalf.filled.badge.checkmark",
-                                        tint: SemanticColors.role("dangerText")
-                                    ) {
+                                    .buttonStyle(.plain)
+
+                                    Text("·").foregroundStyle(.tertiary)
+
+                                    Button {
                                         openDrilldown(tier: "HIGH_CRIT", title: english ? "Critical / High Findings (P0 / P1)" : "重大・高リスク指摘（P0 / P1）")
+                                    } label: {
+                                        Text(
+                                            english
+                                                ? "P0/P1 Priority: \(p01Total) (\(highRiskRepos.count) repos)"
+                                                : "要優先対応（P0/P1）: \(p01Total)件 · \(highRiskRepos.count)リポジトリ"
+                                        )
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(p01Total > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
                                     }
-                                    summaryMetricCard(
-                                        title: english ? "Latest Analysis" : "最新解析",
-                                        value: latestAnalyzed ?? (english ? "Not yet" : "未記録"),
-                                        subtitle: english ? "Click to refresh" : "クリックで最新化",
-                                        symbol: "clock.fill",
-                                        tint: SemanticColors.role("infoText")
-                                    ) {
+                                    .buttonStyle(.plain)
+
+                                    Spacer(minLength: 8)
+
+                                    if let latest = latestAnalyzed {
+                                        Label(
+                                            english ? "Updated \(latest)" : "最終解析 \(latest)",
+                                            systemImage: "clock"
+                                        )
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    }
+
+                                    Button {
                                         Task { await reloadAndAnalyzeRepositories() }
+                                    } label: {
+                                        Label(english ? "Refresh" : "最新化", systemImage: "arrow.clockwise")
                                     }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+
                                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                    summaryMetricCard(
-                                        title: english ? "P0 Critical (Immediate)" : "P0 緊急対応",
-                                        value: "\(p0Total)",
+                                    priorityHeroCard(
+                                        tier: "P0",
+                                        title: english ? "Critical (Immediate)" : "緊急対応",
+                                        count: p0Total,
+                                        sharePct: Double(p0Total) / Double(grandTotal) * 100.0,
                                         subtitle: english ? "Secrets / Malware" : "シークレット漏洩 / マルウェア",
+                                        statusBadge: p0Total > 0
+                                            ? (p0Requested >= p0Total
+                                                ? (english ? "All requested" : "全件依頼済")
+                                                : (english ? "\(max(0, p0Total - p0Requested)) unrequested" : "未依頼 \(max(0, p0Total - p0Requested))件"))
+                                            : nil,
                                         symbol: "flame.fill",
-                                        tint: p0Total > 0 ? Color(red: 0.92, green: 0.24, blue: 0.28) : .secondary,
-                                        highlightTint: p0Total > 0 ? Color(red: 0.92, green: 0.24, blue: 0.28) : nil
+                                        accent: Color(red: 0.92, green: 0.24, blue: 0.28)
                                     ) {
                                         openDrilldown(tier: "P0", title: english ? "P0 Critical Findings" : "P0 緊急対応一覧（シークレット・マルウェア）")
                                     }
-                                    summaryMetricCard(
-                                        title: english ? "P1 High (This Week)" : "P1 最優先",
-                                        value: "\(p1Total)",
+                                    priorityHeroCard(
+                                        tier: "P1",
+                                        title: english ? "High (This Week)" : "最優先",
+                                        count: p1Total,
+                                        sharePct: Double(p1Total) / Double(grandTotal) * 100.0,
                                         subtitle: english ? "KEV / RCE / Auth Bypass" : "KEV / RCE / 認証バイパス",
+                                        statusBadge: p1Total > 0
+                                            ? (p1Requested > 0
+                                                ? (english ? "\(p1Requested) requested" : "依頼済 \(p1Requested)件")
+                                                : (english ? "\(p1Total) unrequested" : "未依頼 \(p1Total)件"))
+                                            : nil,
                                         symbol: "exclamationmark.triangle.fill",
-                                        tint: p1Total > 0 ? .orange : .secondary,
-                                        highlightTint: p1Total > 0 ? .orange : nil
+                                        accent: .orange
                                     ) {
                                         openDrilldown(tier: "P1", title: english ? "P1 High Findings" : "P1 最優先対応一覧（KEV / RCE 等）")
                                     }
-                                    summaryMetricCard(
-                                        title: english ? "P2 Planned" : "P2 計画対応",
-                                        value: "\(p2Total)",
+                                    priorityHeroCard(
+                                        tier: "P2",
+                                        title: english ? "Planned" : "計画対応",
+                                        count: p2Total,
+                                        sharePct: Double(p2Total) / Double(grandTotal) * 100.0,
                                         subtitle: english ? "CI/CD / IaC / License" : "CI/CD / IaC / ライセンス",
+                                        statusBadge: nil,
                                         symbol: "wrench.and.screwdriver.fill",
-                                        tint: p2Total > 0 ? .yellow : .secondary,
-                                        highlightTint: p2Total > 0 ? .yellow : nil
+                                        accent: .yellow
                                     ) {
                                         openDrilldown(tier: "P2", title: english ? "P2 Planned Findings" : "P2 計画対応一覧")
                                     }
-                                    summaryMetricCard(
-                                        title: english ? "P3 Backlog" : "P3 低優先",
-                                        value: "\(p3Total)",
+                                    priorityHeroCard(
+                                        tier: "P3",
+                                        title: english ? "Backlog" : "低優先",
+                                        count: p3Total,
+                                        sharePct: Double(p3Total) / Double(grandTotal) * 100.0,
                                         subtitle: english ? "Dev tools / Revoked" : "開発ツール / 失効済み等",
+                                        statusBadge: nil,
                                         symbol: "tray.full.fill",
-                                        tint: p3Total > 0 ? SemanticColors.role("infoText") : .secondary,
-                                        highlightTint: p3Total > 0 ? SemanticColors.role("infoText") : nil
+                                        accent: SemanticColors.role("infoText")
                                     ) {
                                         openDrilldown(tier: "P3", title: english ? "P3 Backlog Findings" : "P3 低優先バックログ一覧")
                                     }
                                 }
+
+                                GeometryReader { geo in
+                                    let w = max(1, geo.size.width)
+                                    let p0W = p0Total > 0 ? max(4, w * CGFloat(p0Total) / CGFloat(grandTotal)) : 0
+                                    let p1W = p1Total > 0 ? max(4, w * CGFloat(p1Total) / CGFloat(grandTotal)) : 0
+                                    let p2W = p2Total > 0 ? max(4, w * CGFloat(p2Total) / CGFloat(grandTotal)) : 0
+                                    let p3W = max(0, w - p0W - p1W - p2W)
+                                    HStack(spacing: 1) {
+                                        if p0W > 0 { Rectangle().fill(Color(red: 0.92, green: 0.24, blue: 0.28)).frame(width: p0W) }
+                                        if p1W > 0 { Rectangle().fill(Color.orange).frame(width: p1W) }
+                                        if p2W > 0 { Rectangle().fill(Color.yellow.opacity(0.85)).frame(width: p2W) }
+                                        if p3W > 0 { Rectangle().fill(SemanticColors.role("infoText").opacity(0.8)).frame(width: p3W) }
+                                    }
+                                    .clipShape(Capsule())
+                                }
+                                .frame(height: 5)
                             }
                         }
 
@@ -2363,6 +2421,80 @@ struct MainContentView: View {
             }
             .padding(10)
         }
+    }
+
+    private func priorityHeroCard(
+        tier: String,
+        title: String,
+        count: Int,
+        sharePct: Double,
+        subtitle: String,
+        statusBadge: String?,
+        symbol: String,
+        accent: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        let effectiveAccent = count > 0 ? accent : Color.secondary
+        return Button(action: action) {
+            HStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(effectiveAccent)
+                    .frame(width: 4)
+                    .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(tier)
+                            .font(.caption.monospaced().bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(effectiveAccent.opacity(0.16), in: Capsule())
+                            .foregroundStyle(effectiveAccent)
+                        Text(title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Image(systemName: symbol)
+                            .font(.caption)
+                            .foregroundStyle(effectiveAccent.opacity(0.85))
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(count)")
+                            .font(.system(size: 28, weight: .bold).monospacedDigit())
+                            .foregroundStyle(count > 0 ? .primary : .secondary)
+                        Text(String(format: "%.0f%%", sharePct))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                        Spacer(minLength: 0)
+                        if let badge = statusBadge {
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(effectiveAccent.opacity(0.14), in: Capsule())
+                                .foregroundStyle(effectiveAccent)
+                        }
+                    }
+                    HStack(spacing: 4) {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.5)))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
     }
 
     private func summaryMetricCard(
