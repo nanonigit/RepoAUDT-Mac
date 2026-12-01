@@ -201,14 +201,13 @@ struct MainContentView: View {
     @State private var threatFeedPageIndex = 0
     @State private var showRiskTrendReasons = false
     @State private var showAspmLegend = false
-    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos"
+    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend"
     @AppStorage("revocationCardCollapsed") private var revocationCardCollapsed = false
     @AppStorage("monitorUpdatesCardCollapsed") private var monitorUpdatesCardCollapsed = false
     @AppStorage("remediationTrackerCardCollapsed") private var remediationTrackerCardCollapsed = true
     @AppStorage("remediationTrackerPageSize") private var remediationTrackerPageSize = 5
     @State private var remediationTrackerPageIndex = 0
     @State private var remediationTrackerTab = "pending"
-    @State private var showPriorityRepoCoverage = false
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -1578,7 +1577,6 @@ struct MainContentView: View {
                 let repoLatestAnalyzed = allRepos.compactMap { formattedAnalysisDate($0.analyzedAt) }
                 let syncLatestAnalyzed = formattedAnalysisDate(lastCompletedSyncAt)
                 let latestAnalyzed = (repoLatestAnalyzed + (syncLatestAnalyzed.map { [$0] } ?? [])).max()
-                let topRisk = Array(sortDashboardRepositories(highRiskRepos, by: .severityDesc).prefix(5))
 
                 ForEach(orderedDashboardSections, id: \.self) { sectionId in
                     switch sectionId {
@@ -1613,7 +1611,67 @@ struct MainContentView: View {
 
                     case "kpi":
                         dashboardSectionWrapper(id: "kpi", title: english ? "Security KPI & Priority Summary" : "セキュリティKPI・優先度サマリー") {
-                            EmptyView()
+                            HStack(spacing: 8) {
+                                if let copyStatus = highRiskCopyStatus {
+                                    Text(copyStatus)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(SemanticColors.role("successText"))
+                                }
+                                if !highRiskRepos.isEmpty {
+                                    Button {
+                                        Task { await copyHighRiskReport() }
+                                    } label: {
+                                        if copyingHighRiskReport {
+                                            HStack(spacing: 6) {
+                                                ProgressView().controlSize(.small)
+                                                Text(english ? "Preparing…" : "作成中…")
+                                            }
+                                        } else {
+                                            Label(
+                                                english ? "Copy High-Risk Report" : "重大・高リスクを一括コピー",
+                                                systemImage: "doc.on.doc"
+                                            )
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(copyingHighRiskReport || !backend.isReady)
+
+                                    Button {
+                                        Task { await copySlackDigestReport() }
+                                    } label: {
+                                        Label(
+                                            english ? "Slack Digest" : "Slack共有サマリー",
+                                            systemImage: "text.bubble"
+                                        )
+                                        .foregroundStyle(.primary)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(copyingHighRiskReport || !backend.isReady)
+
+                                    Button {
+                                        Task { await exportAuditPdfReport() }
+                                    } label: {
+                                        Label(
+                                            english ? "Export PDF" : "PDF報告書",
+                                            systemImage: "doc.richtext"
+                                        )
+                                        .foregroundStyle(.primary)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(copyingHighRiskReport || !backend.isReady)
+                                }
+                                Button {
+                                    showPage(.audit)
+                                } label: {
+                                    Label(english ? "Open Audit List" : "監査結果一覧を見る", systemImage: "arrow.right.circle")
+                                        .foregroundStyle(.primary)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         } content: {
                             let p01Total = p0Total + p1Total
                             let grandTotal = max(1, p0Total + p1Total + p2Total + p3Total)
@@ -1816,124 +1874,6 @@ struct MainContentView: View {
                             }
                         }
 
-                    case "priority_repos":
-                        dashboardSectionWrapper(id: "priority_repos", title: english ? "Top Priority Repositories" : "優先対応リポジトリ（危険度順）") {
-                            HStack(spacing: 8) {
-                                if let copyStatus = highRiskCopyStatus {
-                                    Text(copyStatus)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(SemanticColors.role("successText"))
-                                }
-                                if !highRiskRepos.isEmpty {
-                                    Button {
-                                        Task { await copyHighRiskReport() }
-                                    } label: {
-                                        if copyingHighRiskReport {
-                                            HStack(spacing: 6) {
-                                                ProgressView().controlSize(.small)
-                                                Text(english ? "Preparing…" : "作成中…")
-                                            }
-                                        } else {
-                                            Label(
-                                                english ? "Copy High-Risk Report" : "重大・高リスクを一括コピー",
-                                                systemImage: "doc.on.doc"
-                                            )
-                                        }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                                    .disabled(copyingHighRiskReport || !backend.isReady)
-
-                                    Button {
-                                        Task { await copySlackDigestReport() }
-                                    } label: {
-                                        Label(
-                                            english ? "Slack Digest" : "Slack共有サマリー",
-                                            systemImage: "text.bubble"
-                                        )
-                                        .foregroundStyle(.primary)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(copyingHighRiskReport || !backend.isReady)
-
-                                    Button {
-                                        Task { await exportAuditPdfReport() }
-                                    } label: {
-                                        Label(
-                                            english ? "Export PDF" : "PDF報告書",
-                                            systemImage: "doc.richtext"
-                                        )
-                                        .foregroundStyle(.primary)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(copyingHighRiskReport || !backend.isReady)
-                                }
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.15)) {
-                                        showPriorityRepoCoverage.toggle()
-                                    }
-                                } label: {
-                                    Label(
-                                        english ? "Coverage" : "カバレッジ詳細",
-                                        systemImage: showPriorityRepoCoverage ? "checkmark.square.fill" : "square.grid.2x2"
-                                    )
-                                    .foregroundStyle(showPriorityRepoCoverage ? SemanticColors.role("actionText") : .primary)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-
-                                Button {
-                                    showPage(.audit)
-                                } label: {
-                                    Label(english ? "Open Audit List" : "監査結果一覧を見る", systemImage: "arrow.right.circle")
-                                        .foregroundStyle(.primary)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        } content: {
-                            if allRepos.isEmpty {
-                                ContentUnavailableView(
-                                    english ? "No saved analyses" : "保存済みの解析はありません",
-                                    systemImage: "folder.badge.plus",
-                                    description: Text(english ? "Add a GitHub URL to begin." : "GitHub URL を追加して始めましょう。")
-                                )
-                            } else if topRisk.isEmpty {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "checkmark.shield.fill")
-                                        .font(.title3)
-                                        .foregroundStyle(SemanticColors.role("successText"))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(english ? "No Critical or High risk repositories" : "重大・高リスクのリポジトリはありません")
-                                            .font(.subheadline.weight(.semibold))
-                                        Text(
-                                            english
-                                                ? "All \(allRepos.count) analyzed repositories are medium/low risk or clean. Open the Audit List for details."
-                                                : "全 \(allRepos.count) 件の解析済みリポジトリは中・低リスク以下またはクリーンです。詳細は「監査結果一覧を見る」から確認できます。"
-                                        )
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.5)))
-                            } else {
-                                VStack(spacing: 0) {
-                                    ForEach(topRisk) { repo in
-                                        repositoryRow(repo, showCoverage: showPriorityRepoCoverage)
-                                        if repo.id != topRisk.last?.id { Divider().padding(.leading, 48) }
-                                    }
-                                }
-                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.5)))
-                            }
-                        }
-
                     case "aspm":
                         if !aspmRepos.isEmpty {
                             dashboardSectionWrapper(id: "aspm", title: english ? "ASPM Portfolio & Coverage Matrix" : "ASPM 組織ポートフォリオ & 資産カバレッジ") {
@@ -2088,7 +2028,7 @@ struct MainContentView: View {
     }
 
     private var orderedDashboardSections: [String] {
-        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend", "priority_repos"]
+        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend"]
         let parsed = dashboardSectionOrderRaw.split(separator: ",").map(String.init).filter { defaults.contains($0) }
         let missing = defaults.filter { !parsed.contains($0) }
         return parsed + missing
