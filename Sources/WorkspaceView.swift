@@ -193,7 +193,7 @@ struct MainContentView: View {
     @State private var threatFeedShowAll = false
     @State private var showRiskTrendReasons = false
     @State private var showAspmLegend = false
-    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,monitor_updates,kpi,threat_feed,risk_trend,priority_repos,aspm,audit_scope"
+    @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "remediation_tracker,commit_monitor,kpi,threat_feed,risk_trend,priority_repos,aspm,audit_scope"
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -1549,31 +1549,27 @@ struct MainContentView: View {
                 ForEach(orderedDashboardSections, id: \.self) { sectionId in
                     switch sectionId {
                     case "remediation_tracker":
-                        if remediationRequestedCount > 0 || remediationResolvedCount > 0 {
-                            dashboardSectionWrapper(id: "remediation_tracker", title: english ? "Remediation Request Tracker" : "修正依頼トラッカー") {
+                        if remediationRequestedCount > 0 || remediationResolvedCount > 0 || !revocationChecks.isEmpty {
+                            dashboardSectionWrapper(id: "remediation_tracker", title: english ? "Remediation & Key Revocation Tracker" : "修正依頼・キー失効トラッカー") {
                                 EmptyView()
                             } content: {
-                                remediationTrackerSummaryBar()
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if remediationRequestedCount > 0 || remediationResolvedCount > 0 {
+                                        remediationTrackerSummaryBar()
+                                    }
+                                    if !revocationChecks.isEmpty {
+                                        revocationChecklistCard()
+                                    }
+                                }
                             }
                         }
                     case "commit_monitor":
                         if !allRepos.isEmpty {
-                            dashboardSectionWrapper(id: "commit_monitor", title: english ? "New Commit Monitor" : "新着コミット監視") {
-                                EmptyView()
-                            } content: {
-                                commitMonitorBar()
-                            }
-                        }
-
-                    case "monitor_updates":
-                        if !allRepos.isEmpty && (!revocationChecks.isEmpty || !monitorUpdates.isEmpty) {
-                            dashboardSectionWrapper(id: "monitor_updates", title: english ? "New Commit Updates & Revocation" : "新着コミットで解消された監査結果・失効確認") {
+                            dashboardSectionWrapper(id: "commit_monitor", title: english ? "New Commit Monitor & Resolved Log" : "新着コミット監視・解消ログ") {
                                 EmptyView()
                             } content: {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    if !revocationChecks.isEmpty {
-                                        revocationChecklistCard()
-                                    }
+                                    commitMonitorBar()
                                     if !monitorUpdates.isEmpty {
                                         monitorUpdatesCard()
                                     }
@@ -1959,7 +1955,7 @@ struct MainContentView: View {
     }
 
     private var orderedDashboardSections: [String] {
-        let defaults = ["remediation_tracker", "commit_monitor", "monitor_updates", "kpi", "threat_feed", "risk_trend", "priority_repos", "aspm", "audit_scope"]
+        let defaults = ["remediation_tracker", "commit_monitor", "kpi", "threat_feed", "risk_trend", "priority_repos", "aspm", "audit_scope"]
         let parsed = dashboardSectionOrderRaw.split(separator: ",").map(String.init).filter { defaults.contains($0) }
         let missing = defaults.filter { !parsed.contains($0) }
         return parsed + missing
