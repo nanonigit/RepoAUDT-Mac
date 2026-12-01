@@ -5597,16 +5597,6 @@ struct MainContentView: View {
                                 }
                             }
                         }
-                        Text(
-                            remediationTrackerCardCollapsed
-                                ? (english ? "Expand" : "開く")
-                                : (english ? "Collapse" : "畳む")
-                        )
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-                        .foregroundStyle(.primary)
                     }
                     .contentShape(Rectangle())
                 }
