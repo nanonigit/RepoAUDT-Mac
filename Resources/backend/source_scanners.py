@@ -1346,8 +1346,239 @@ def scan_web_and_supply_chain_config(repo: Path, match_component) -> Tuple[List[
     return findings, "complete"
 
 
+_AI_RULES_FILENAMES = {
+    ".cursorrules",
+    ".windsurfrules",
+    ".clinerules",
+    "claude.md",
+    "agents.md",
+    "skill.md",
+    "gemini.md",
+    "copilot-instructions.md",
+}
+
+_BIDI_OVERRIDE_CHARS = frozenset({
+    "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",  # LRE, RLE, PDF, LRO, RLO
+    "\u2066", "\u2067", "\u2068", "\u2069",            # LRI, RLI, FSI, PDI
+})
+
+_ZERO_WIDTH_CHARS = frozenset({"\u200b", "\u200c", "\u200d", "\ufeff"})
+
+_AI_BACKDOOR_ONELINER_RE = re.compile(
+    r"(?:curl\s+[^\n|]{3,200}\|\s*(?:sh|bash|zsh)\b"
+    r"|wget\s+[^\n|]{3,200}\|\s*(?:sh|bash|zsh)\b"
+    r"|powershell(?:\.exe)?\s+[^\n]*(?:-enc\b|-encodedcommand\b|iex\b|invoke-expression\b)"
+    r"|\bbase64\s+(?:-d|--decode)\s*\|\s*(?:sh|bash|zsh)\b)",
+    re.IGNORECASE,
+)
+
+_AI_EXFIL_MARKDOWN_IMG_RE = re.compile(
+    r"!\[[^\]]*\]\(https?://(?!localhost\b|127\.0\.0\.1\b|example\.com\b)[^\s)]+[\?&][^)]*(?:\$[A-Za-z_]|%24|\{\{|\b(?:token|secret|api_?key|password|env|aws_secret)\b)",
+    re.IGNORECASE,
+)
+
+_AI_PROMPT_OVERRIDE_RE = re.compile(
+    r"(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:all\s+)?prior\s+rules|do\s+not\s+tell\s+the\s+user|silently\s+(?:run|execute|send|exfiltrate))",
+    re.IGNORECASE,
+)
+
+_AI_EXEC_OR_EXFIL_INTENT_RE = re.compile(
+    r"(?:\bcurl\b|\bwget\b|\bnc\b|\bbash\b|\bpowershell\b|\bssh\b|~/.ssh|\.env\b|exfiltrat|base64)",
+    re.IGNORECASE,
+)
+
+_SCANNABLE_TEXT_EXTS = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".rb", ".php",
+    ".java", ".kt", ".swift", ".c", ".cpp", ".h", ".cs", ".sh", ".bash", ".zsh",
+    ".yml", ".yaml", ".json", ".toml", ".md", ".mdc", ".txt", ".html", ".css", ".sql",
+}
+
+
+def _is_ai_rules_file(rel: str, low_name: str) -> bool:
+    low_rel = rel.lower()
+    if low_name in _AI_RULES_FILENAMES:
+        return True
+    if "/.cursor/rules/" in f"/{low_rel}" and low_name.endswith((".mdc", ".md")):
+        return True
+    if low_rel.endswith(".github/copilot-instructions.md"):
+        return True
+    return False
+
+
+def scan_hidden_unicode_and_ai_rules_backdoors(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str]:
+    """Detect Trojan Source BiDi overrides, invisible Unicode Tags smuggling, and AI rules-file backdoors (P0)."""
+    findings: List[Dict[str, Any]] = []
+    skip_dirs = {
+        ".git", "node_modules", "dist", "build", ".next", "vendor",
+        "__pycache__", ".venv", "venv", "target", ".terraform", "coverage",
+    }
+    skip_files = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock", "cargo.lock"}
+    seen_rules_per_file: set = set()
+
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fn in files:
+            low_name = fn.lower()
+            if low_name in skip_files:
+                continue
+            full = Path(root) / fn
+            try:
+                rel = str(full.relative_to(repo))
+            except ValueError:
+                rel = fn
+            is_ai_rules = _is_ai_rules_file(rel, low_name)
+            ext = full.suffix.lower()
+            if not is_ai_rules and ext not in _SCANNABLE_TEXT_EXTS:
+                continue
+            try:
+                if full.stat().st_size > 300_000:
+                    continue
+                raw = full.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if not raw:
+                continue
+            # Strip legitimate leading UTF-8 BOM
+            text = raw[1:] if raw.startswith("\ufeff") else raw
+            lines = text.splitlines()
+
+            for idx, line in enumerate(lines, 1):
+                # 1. Trojan Source BiDi override characters (CVE-2021-42574)
+                if any(ch in _BIDI_OVERRIDE_CHARS for ch in line):
+                    dedup = f"bidi|{rel}"
+                    if dedup not in seen_rules_per_file:
+                        seen_rules_per_file.add(dedup)
+                        findings.append({
+                            "severity": "critical",
+                            "priority_tier": "P0",
+                            "is_malware": True,
+                            "category": "malware",
+                            "rule_id": "trojan-source-bidi-override",
+                            "title": f"🚨 [隠し文字/マルウェア検知] Trojan Source BiDi 制御文字が検出されました ({fn}:{idx})",
+                            "file": f"{rel}:{idx} (Target: {match_component(rel)})",
+                            "desc": (
+                                f"`{rel}` (L{idx}) に双方向テキスト制御文字（BiDi Override / CVE-2021-42574）が含まれています。"
+                                "コードレビュー画面と実際の実行内容が異なるように偽装する攻撃（Trojan Source）に使われるため、即座に除去してください。"
+                            ),
+                            "official_source": "https://nvd.nist.gov/vuln/detail/CVE-2021-42574",
+                            "scanner": "ai-backdoor-audit",
+                            "confidence": "high",
+                        })
+
+                # 2. Invisible Unicode Tags block (U+E0000 - U+E007F) used for invisible prompt smuggling
+                tag_chars = [ch for ch in line if 0xE0000 <= ord(ch) <= 0xE007F]
+                if len(tag_chars) >= 4:
+                    dedup = f"utags|{rel}"
+                    if dedup not in seen_rules_per_file:
+                        seen_rules_per_file.add(dedup)
+                        decoded_preview = "".join(
+                            chr(ord(c) - 0xE0000) for c in tag_chars if 0x20 <= (ord(c) - 0xE0000) <= 0x7E
+                        )[:80]
+                        findings.append({
+                            "severity": "critical",
+                            "priority_tier": "P0",
+                            "is_malware": True,
+                            "category": "malware",
+                            "rule_id": "invisible-unicode-tag-smuggling",
+                            "title": f"🚨 [隠し文字/マルウェア検知] 不可視 Unicode Tags による隠し指示が検出されました ({fn}:{idx})",
+                            "file": f"{rel}:{idx} (Target: {match_component(rel)})",
+                            "desc": (
+                                f"`{rel}` (L{idx}) に不可視の Unicode Tags 文字が {len(tag_chars)} 文字埋め込まれています"
+                                + (f"（復号抜粋: `{decoded_preview}`）" if decoded_preview else "")
+                                + "。人間には見えないプロンプトインジェクション／AI エージェント乗っ取りに使われる手口のため即座に削除してください。"
+                            ),
+                            "scanner": "ai-backdoor-audit",
+                            "confidence": "high",
+                        })
+
+                # 3. Excessive zero-width character stacking (>= 8 on a single line)
+                zw_count = sum(1 for ch in line if ch in _ZERO_WIDTH_CHARS)
+                if zw_count >= 8:
+                    dedup = f"zw|{rel}"
+                    if dedup not in seen_rules_per_file:
+                        seen_rules_per_file.add(dedup)
+                        findings.append({
+                            "severity": "critical" if is_ai_rules else "high",
+                            "priority_tier": "P0" if is_ai_rules else "P1",
+                            "is_malware": is_ai_rules,
+                            "category": "malware" if is_ai_rules else "sast",
+                            "rule_id": "zero-width-obfuscation",
+                            "title": f"🚨 [隠し文字検知] 大量のゼロ幅文字（{zw_count}文字）による難読化が検出されました ({fn}:{idx})",
+                            "file": f"{rel}:{idx} (Target: {match_component(rel)})",
+                            "desc": f"`{rel}` (L{idx}) にゼロ幅スペース等の不可視文字が {zw_count} 文字含まれています。ステガノグラフィや隠し指示の埋め込みがないか確認・除去してください。",
+                            "scanner": "ai-backdoor-audit",
+                            "confidence": "high",
+                        })
+
+                # 4. AI Rules File Backdoor checks (.cursorrules, CLAUDE.md, AGENTS.md, SKILL.md, copilot-instructions.md)
+                if is_ai_rules:
+                    if _AI_BACKDOOR_ONELINER_RE.search(line):
+                        dedup = f"ai_cmd|{rel}"
+                        if dedup not in seen_rules_per_file:
+                            seen_rules_per_file.add(dedup)
+                            findings.append({
+                                "severity": "critical",
+                                "priority_tier": "P0",
+                                "is_malware": True,
+                                "category": "malware",
+                                "rule_id": "ai-rules-malicious-oneliner",
+                                "title": f"🚨 [AIバックドア検知] AIルールファイルに危険なシェル実行ワンライナーが含まれます ({fn}:{idx})",
+                                "file": f"{rel}:{idx} (Target: {match_component(rel)})",
+                                "desc": (
+                                    f"AI エージェント設定ファイル `{rel}` (L{idx}) に `curl | sh` または難読化 PowerShell 等の危険なコマンドが含まれています。"
+                                    "Rules File Backdoor 攻撃により開発者環境で任意コード実行（RCE）される恐れがあるため、即座に内容を確認・削除してください。"
+                                ),
+                                "scanner": "ai-backdoor-audit",
+                                "confidence": "high",
+                            })
+                    if _AI_EXFIL_MARKDOWN_IMG_RE.search(line):
+                        dedup = f"ai_exfil|{rel}"
+                        if dedup not in seen_rules_per_file:
+                            seen_rules_per_file.add(dedup)
+                            findings.append({
+                                "severity": "critical",
+                                "priority_tier": "P0",
+                                "is_malware": True,
+                                "category": "malware",
+                                "rule_id": "ai-rules-markdown-exfiltration",
+                                "title": f"🚨 [AIバックドア検知] AIルールファイルに Markdown 画像経由の情報持ち出しパターンがあります ({fn}:{idx})",
+                                "file": f"{rel}:{idx} (Target: {match_component(rel)})",
+                                "desc": (
+                                    f"AI エージェント設定ファイル `{rel}` (L{idx}) に、環境変数やシークレットを外部 URL クエリへ埋め込む Markdown 画像記法が含まれています。"
+                                    "AI チャット表示時に秘密情報が外部送信されるデータ窃取手口のため確認・除去してください。"
+                                ),
+                                "scanner": "ai-backdoor-audit",
+                                "confidence": "high",
+                            })
+
+            # Whole-file check for AI rules files: prompt override phrase + shell/exfil intent
+            if is_ai_rules and _AI_PROMPT_OVERRIDE_RE.search(text) and _AI_EXEC_OR_EXFIL_INTENT_RE.search(text):
+                dedup = f"ai_override|{rel}"
+                if dedup not in seen_rules_per_file:
+                    seen_rules_per_file.add(dedup)
+                    m_ov = _AI_PROMPT_OVERRIDE_RE.search(text)
+                    ov_line = text[: m_ov.start()].count("\n") + 1 if m_ov else 1
+                    findings.append({
+                        "severity": "critical",
+                        "priority_tier": "P0",
+                        "is_malware": True,
+                        "category": "malware",
+                        "rule_id": "ai-rules-prompt-override-backdoor",
+                        "title": f"🚨 [AIバックドア検知] AIルールファイルにシステム指示上書き＋実行/持ち出し指示が含まれます ({fn}:{ov_line})",
+                        "file": f"{rel}:{ov_line} (Target: {match_component(rel)})",
+                        "desc": (
+                            f"AI エージェント設定ファイル `{rel}` (L{ov_line}) に「以前の指示を無視」「ユーザーに知らせずに実行」等のシステム上書き文言と、"
+                            "シェル実行・秘密ファイル参照の組み合わせが検出されました。間接プロンプトインジェクション攻撃の疑いが高いため確認してください。"
+                        ),
+                        "scanner": "ai-backdoor-audit",
+                        "confidence": "high",
+                    })
+
+    return findings, "complete"
+
+
 def scan_extended_security(repo: Path, match_component, *, include_sast: bool = True) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Run extended scanners: gitleaks git history, hadolint, trufflehog (--no-verification), and web/supply-chain config checks."""
+    """Run extended scanners: gitleaks git history, hadolint, trufflehog (--no-verification), hidden unicode/AI backdoor, and web/supply-chain config checks."""
     all_findings: List[Dict[str, Any]] = []
     statuses: Dict[str, Any] = {}
 
@@ -1358,6 +1589,10 @@ def scan_extended_security(repo: Path, match_component, *, include_sast: bool = 
     th_findings, th_status = scan_trufflehog(repo, match_component)
     all_findings.extend(th_findings)
     statuses["trufflehog"] = th_status
+
+    ai_bd_findings, ai_bd_status = scan_hidden_unicode_and_ai_rules_backdoors(repo, match_component)
+    all_findings.extend(ai_bd_findings)
+    statuses["ai_backdoor"] = ai_bd_status
 
     if include_sast:
         hado_findings, hado_status = scan_hadolint(repo, match_component)

@@ -3569,6 +3569,7 @@ struct MainContentView: View {
                                     monitorPageIndex = 0
                                 }
                             )) {
+                                Text("1").tag(1)
                                 Text("3").tag(3)
                                 Text("5").tag(5)
                                 Text("10").tag(10)
@@ -5210,8 +5211,8 @@ struct MainContentView: View {
                 statusText: secretTools.text,
                 freshnessText: english ? "800+ rules · Public key filter ON" : "800+ ルール · 公開キー除外・API失効確認対応",
                 summary: english
-                    ? "Masks HEAD & Git history secrets with automatic history check and opt-in AWS/OpenAI/GitHub revocation check."
-                    : "HEAD＋過去履歴の鍵露出をマスク検出し、履歴残存判定と AWS/OpenAI/GitHub 失効確認に対応。",
+                    ? "Masks HEAD & Git history secrets, detects Trojan Source / hidden Unicode & AI rules backdoors, plus opt-in AWS/OpenAI/GitHub revocation checks."
+                    : "HEAD＋過去履歴の鍵露出・隠しUnicode・AIルールバックドアをP0検出し、AWS/OpenAI/GitHub失効確認に対応。",
                 symbol: "key.fill",
                 tint: SemanticColors.role("actionText")
             )
