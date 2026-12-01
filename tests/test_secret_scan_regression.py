@@ -156,6 +156,30 @@ class TestSecretScanRegression(unittest.TestCase):
                 self.assertEqual(f["priority_tier"], "P0")
                 self.assertEqual(f["severity"], "critical")
 
+    def test_yara_malware_scanner_detects_payloads_and_ignores_clean_code(self) -> None:
+        import source_scanners
+
+        if not source_scanners._find_cli_binary("yara"):
+            self.skipTest("yara CLI not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.ts").write_text("export const sum = (a: number, b: number) => a + b;\n", encoding="utf-8")
+            clean, status = source_scanners.scan_yara_malware(root, lambda _: "Core")
+            self.assertEqual(status, "complete")
+            self.assertEqual(clean, [])
+
+            (root / "shell.php").write_text("<?php eval(base64_decode($_POST['cmd'])); ?>\n", encoding="utf-8")
+            (root / "miner.js").write_text("const pool = 'stratum+tcp://pool.moneroocean.stream:10001';\n", encoding="utf-8")
+            hits, status = source_scanners.scan_yara_malware(root, lambda _: "Core")
+            self.assertEqual(status, "complete")
+            rule_ids = {f["rule_id"] for f in hits}
+            self.assertIn("yara-repoaudt_php_webshell", rule_ids)
+            self.assertIn("yara-repoaudt_crypto_miner_payload", rule_ids)
+            for f in hits:
+                self.assertEqual(f["priority_tier"], "P0")
+                self.assertTrue(f["is_malware"])
+
 
 if __name__ == "__main__":
     unittest.main()

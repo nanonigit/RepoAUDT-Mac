@@ -5169,22 +5169,22 @@ struct MainContentView: View {
             }
             return (!parts.isEmpty, parts.isEmpty ? (english ? "Built-in scanner" : "内蔵エンジン稼働中") : parts.joined(separator: " · "))
         }
-        let scaTools = toolVer(["trivy"])
+        let scaTools = toolVer(["trivy", "yara"])
         let sastTools = toolVer(["semgrep", "ruff", "hadolint"])
         let secretTools = toolVer(["gitleaks", "trufflehog"])
         let ciTools = toolVer(["zizmor", "actionlint"])
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             liveEngineCard(
-                title: english ? "Dependencies & Malware (OSV + Trivy)" : "依存関係・マルウェア（OSV + Trivy）",
+                title: english ? "Dependencies & Malware (OSV + Trivy + YARA)" : "依存関係・マルウェア（OSV + Trivy + YARA）",
                 active: true,
                 statusText: scaTools.text,
                 freshnessText: !vulnDbTrivyAt.isEmpty
                     ? "Trivy DB: \(vulnDbTrivyAt)" + (!vulnDbOsvEpssAt.isEmpty ? " · OSV: \(vulnDbOsvEpssAt)" : "")
-                    : (!vulnDbOsvEpssAt.isEmpty ? "OSV / EPSS: \(vulnDbOsvEpssAt)" : (english ? "Live API lookup" : "スキャン時リアルタイム照合")),
+                    : (!vulnDbOsvEpssAt.isEmpty ? "OSV / EPSS: \(vulnDbOsvEpssAt)" : (english ? "Live API + Local YARA" : "API照合＋ローカルYARA")),
                 summary: english
-                    ? "CVEs (KEV/EPSS), MAL-* malware, EOL runtimes, AGPL/GPL licenses & CycloneDX SBOM."
-                    : "既知 CVE（KEV/EPSS）・MAL-* マルウェア・EOL・ライセンス・SBOM を自動照合。",
+                    ? "CVEs (KEV/EPSS), MAL-* malware, local offline YARA rules (WebShell/Miner/ReverseShell), EOL & CycloneDX SBOM."
+                    : "既知 CVE（KEV/EPSS）・MAL-*・完全ローカル YARA マルウェア検知（WebShell/マイナー/バックドア）・SBOM 出力。",
                 symbol: "shippingbox.fill",
                 tint: SemanticColors.tierColor("P0"),
                 actionLabel: english ? "Update DB" : "DB更新",

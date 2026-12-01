@@ -721,6 +721,7 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
 
     specs = (
         ("trivy", "--version"),
+        ("yara", "--version"),
         ("semgrep", "--version"),
         ("ruff", "--version"),
         ("hadolint", "--version"),

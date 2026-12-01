@@ -1577,8 +1577,107 @@ def scan_hidden_unicode_and_ai_rules_backdoors(repo: Path, match_component) -> T
     return findings, "complete"
 
 
+_YARA_RULE_DESCRIPTIONS: Dict[str, str] = {
+    "RepoAUDT_PHP_WebShell": "PHP WebShell（POST/GET 入力の eval/system 実行）パターンが検出されました。",
+    "RepoAUDT_Reverse_Shell_Payload": "リバースシェル（bash /dev/tcp・mkfifo nc・Python ソケットシェル）パターンが検出されました。",
+    "RepoAUDT_Crypto_Miner_Payload": "仮想通貨マイナー／マイニングプール（stratum+tcp・xmrig・CoinHive）パターンが検出されました。",
+    "RepoAUDT_Obfuscated_Node_Dropper": "難読化 Node.js ドロッパー（Base64 eval や process.mainModule 経由の任意コマンド実行）が検出されました。",
+    "RepoAUDT_Credential_Stealer_Exfil": "認証情報窃取（ブラウザ/SSH/Keychain 読取＋Discord/Telegram Webhook 送信）パターンが検出されました。",
+}
+
+
+def _collect_yara_rule_files() -> List[Path]:
+    rule_files: List[Path] = []
+    bundled_dir = Path(__file__).resolve().parent / "yara_rules"
+    if bundled_dir.is_dir():
+        rule_files.extend(sorted(p for p in bundled_dir.glob("*.yar*") if p.is_file()))
+    user_dir = Path.home() / "Library" / "Application Support" / "RepoAUDT-Mac" / "yara_rules"
+    if user_dir.is_dir():
+        rule_files.extend(sorted(p for p in user_dir.glob("*.yar*") if p.is_file()))
+    return rule_files
+
+
+def _find_cli_binary(binary: str) -> Optional[str]:
+    import shutil
+    extra = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+    cur = os.environ.get("PATH", "")
+    search_path = ":".join(extra + ([cur] if cur else []))
+    return shutil.which(binary, path=search_path)
+
+
+def scan_yara_malware(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str]:
+    """Run local offline YARA rules (bundled + optional user rules) against repository files (P0)."""
+    yara_bin = _find_cli_binary("yara")
+    if not yara_bin:
+        return [], "missing"
+    rule_files = _collect_yara_rule_files()
+    if not rule_files:
+        return [], "no_rules"
+
+    skip_parts = {
+        ".git", "node_modules", "dist", "build", ".next", "vendor",
+        "__pycache__", ".venv", "venv", "target", "coverage",
+    }
+    findings: List[Dict[str, Any]] = []
+    seen_hits: set = set()
+
+    for rule_file in rule_files:
+        try:
+            proc = subprocess.run(
+                [yara_bin, "-r", "-w", str(rule_file), str(repo)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode not in (0, 1):
+            continue
+        for raw_line in (proc.stdout or "").splitlines():
+            line = raw_line.strip()
+            if not line or " " not in line:
+                continue
+            rule_name, matched_path_str = line.split(" ", 1)
+            matched_path = Path(matched_path_str.strip())
+            try:
+                rel_path = matched_path.relative_to(repo)
+                rel = str(rel_path)
+            except ValueError:
+                rel = matched_path.name
+                rel_path = Path(rel)
+            if any(part in skip_parts for part in rel_path.parts):
+                continue
+            if _is_test_or_doc_relpath(rel):
+                continue
+            hit_key = f"{rule_name}|{rel}"
+            if hit_key in seen_hits:
+                continue
+            seen_hits.add(hit_key)
+            desc_detail = _YARA_RULE_DESCRIPTIONS.get(
+                rule_name,
+                f"ローカル YARA ルール `{rule_name}`（`{rule_file.name}`）に一致しました。",
+            )
+            findings.append({
+                "severity": "critical",
+                "priority_tier": "P0",
+                "is_malware": True,
+                "category": "malware",
+                "rule_id": f"yara-{rule_name.lower()}",
+                "title": f"🚨 [YARAマルウェア検知] `{rule_name}` に一致しました ({matched_path.name})",
+                "file": f"{rel}:1 (Target: {match_component(rel)})",
+                "desc": (
+                    f"`{rel}` がローカル YARA マルウェア検知ルール `{rule_name}` に一致しました。"
+                    f"{desc_detail}（外部通信なしの完全ローカル検査）"
+                ),
+                "scanner": "yara",
+                "confidence": "high",
+            })
+
+    return findings, "complete"
+
+
 def scan_extended_security(repo: Path, match_component, *, include_sast: bool = True) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Run extended scanners: gitleaks git history, hadolint, trufflehog (--no-verification), hidden unicode/AI backdoor, and web/supply-chain config checks."""
+    """Run extended scanners: gitleaks git history, hadolint, trufflehog (--no-verification), hidden unicode/AI backdoor, YARA malware, and web/supply-chain config checks."""
     all_findings: List[Dict[str, Any]] = []
     statuses: Dict[str, Any] = {}
 
@@ -1593,6 +1692,10 @@ def scan_extended_security(repo: Path, match_component, *, include_sast: bool = 
     ai_bd_findings, ai_bd_status = scan_hidden_unicode_and_ai_rules_backdoors(repo, match_component)
     all_findings.extend(ai_bd_findings)
     statuses["ai_backdoor"] = ai_bd_status
+
+    yara_findings, yara_status = scan_yara_malware(repo, match_component)
+    all_findings.extend(yara_findings)
+    statuses["yara"] = yara_status
 
     if include_sast:
         hado_findings, hado_status = scan_hadolint(repo, match_component)
