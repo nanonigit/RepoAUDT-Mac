@@ -1817,15 +1817,6 @@ struct MainContentView: View {
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
                                     }
-
-                                    Button {
-                                        Task { await reloadAndAnalyzeRepositories() }
-                                    } label: {
-                                        Label(english ? "Refresh" : "最新化", systemImage: "arrow.clockwise")
-                                            .foregroundStyle(.primary)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
@@ -6194,39 +6185,63 @@ struct MainContentView: View {
                     .frame(width: 270)
                 }
 
-                HStack(spacing: 12) {
-                    Image(systemName: "clock.badge.checkmark")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                let compactFreshnessParts: [String] = {
+                    var parts: [String] = []
                     if !vulnDbFeedAt.isEmpty {
-                        Text(
-                            english
-                                ? "CISA KEV / GHSA: \(vulnDbFeedAt)\(vulnDbFeedCached ? " (cached)" : " (live)")"
-                                : "CISA KEV / GHSA: \(vulnDbFeedAt) 取得\(vulnDbFeedCached ? "（キャッシュ）" : "（最新）")"
-                        )
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        parts.append(english ? "KEV/GHSA \(vulnDbFeedAt)" : "KEV/GHSA \(vulnDbFeedAt)")
                     }
                     if !vulnDbOsvEpssAt.isEmpty {
-                        Text(
-                            english
-                                ? "OSV.dev / EPSS: \(vulnDbOsvEpssAt) (at last scan)"
-                                : "OSV.dev / EPSS: \(vulnDbOsvEpssAt) 照合（最終スキャン時点）"
-                        )
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        parts.append("OSV \(vulnDbOsvEpssAt)")
                     }
                     if !vulnDbTrivyAt.isEmpty {
+                        parts.append("Trivy \(vulnDbTrivyAt)")
+                    }
+                    return parts
+                }()
+                let compactFreshnessText = compactFreshnessParts.joined(separator: " · ")
+
+                HStack(spacing: 10) {
+                    if loadingThreatFeed && threatFeedItems.isEmpty {
+                        ProgressView().controlSize(.small)
+                        Text(english ? "Fetching CISA KEV & GHSA Critical feeds..." : "CISA KEV / GHSA 公式フィードを取得・照合中…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if visibleItems.isEmpty {
+                        Image(systemName: "checkmark.shield.fill")
+                            .foregroundStyle(SemanticColors.role("successText"))
                         Text(
                             english
-                                ? "Trivy DB: \(vulnDbTrivyAt)"
-                                : "Trivy DB: \(vulnDbTrivyAt) 更新"
+                                ? "Matched 0 of \(threatFeedItems.count) recent KEV/GHSA threats across \(threatFeedScannedRepos) repos."
+                                : "緊急脅威 \(threatFeedItems.count)件を自社 \(threatFeedScannedRepos)リポジトリと照合済 — 該当なし"
                         )
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    } else {
+                        Image(systemName: "clock.badge.checkmark")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if !compactFreshnessText.isEmpty {
+                            Text(compactFreshnessText)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                    Spacer()
-                    if !filteredItems.isEmpty {
+
+                    Spacer(minLength: 8)
+
+                    if visibleItems.isEmpty && !compactFreshnessText.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                            Text(compactFreshnessText)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    } else if !filteredItems.isEmpty {
                         listPaginationControls(
                             pageSize: $threatFeedPageSize,
                             pageIndex: $threatFeedPageIndex,
@@ -6235,29 +6250,10 @@ struct MainContentView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
 
-                if loadingThreatFeed && threatFeedItems.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(english ? "Fetching CISA KEV & GHSA Critical feeds..." : "CISA KEV / GHSA Critical 公式フィードを取得・照合中…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 6)
-                } else if visibleItems.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.shield.fill")
-                            .foregroundStyle(SemanticColors.role("successText"))
-                        Text(english
-                             ? "None of the recent \(threatFeedItems.count) CISA KEV / GHSA Critical threats matched your \(threatFeedScannedRepos) repositories."
-                             : "直近の CISA KEV / GHSA 緊急脅威 \(threatFeedItems.count) 件と自社 \(threatFeedScannedRepos) リポジトリの実コード・Dockerfile を照合した結果、該当はありません。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 6)
-                } else {
+                if !visibleItems.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(visibleItems) { item in
                             HStack(alignment: .top, spacing: 10) {
