@@ -223,6 +223,7 @@ struct MainContentView: View {
     @State private var monitorPageIndex = 0
     @State private var revocationChecks: [SecretRevocationItem] = []
     @State private var checkingRevocationKey: String?
+    @State private var copiedRevocationKey: String?
 
     private struct ResolvedFindingSummary: Identifiable {
         let id = UUID()
@@ -3496,13 +3497,29 @@ struct MainContentView: View {
                 .buttonStyle(.plain)
 
                 if !revocationCardCollapsed {
-                    Text(
-                        english
-                            ? "Even after removal from HEAD, keys remain in Git commit history. Confirm that each key has been revoked/rotated in AWS IAM, OpenAI, or RDS."
-                            : "HEAD から削除されても過去コミット履歴にはキーが残るため、AWS IAM / OpenAI / RDS 等での無効化・変更が完了したらチェックを入れてください。"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text(
+                            english
+                                ? "Even after removal from HEAD, keys remain in Git commit history. Confirm that each key has been revoked/rotated in AWS IAM, OpenAI, or RDS."
+                                : "HEAD から削除されても過去コミット履歴にはキーが残るため、AWS IAM / OpenAI / RDS 等での無効化・変更が完了したらチェックを入れてください。"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        let batchTargets = pendingCount > 0 ? revocationChecks.filter { !$0.revokedConfirmed } : revocationChecks
+                        Button {
+                            copyRevocationRequestText(items: batchTargets, feedbackKey: "__batch__")
+                        } label: {
+                            Label(
+                                copiedRevocationKey == "__batch__"
+                                    ? (english ? "Copied!" : "コピー済")
+                                    : (english ? "Copy Batch Request (\(batchTargets.count))" : "一括修正依頼をコピー (\(batchTargets.count))"),
+                                systemImage: copiedRevocationKey == "__batch__" ? "checkmark" : "doc.on.doc"
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
 
                     ForEach(revocationChecks.prefix(10)) { rev in
                         revocationRow(rev)
@@ -3594,6 +3611,21 @@ struct MainContentView: View {
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 Button {
+                    copyRevocationRequestText(items: [rev], feedbackKey: rev.id)
+                } label: {
+                    Label(
+                        copiedRevocationKey == rev.id
+                            ? (english ? "Copied" : "コピー済")
+                            : (english ? "Copy Request" : "依頼コピー"),
+                        systemImage: copiedRevocationKey == rev.id ? "checkmark" : "doc.on.doc"
+                    )
+                    .foregroundStyle(.primary)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(english ? "Copy key revocation & Git history remediation request" : "この項目のキー失効・履歴削除依頼をコピーします")
+
+                Button {
                     Task { await runLiveRevocationCheck(key: rev.id) }
                 } label: {
                     if checkingRevocationKey == rev.id {
@@ -3627,6 +3659,70 @@ struct MainContentView: View {
         .padding(.vertical, 6)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.4)))
+    }
+
+    private func copyRevocationRequestText(items: [SecretRevocationItem], feedbackKey: String) {
+        guard !items.isEmpty else { return }
+        var enLines: [String] = []
+        var jaLines: [String] = []
+        for item in items {
+            let badge = remediationIndexBadge(repo: item.repo, file: item.file, title: item.title)
+            let codePrefix = badge.isEmpty ? "" : "[\(badge)] "
+            let histEn: String = {
+                switch item.historyStatus {
+                case "purged_from_history": return "Purged from Git history"
+                case "head_removed_in_history": return "Removed from HEAD, still in Git history (\(item.historyCommitCount) commits)"
+                case "still_in_head": return "Still present in HEAD"
+                default: return "Removed from HEAD (verify Git history)"
+                }
+            }()
+            let histJa: String = {
+                switch item.historyStatus {
+                case "purged_from_history": return "履歴からも完全削除済"
+                case "head_removed_in_history": return "HEAD削除済・Git過去履歴に残存（\(item.historyCommitCount)コミット）"
+                case "still_in_head": return "HEADに残存"
+                default: return "HEAD削除済（Git過去履歴要確認）"
+                }
+            }()
+            let commitPart = item.newCommit.isEmpty ? "" : " (HEAD: `\(item.newCommit)`)"
+            enLines.append("- \(codePrefix)`\(item.repo)` · `\(item.file)`\(commitPart)\n  - Finding: \(item.title)\n  - Status: \(histEn)")
+            jaLines.append("- \(codePrefix)`\(item.repo)` · `\(item.file)`\(commitPart)\n  - 指摘内容: \(item.title)\n  - 状態: \(histJa)")
+        }
+
+        let text = """
+        # 🔑 Key Revocation & Git History Cleanup Request (\(items.count) item(s))
+
+        Thank you for removing the exposed credential(s) from the latest code (`HEAD`).
+        Because exposed keys remain accessible in Git commit history and remain usable until invalidated on the provider side, please confirm the following:
+
+        \(enLines.joined(separator: "\n"))
+
+        **Action Required**
+        1. **Revoke / Rotate** the exposed key(s) in the provider console (AWS IAM / OpenAI / RDS, etc.) and confirm the old key can no longer authenticate.
+        2. *(Recommended)* If repository policy requires purging secrets from Git history, rewrite history (e.g. `git filter-repo`) and force-push.
+
+        ---
+
+        # 🔑 キー失効（Revoke / Rotate）および Git 履歴確認のご依頼（\(items.count)件）
+
+        最新コード（`HEAD`）からの秘密情報削除ありがとうございます！
+        コードから削除しても **Git の過去コミット履歴にキーが残り、プロバイダ側で無効化するまでは第三者から利用可能な状態** となるため、以下 2 点のご対応・ご確認をお願いいたします。
+
+        \(jaLines.joined(separator: "\n"))
+
+        **ご対応いただきたいこと**
+        1. **キーの失効・再発行（Revoke / Rotate）**：AWS IAM / OpenAI / RDS 等の管理画面で該当キーを無効化・ローテーションし、旧キーが使えない状態にしてください。
+        2. *（推奨）* 過去履歴からの完全削除が必要な場合は `git filter-repo` 等で履歴から除去のうえ反映してください。
+        """
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedRevocationKey = feedbackKey
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            if copiedRevocationKey == feedbackKey {
+                copiedRevocationKey = nil
+            }
+        }
     }
 
     private func applyMonitorStatusPayload(_ json: [String: Any]) {

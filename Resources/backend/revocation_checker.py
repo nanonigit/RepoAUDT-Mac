@@ -76,23 +76,46 @@ def check_git_history_persistence(repo_dir: Optional[Path], raw_file: str) -> Di
 
 def _read_last_blob_from_git(repo_dir: Path, rel_path: str) -> str:
     """Read the last committed content of rel_path from Git history (in memory only)."""
+    # Prefer the most recent commit where the file existed (Added/Modified), skipping deletion commits.
     log_proc = subprocess.run(
-        ["git", "-C", str(repo_dir), "log", "--all", "-n", "1", "--format=%H", "--", rel_path],
+        ["git", "-C", str(repo_dir), "log", "--all", "--diff-filter=AM", "-n", "1", "--format=%H", "--", rel_path],
         capture_output=True,
         text=True,
         timeout=8,
     )
     sha = (log_proc.stdout or "").strip().splitlines()[0].strip() if (log_proc.stdout or "").strip() else ""
-    if not sha:
-        return ""
-    show_proc = subprocess.run(
-        ["git", "-C", str(repo_dir), "show", f"{sha}:{rel_path}"],
+    if sha:
+        show_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{sha}:{rel_path}"],
+            capture_output=True,
+            text=True,
+            errors="ignore",
+            timeout=8,
+        )
+        if show_proc.returncode == 0 and show_proc.stdout:
+            return show_proc.stdout
+
+    # Fallback: read parent of the latest commit touching rel_path (e.g. a deletion commit).
+    del_proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "log", "--all", "-n", "1", "--format=%H", "--", rel_path],
         capture_output=True,
         text=True,
-        errors="ignore",
         timeout=8,
     )
-    return show_proc.stdout or ""
+    del_sha = (del_proc.stdout or "").strip().splitlines()[0].strip() if (del_proc.stdout or "").strip() else ""
+    if not del_sha:
+        return ""
+    for rev in (f"{del_sha}^:{rel_path}", f"{del_sha}:{rel_path}"):
+        show_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", rev],
+            capture_output=True,
+            text=True,
+            errors="ignore",
+            timeout=8,
+        )
+        if show_proc.returncode == 0 and show_proc.stdout:
+            return show_proc.stdout
+    return ""
 
 
 def _extract_aws_pair(blob_text: str) -> Optional[Tuple[str, str]]:
