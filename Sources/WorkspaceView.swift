@@ -206,6 +206,19 @@ struct MainContentView: View {
     @State private var monitorLaunchdInstalled = false
     @State private var seenMonitorUpdateKeys: Set<String> = []
     @State private var monitorUpdates: [MonitorUpdateEvent] = []
+    @State private var showNotificationSettingsSheet = false
+    @State private var notifMacosEnabled = true
+    @State private var notifGoogleChatWebhookInput = ""
+    @State private var notifGoogleChatConfigured = false
+    @State private var notifGoogleChatMasked = ""
+    @State private var notifEventNewP0 = true
+    @State private var notifEventNewP1 = true
+    @State private var notifEventResolved = true
+    @State private var notifEventNewCommit = true
+    @State private var notifSaving = false
+    @State private var notifTestingChannel: String? = nil
+    @State private var notifStatusMessage = ""
+    @State private var notifStatusIsError = false
     @State private var monitorPageSize = 10
     @State private var monitorPageIndex = 0
     @State private var revocationChecks: [SecretRevocationItem] = []
@@ -1210,6 +1223,9 @@ struct MainContentView: View {
         .sheet(isPresented: $showAddRepoSheet) {
             addRepositorySheet()
                 .frame(width: 520)
+        }
+        .sheet(isPresented: $showNotificationSettingsSheet) {
+            notificationSettingsSheet()
         }
         .sheet(item: $crossCheckTarget) { item in
             crossCheckResultSheet(for: item)
@@ -2965,9 +2981,270 @@ struct MainContentView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(monitorChecking || !backend.isReady)
+
+                Button {
+                    showNotificationSettingsSheet = true
+                    Task { await loadNotificationSettings() }
+                } label: {
+                    Label(english ? "Alerts" : "通知設定", systemImage: "bell.badge")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!backend.isReady)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func notificationSettingsSheet() -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label(english ? "Notification Settings" : "通知設定（macOS / Google Chat）", systemImage: "bell.badge.fill")
+                    .font(.headline)
+                Spacer()
+                Button(english ? "Close" : "閉じる") {
+                    showNotificationSettingsSheet = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(english ? "Channels" : "通知先チャネル")
+                        .font(.subheadline.weight(.semibold))
+
+                    HStack {
+                        Toggle(english ? "macOS Desktop Notifications" : "macOS デスクトップ通知（アプリ未起動時も有効）", isOn: $notifMacosEnabled)
+                            .toggleStyle(.switch)
+                        Spacer()
+                        Button {
+                            Task { await sendTestNotification(channel: "macos") }
+                        } label: {
+                            if notifTestingChannel == "macos" {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(english ? "Test" : "テスト送信")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(notifTestingChannel != nil)
+                    }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Google Chat Incoming Webhook URL")
+                                .font(.subheadline.weight(.medium))
+                            if notifGoogleChatConfigured {
+                                Text(english ? "Configured" : "設定済み")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
+                                    .foregroundStyle(SemanticColors.role("successText"))
+                            }
+                            Spacer()
+                            if notifGoogleChatConfigured {
+                                Button(english ? "Clear" : "解除") {
+                                    Task { await saveNotificationSettings(clearWebhook: true) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            Button {
+                                Task { await sendTestNotification(channel: "google_chat") }
+                            } label: {
+                                if notifTestingChannel == "google_chat" {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text(english ? "Test Chat" : "テスト送信")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(notifTestingChannel != nil || (!notifGoogleChatConfigured && notifGoogleChatWebhookInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        }
+                        TextField(
+                            notifGoogleChatConfigured && !notifGoogleChatMasked.isEmpty
+                                ? notifGoogleChatMasked
+                                : "https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...",
+                            text: $notifGoogleChatWebhookInput
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                        Text(
+                            english
+                                ? "Create an Incoming Webhook in your Google Chat space (Space settings → Apps & integrations → Webhooks) and paste the URL here."
+                                : "Google Chat のスペース設定 →「アプリと統合」→「Webhook」から発行した URL を貼り付けてください。"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(english ? "Notify me when..." : "通知するタイミング（複数選択可）")
+                        .font(.subheadline.weight(.semibold))
+
+                    Toggle(isOn: $notifEventNewP0) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(english ? "New P0 Critical finding detected" : "🚨 新規 P0（緊急：シークレット漏洩・マルウェア等）が検出されたとき")
+                                .font(.subheadline)
+                        }
+                    }
+                    Toggle(isOn: $notifEventNewP1) {
+                        Text(english ? "New P1 High-priority finding detected" : "⚠️ 新規 P1（最優先：KEV / RCE / 認証バイパス等）が検出されたとき")
+                            .font(.subheadline)
+                    }
+                    Toggle(isOn: $notifEventResolved) {
+                        Text(english ? "Existing findings are resolved by a commit" : "✅ 新着コミットで既存指摘が解消されたとき")
+                            .font(.subheadline)
+                    }
+                    Toggle(isOn: $notifEventNewCommit) {
+                        Text(english ? "Any new commit is detected & re-audited" : "🔄 新着コミットを検知して再監査したとき（すべて）")
+                            .font(.subheadline)
+                    }
+                }
+                .padding(10)
+            }
+
+            if !notifStatusMessage.isEmpty {
+                Text(notifStatusMessage)
+                    .font(.caption)
+                    .foregroundStyle(notifStatusIsError ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    Task { await saveNotificationSettings(clearWebhook: false) }
+                } label: {
+                    if notifSaving {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(english ? "Save Settings" : "設定を保存", systemImage: "checkmark.circle.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(notifSaving)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+    }
+
+    private func loadNotificationSettings() async {
+        guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/settings") else { return }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let notif = json["notifications"] as? [String: Any] else { return }
+            let events = notif["events"] as? [String: Any] ?? [:]
+            await MainActor.run {
+                notifMacosEnabled = (notif["macos_enabled"] as? Bool) ?? true
+                notifGoogleChatConfigured = (notif["google_chat_configured"] as? Bool) ?? false
+                notifGoogleChatMasked = (notif["google_chat_webhook_masked"] as? String) ?? ""
+                notifGoogleChatWebhookInput = ""
+                notifEventNewP0 = (events["new_p0"] as? Bool) ?? true
+                notifEventNewP1 = (events["new_p1"] as? Bool) ?? true
+                notifEventResolved = (events["resolved_findings"] as? Bool) ?? true
+                notifEventNewCommit = (events["new_commit"] as? Bool) ?? true
+                notifStatusMessage = ""
+            }
+        } catch {
+            // non-fatal
+        }
+    }
+
+    private func saveNotificationSettings(clearWebhook: Bool) async {
+        guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/settings") else { return }
+        await MainActor.run {
+            notifSaving = true
+            notifStatusMessage = ""
+        }
+        defer { Task { @MainActor in notifSaving = false } }
+        var notifPayload: [String: Any] = [
+            "macos_enabled": notifMacosEnabled,
+            "events": [
+                "new_p0": notifEventNewP0,
+                "new_p1": notifEventNewP1,
+                "resolved_findings": notifEventResolved,
+                "new_commit": notifEventNewCommit,
+            ],
+        ]
+        if clearWebhook {
+            notifPayload["clear_google_chat_webhook"] = true
+        } else {
+            let trimmed = notifGoogleChatWebhookInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                notifPayload["google_chat_webhook"] = trimmed
+            }
+        }
+        do {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["notifications": notifPayload])
+            let (data, _) = try await URLSession.shared.data(for: req)
+            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let notif = json["notifications"] as? [String: Any] {
+                await MainActor.run {
+                    notifGoogleChatConfigured = (notif["google_chat_configured"] as? Bool) ?? false
+                    notifGoogleChatMasked = (notif["google_chat_webhook_masked"] as? String) ?? ""
+                    notifGoogleChatWebhookInput = ""
+                    notifStatusIsError = false
+                    notifStatusMessage = english ? "Notification settings saved." : "通知設定を保存しました。"
+                }
+            }
+        } catch {
+            await MainActor.run {
+                notifStatusIsError = true
+                notifStatusMessage = english ? "Failed to save settings." : "設定の保存に失敗しました。"
+            }
+        }
+    }
+
+    private func sendTestNotification(channel: String) async {
+        guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/notifications/test") else { return }
+        await MainActor.run {
+            notifTestingChannel = channel
+            notifStatusMessage = ""
+        }
+        defer { Task { @MainActor in notifTestingChannel = nil } }
+        var body: [String: Any] = ["channel": channel]
+        if channel == "google_chat" {
+            let trimmed = notifGoogleChatWebhookInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                body["google_chat_webhook"] = trimmed
+            }
+        }
+        do {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, _) = try await URLSession.shared.data(for: req)
+            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let ok = (json["ok"] as? Bool) ?? false
+                let msg = (json["message"] as? String) ?? (ok ? "送信しました" : "送信に失敗しました")
+                await MainActor.run {
+                    notifStatusIsError = !ok
+                    notifStatusMessage = msg
+                }
+            }
+        } catch {
+            await MainActor.run {
+                notifStatusIsError = true
+                notifStatusMessage = english ? "Test notification failed." : "テスト通知の送信に失敗しました。"
+            }
         }
     }
 
@@ -3409,7 +3686,12 @@ struct MainContentView: View {
                 }
             }
             if !parsedEvents.isEmpty {
-                monitorUpdates = parsedEvents
+                monitorUpdates = parsedEvents.sorted { lhs, rhs in
+                    if lhs.detectedAt != rhs.detectedAt {
+                        return lhs.detectedAt > rhs.detectedAt
+                    }
+                    return lhs.repo.localizedCaseInsensitiveCompare(rhs.repo) == .orderedAscending
+                }
             }
             if !newlyDetected.isEmpty {
                 coordinator.send("refresh")

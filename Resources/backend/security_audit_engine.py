@@ -180,6 +180,23 @@ def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
         for pk in ("block_on_p0", "block_on_tier1_kev", "warn_on_p1"):
             if pk in payload["aspm_policy"]:
                 pol[pk] = bool(payload["aspm_policy"][pk])
+    if isinstance(payload.get("notifications"), dict):
+        import notifier
+        existing_n = notifier.normalize_notification_settings(current.get("notifications"))
+        incoming_n = payload["notifications"]
+        if "macos_enabled" in incoming_n:
+            existing_n["macos_enabled"] = bool(incoming_n["macos_enabled"])
+        if incoming_n.get("clear_google_chat_webhook"):
+            existing_n["google_chat_webhook"] = ""
+        elif "google_chat_webhook" in incoming_n:
+            raw_wh = str(incoming_n.get("google_chat_webhook") or "").strip()
+            if raw_wh and "..." not in raw_wh:
+                existing_n["google_chat_webhook"] = raw_wh
+        if isinstance(incoming_n.get("events"), dict):
+            for ek in ("new_p0", "new_p1", "resolved_findings", "new_commit"):
+                if ek in incoming_n["events"]:
+                    existing_n["events"][ek] = bool(incoming_n["events"][ek])
+        current["notifications"] = existing_n
 
     APP_SUPPORT_DIR.mkdir(parents=True, exist_ok=True)
     SETTINGS_FILE.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -209,6 +226,8 @@ def get_masked_settings(settings: Optional[Dict[str, Any]] = None) -> Dict[str, 
     configured_status["copilot"] = configured_status["copilot"] or copilot_bridge.is_copilot_ready()
     configured_status["gemini_cli"] = configured_status["gemini_cli"] or gemini_cli_bridge.is_gemini_cli_ready()
 
+    import notifier
+    notif = notifier.normalize_notification_settings(s.get("notifications"))
     return {
         "local_base_url": s.get("local_base_url", DEFAULT_SETTINGS["local_base_url"]),
         "active_provider": s.get("active_provider", "auto"),
@@ -222,6 +241,12 @@ def get_masked_settings(settings: Optional[Dict[str, Any]] = None) -> Dict[str, 
             "block_on_tier1_kev": True,
             "warn_on_p1": True,
             **(s.get("aspm_policy") if isinstance(s.get("aspm_policy"), dict) else {}),
+        },
+        "notifications": {
+            "macos_enabled": notif["macos_enabled"],
+            "google_chat_configured": bool(notif["google_chat_webhook"]),
+            "google_chat_webhook_masked": notifier.mask_webhook_url(notif["google_chat_webhook"]),
+            "events": notif["events"],
         },
         "skills": s.get("skills", DEFAULT_SETTINGS["skills"]),
     }

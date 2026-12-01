@@ -193,7 +193,11 @@ class SyncDaemon:
                 data = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     if isinstance(data.get("detected_updates"), list):
-                        self.detected_updates = data["detected_updates"][:20]
+                        self.detected_updates = sorted(
+                            data["detected_updates"],
+                            key=lambda e: str(e.get("detected_at") or "") if isinstance(e, dict) else "",
+                            reverse=True,
+                        )[:200]
                     if isinstance(data.get("last_check_time"), str):
                         self.last_check_time = data["last_check_time"]
                     if isinstance(data.get("last_sync_time"), str):
@@ -206,10 +210,15 @@ class SyncDaemon:
     def _save_events(self) -> None:
         try:
             p = _monitor_events_path()
+            self.detected_updates = sorted(
+                self.detected_updates,
+                key=lambda e: str(e.get("detected_at") or "") if isinstance(e, dict) else "",
+                reverse=True,
+            )[:200]
             p.write_text(
                 json.dumps(
                     {
-                        "detected_updates": self.detected_updates[:20],
+                        "detected_updates": self.detected_updates[:200],
                         "last_check_time": self.last_check_time,
                         "last_sync_time": self.last_sync_time,
                         "last_check_summary": self.last_check_summary,
@@ -388,6 +397,7 @@ class SyncDaemon:
                     "title": title,
                     "file": file_raw,
                     "severity": sev,
+                    "priority_tier": str(item.get("priority_tier") or "").upper(),
                     "requires_revoke": _is_secret_finding(title),
                 }
         return sigs
@@ -447,7 +457,12 @@ class SyncDaemon:
                         resolved_high_count = sum(
                             1 for r in resolved_list if r["severity"] in ("critical", "high")
                         )
-                        new_count = sum(1 for k in after_sigs if k not in before_sigs)
+                        added_list = [
+                            info for k, info in after_sigs.items() if k not in before_sigs
+                        ]
+                        new_p0_list = [x for x in added_list if x.get("priority_tier") == "P0"]
+                        new_p1_list = [x for x in added_list if x.get("priority_tier") == "P1"]
+                        new_count = len(added_list)
                         cr = new_diagram.get("coderabbit") or {}
                         findings_cnt = len(cr.get("action_items") or [])
                         now_local, _ = analyzer.now_timestamps()
@@ -480,6 +495,10 @@ class SyncDaemon:
                             "resolved_high_count": resolved_high_count,
                             "resolved_findings": resolved_list[:15],
                             "new_count": new_count,
+                            "new_p0_count": len(new_p0_list),
+                            "new_p1_count": len(new_p1_list),
+                            "new_p0_findings": new_p0_list[:10],
+                            "new_p1_findings": new_p1_list[:10],
                             "detected_at": now_local,
                         })
                 except Exception as exc:
@@ -507,6 +526,12 @@ class SyncDaemon:
                 else:
                     self.last_check_summary = f"{checked_count}件確認 · 新着コミットなし"
                 self._save_events()
+        if updated_items:
+            try:
+                import notifier
+                notifier.dispatch_monitor_notifications(updated_items)
+            except Exception as exc:
+                print(f"Notice: notification dispatch skipped: {exc}", file=sys.stderr)
         return self.status_dict()
 
     def trigger_check_async(self) -> Dict[str, Any]:
@@ -1289,6 +1314,18 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(200, _SYNC_DAEMON.trigger_check_async())
             return
 
+        if self.path.startswith("/api/notifications/test"):
+            try:
+                import notifier
+                body = json.loads(body_raw) if body_raw else {}
+                channel = str(body.get("channel") or "macos").strip().lower()
+                webhook_override = str(body.get("google_chat_webhook") or "").strip()
+                res = notifier.send_test_notification(channel, webhook_override=webhook_override)
+                self._send_json(200 if res.get("ok") else 400, res)
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "message": str(exc)})
+            return
+
         if self.path.startswith("/api/monitor/revoke-check"):
             try:
                 body = json.loads(body_raw) if body_raw else {}
@@ -1892,21 +1929,7 @@ def run_monitor_once_cli(port: int) -> None:
     daemon = SyncDaemon()
     if not daemon.enabled:
         return
-    before_count = len(daemon.detected_updates)
-    status = daemon.check_once()
-    updates = status.get("detected_updates") or []
-    new_count = max(0, len(updates) - before_count)
-    if new_count > 0 or (updates and updates[0].get("detected_at") == status.get("last_sync_time")):
-        first = updates[0]
-        repo_name = first.get("repo") or "Repository"
-        sha = first.get("new_commit") or ""
-        resolved_cnt = int(first.get("resolved_count") or 0)
-        findings_cnt = int(first.get("findings") or 0)
-        if resolved_cnt > 0:
-            body = f"{repo_name} ({sha}) — {resolved_cnt}件の指摘が解消されました！（残存 {findings_cnt}件）"
-        else:
-            body = f"{repo_name} ({sha}) を再監査しました（指摘 {findings_cnt}件）"
-        _send_headless_macos_notification("RepoAUDT Mac — 新着コミット検知", body)
+    daemon.check_once()
 
 
 def main() -> None:
