@@ -3711,6 +3711,62 @@ struct MainContentView: View {
     }
 
     @ViewBuilder
+    private func listPaginationControls(
+        pageSize: Binding<Int>,
+        pageIndex: Binding<Int>,
+        totalPages: Int
+    ) -> some View {
+        let safeTotal = max(1, totalPages)
+        let safePage = min(max(0, pageIndex.wrappedValue), safeTotal - 1)
+        let allowedSizes = [1, 3, 5, 10, 50, 100]
+        let clampedSelection = allowedSizes.contains(pageSize.wrappedValue) ? pageSize.wrappedValue : 100
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Text(english ? "Show:" : "表示件数:")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Picker("", selection: Binding(
+                    get: { clampedSelection },
+                    set: { newSize in
+                        pageSize.wrappedValue = newSize
+                        pageIndex.wrappedValue = 0
+                    }
+                )) {
+                    ForEach(allowedSizes, id: \.self) { size in
+                        Text("\(size)").tag(size)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 68)
+            }
+            HStack(spacing: 4) {
+                Button {
+                    pageIndex.wrappedValue = max(0, safePage - 1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(safePage <= 0)
+
+                Text("\(safePage + 1) / \(safeTotal)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 40)
+
+                Button {
+                    pageIndex.wrappedValue = min(safeTotal - 1, safePage + 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(safePage >= safeTotal - 1)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func monitorUpdatesCard() -> some View {
         let totalCount = monitorUpdates.count
         let pageSize = max(1, monitorPageSize)
@@ -3757,54 +3813,11 @@ struct MainContentView: View {
                     .buttonStyle(.plain)
                     Spacer()
                     if !monitorUpdatesCardCollapsed {
-                        HStack(spacing: 6) {
-                            Text(english ? "Show:" : "表示件数:")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Picker("", selection: Binding(
-                                get: { monitorPageSize },
-                                set: { newSize in
-                                    monitorPageSize = newSize
-                                    monitorPageIndex = 0
-                                }
-                            )) {
-                                Text("1").tag(1)
-                                Text("3").tag(3)
-                                Text("5").tag(5)
-                                Text("10").tag(10)
-                                Text("50").tag(50)
-                                Text("100").tag(100)
-                                Text("200").tag(200)
-                            }
-                            .labelsHidden()
-                            .frame(width: 72)
-                        }
-                        if totalPages > 1 {
-                            HStack(spacing: 4) {
-                                Button {
-                                    monitorPageIndex = max(0, safePage - 1)
-                                } label: {
-                                    Image(systemName: "chevron.left")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(safePage <= 0)
-
-                                Text("\(safePage + 1) / \(totalPages)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(minWidth: 42)
-
-                                Button {
-                                    monitorPageIndex = min(totalPages - 1, safePage + 1)
-                                } label: {
-                                    Image(systemName: "chevron.right")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(safePage >= totalPages - 1)
-                            }
-                        }
+                        listPaginationControls(
+                            pageSize: $monitorPageSize,
+                            pageIndex: $monitorPageIndex,
+                            totalPages: totalPages
+                        )
                     }
                 }
 
@@ -5691,54 +5704,11 @@ struct MainContentView: View {
                     }
                     Spacer()
                     if !filteredItems.isEmpty {
-                        HStack(spacing: 6) {
-                            Text(english ? "Show:" : "表示件数:")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Picker("", selection: Binding(
-                                get: { threatFeedPageSize },
-                                set: { newSize in
-                                    threatFeedPageSize = newSize
-                                    threatFeedPageIndex = 0
-                                }
-                            )) {
-                                Text("1").tag(1)
-                                Text("3").tag(3)
-                                Text("5").tag(5)
-                                Text("10").tag(10)
-                                Text("50").tag(50)
-                                Text("100").tag(100)
-                            }
-                            .labelsHidden()
-                            .frame(width: 68)
-                        }
-
-                        if tfTotalPages > 1 {
-                            HStack(spacing: 4) {
-                                Button {
-                                    threatFeedPageIndex = max(0, tfSafePage - 1)
-                                } label: {
-                                    Image(systemName: "chevron.left")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(tfSafePage <= 0)
-
-                                Text("\(tfSafePage + 1) / \(tfTotalPages)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(minWidth: 38)
-
-                                Button {
-                                    threatFeedPageIndex = min(tfTotalPages - 1, tfSafePage + 1)
-                                } label: {
-                                    Image(systemName: "chevron.right")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(tfSafePage >= tfTotalPages - 1)
-                            }
-                        }
+                        listPaginationControls(
+                            pageSize: $threatFeedPageSize,
+                            pageIndex: $threatFeedPageIndex,
+                            totalPages: tfTotalPages
+                        )
                     }
                 }
                 .padding(.horizontal, 10)
@@ -6201,57 +6171,6 @@ struct MainContentView: View {
                         .labelsHidden()
                         .frame(width: 280)
 
-                        HStack(spacing: 6) {
-                            Text(english ? "Show:" : "表示件数:")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Picker("", selection: Binding(
-                                get: { remediationTrackerPageSize },
-                                set: { newSize in
-                                    remediationTrackerPageSize = newSize
-                                    remediationTrackerPageIndex = 0
-                                }
-                            )) {
-                                Text("1").tag(1)
-                                Text("3").tag(3)
-                                Text("5").tag(5)
-                                Text("10").tag(10)
-                                Text("50").tag(50)
-                                Text("100").tag(100)
-                            }
-                            .labelsHidden()
-                            .frame(width: 68)
-                        }
-
-                        if trTotalPages > 1 {
-                            HStack(spacing: 4) {
-                                Button {
-                                    remediationTrackerPageIndex = max(0, trSafePage - 1)
-                                } label: {
-                                    Image(systemName: "chevron.left")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(trSafePage <= 0)
-
-                                Text("\(trSafePage + 1) / \(trTotalPages)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(minWidth: 38)
-
-                                Button {
-                                    remediationTrackerPageIndex = min(trTotalPages - 1, trSafePage + 1)
-                                } label: {
-                                    Image(systemName: "chevron.right")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(trSafePage >= trTotalPages - 1)
-                            }
-                        }
-
-                        Spacer()
-
                         if remediationTrackerTab == "pending" && !pendingRecords.isEmpty {
                             Button {
                                 copyTrackerRemediationRequest(records: pendingRecords, feedbackKey: "tracker_batch")
@@ -6265,6 +6184,16 @@ struct MainContentView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                        }
+
+                        Spacer()
+
+                        if activeListCount > 0 {
+                            listPaginationControls(
+                                pageSize: $remediationTrackerPageSize,
+                                pageIndex: $remediationTrackerPageIndex,
+                                totalPages: trTotalPages
+                            )
                         }
                     }
 
