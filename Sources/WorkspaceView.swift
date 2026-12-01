@@ -2338,15 +2338,29 @@ struct MainContentView: View {
                                     }
 
                                     if modePts.count < 2 {
-                                        Text(
-                                            english
-                                                ? "Collecting org-wide snapshots (trend line appears from next commit/scan)"
-                                                : "全社スナップショットを蓄積中（次回のコミット解析から右肩下がりの推移線が描画されます）"
-                                        )
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .multilineTextAlignment(.center)
-                                        .padding(.horizontal, 12)
+                                        if monitorChecking {
+                                            HStack(spacing: 6) {
+                                                ProgressView().controlSize(.small)
+                                                Text(
+                                                    english
+                                                        ? "Scanning repositories to update trend..."
+                                                        : "新着コミットを解析して推移データを更新中…"
+                                                )
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                            }
+                                            .padding(.horizontal, 12)
+                                        } else {
+                                            Text(
+                                                english
+                                                    ? "Only \(modePts.count) snapshot recorded so far — trend line appears after the next scan"
+                                                    : "推移データは現在 \(modePts.count) 件です（次回の解析からグラフが表示されます）"
+                                            )
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.center)
+                                            .padding(.horizontal, 12)
+                                        }
                                     } else if riskTrendChartMode == "p0p1_count" {
                                         // P1 Area + Line
                                         Path { path in
