@@ -1841,104 +1841,136 @@ struct MainContentView: View {
                             let pendingRevocations = revocationChecks.filter { !$0.revokedConfirmed }.count
                             let remediationBadgeCount = remediationRequestedCount + pendingRevocations
 
-                            HStack(spacing: 10) {
-                                HStack(spacing: 2) {
-                                    Button {
-                                        dashboardDetailTab = "monitor"
-                                    } label: {
-                                        Text(
-                                            monitorUpdates.isEmpty
-                                                ? (english ? "Commit Monitor" : "コミット監視")
-                                                : (english ? "Commit Monitor (\(monitorUpdates.count))" : "コミット監視 (\(monitorUpdates.count))")
-                                        )
-                                        .font(.caption.weight(dashboardDetailTab == "monitor" ? .semibold : .medium))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 5)
-                                        .background(
-                                            dashboardDetailTab == "monitor" ? Color.accentColor : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 6)
-                                        )
-                                        .foregroundStyle(dashboardDetailTab == "monitor" ? Color.white : Color.primary)
-                                    }
-                                    .buttonStyle(.plain)
+                            let detailTabs: [(id: String, title: String, symbol: String, count: Int, alert: Bool)] = [
+                                (
+                                    id: "monitor",
+                                    title: english ? "Commit Monitor" : "コミット監視",
+                                    symbol: "arrow.triangle.2.circlepath",
+                                    count: monitorUpdates.count,
+                                    alert: false
+                                ),
+                                (
+                                    id: "remediation",
+                                    title: english ? "Remediation & Keys" : "修正依頼 & キー失効",
+                                    symbol: "paperplane.circle.fill",
+                                    count: remediationBadgeCount,
+                                    alert: remediationBadgeCount > 0
+                                ),
+                                (
+                                    id: "threat",
+                                    title: english ? "Threats & Engines" : "脅威 & エンジン",
+                                    symbol: "shield.lefthalf.filled",
+                                    count: threatFeedMatchedCount,
+                                    alert: threatFeedMatchedCount > 0
+                                ),
+                            ]
 
-                                    Button {
-                                        dashboardDetailTab = "remediation"
-                                    } label: {
-                                        Text(
-                                            remediationBadgeCount > 0
-                                                ? (english ? "Remediation & Keys (\(remediationBadgeCount))" : "修正依頼 & キー失効 (\(remediationBadgeCount))")
-                                                : (english ? "Remediation & Keys" : "修正依頼 & キー失効")
-                                        )
-                                        .font(.caption.weight(dashboardDetailTab == "remediation" ? .semibold : .medium))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 5)
-                                        .background(
-                                            dashboardDetailTab == "remediation" ? Color.accentColor : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 6)
-                                        )
-                                        .foregroundStyle(dashboardDetailTab == "remediation" ? Color.white : Color.primary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(2)
-                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
-
-                                Button {
-                                    dashboardDetailTab = "threat"
-                                } label: {
-                                    Text(
-                                        threatFeedMatchedCount > 0
-                                            ? (english ? "Threats & Engines (\(threatFeedMatchedCount))" : "脅威 & エンジン (\(threatFeedMatchedCount))")
-                                            : (english ? "Threats & Engines" : "脅威 & エンジン")
-                                    )
-                                    .font(.caption.weight(dashboardDetailTab == "threat" ? .semibold : .medium))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        dashboardDetailTab == "threat" ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
-                                        in: RoundedRectangle(cornerRadius: 8)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .stroke(dashboardDetailTab == "threat" ? Color.clear : Color.secondary.opacity(0.25))
-                                    )
-                                    .foregroundStyle(dashboardDetailTab == "threat" ? Color.white : Color.primary)
-                                }
-                                .buttonStyle(.plain)
-                                .padding(.leading, 14)
-
-                                Spacer(minLength: 8)
-
-                                if dashboardDetailTab == "threat" {
-                                    if !auditDbUpdateNotice.isEmpty {
-                                        Text(auditDbUpdateNotice)
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(SemanticColors.role("successText"))
-                                    }
-                                    if !threatFeedFetchedAt.isEmpty {
-                                        Text(threatFeedFetchedAt)
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    Button {
-                                        Task { await updateAllFeedsAndDatabases() }
-                                    } label: {
-                                        if loadingThreatFeed || updatingAuditTarget != nil {
-                                            HStack(spacing: 5) {
-                                                ProgressView().controlSize(.small)
-                                                Text(english ? "Updating…" : "更新中…")
+                            VStack(spacing: 0) {
+                                HStack(alignment: .bottom, spacing: 6) {
+                                    ForEach(detailTabs, id: \.id) { tab in
+                                        let isSelected = dashboardDetailTab == tab.id
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.14)) {
+                                                dashboardDetailTab = tab.id
                                             }
-                                        } else {
-                                            Label(english ? "Update Feeds & DB" : "フィード・DBを一括更新", systemImage: "arrow.clockwise")
-                                                .foregroundStyle(.primary)
+                                        } label: {
+                                            VStack(spacing: 0) {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: tab.symbol)
+                                                        .font(.caption.weight(.semibold))
+                                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                                    Text(tab.title)
+                                                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                                    if tab.count > 0 {
+                                                        Text("\(tab.count)")
+                                                            .font(.caption2.monospacedDigit().bold())
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 1)
+                                                            .background(
+                                                                (tab.alert
+                                                                    ? SemanticColors.role("dangerText")
+                                                                    : (isSelected ? Color.accentColor : Color.secondary)
+                                                                ).opacity(isSelected ? 0.22 : 0.15),
+                                                                in: Capsule()
+                                                            )
+                                                            .foregroundStyle(
+                                                                tab.alert
+                                                                    ? SemanticColors.role("dangerText")
+                                                                    : (isSelected ? Color.accentColor : Color.secondary)
+                                                            )
+                                                    }
+                                                }
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 9)
+                                                .background(
+                                                    isSelected
+                                                        ? Color.accentColor.opacity(0.12)
+                                                        : Color(nsColor: .controlBackgroundColor).opacity(0.55),
+                                                    in: UnevenRoundedRectangle(
+                                                        topLeadingRadius: 8,
+                                                        bottomLeadingRadius: 0,
+                                                        bottomTrailingRadius: 0,
+                                                        topTrailingRadius: 8
+                                                    )
+                                                )
+                                                .overlay(
+                                                    UnevenRoundedRectangle(
+                                                        topLeadingRadius: 8,
+                                                        bottomLeadingRadius: 0,
+                                                        bottomTrailingRadius: 0,
+                                                        topTrailingRadius: 8
+                                                    )
+                                                    .stroke(
+                                                        isSelected ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.22),
+                                                        lineWidth: 1
+                                                    )
+                                                )
+
+                                                Rectangle()
+                                                    .fill(isSelected ? Color.accentColor : Color.clear)
+                                                    .frame(height: 2.5)
+                                            }
+                                            .contentShape(Rectangle())
                                         }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(loadingThreatFeed || updatingAuditTarget != nil || !backend.isReady)
+
+                                    Spacer(minLength: 8)
+
+                                    if dashboardDetailTab == "threat" {
+                                        HStack(spacing: 8) {
+                                            if !auditDbUpdateNotice.isEmpty {
+                                                Text(auditDbUpdateNotice)
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(SemanticColors.role("successText"))
+                                            }
+                                            if !threatFeedFetchedAt.isEmpty {
+                                                Text(threatFeedFetchedAt)
+                                                    .font(.caption2.monospaced())
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            Button {
+                                                Task { await updateAllFeedsAndDatabases() }
+                                            } label: {
+                                                if loadingThreatFeed || updatingAuditTarget != nil {
+                                                    HStack(spacing: 5) {
+                                                        ProgressView().controlSize(.small)
+                                                        Text(english ? "Updating…" : "更新中…")
+                                                    }
+                                                } else {
+                                                    Label(english ? "Update Feeds & DB" : "フィード・DBを一括更新", systemImage: "arrow.clockwise")
+                                                        .foregroundStyle(.primary)
+                                                }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .disabled(loadingThreatFeed || updatingAuditTarget != nil || !backend.isReady)
+                                        }
+                                        .padding(.bottom, 6)
+                                    }
                                 }
+                                Divider()
                             }
 
                             switch dashboardDetailTab {

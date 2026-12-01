@@ -794,7 +794,7 @@ def scan_semgrep_and_trivy(repo, match_component, *, include_sast=True, include_
                 binaries["semgrep"],
                 "scan",
                 "--config",
-                "auto",
+                "p/security-audit",
                 "--json",
                 "--quiet",
                 "--no-git-ignore",

@@ -20,9 +20,11 @@ BREW_UPGRADABLE_TOOLS = frozenset({
     "gitleaks",
     "trufflehog",
     "trivy",
+    "yara",
     "semgrep",
     "ruff",
     "zizmor",
+    "actionlint",
     "hadolint",
 })
 
@@ -155,9 +157,11 @@ def _probe_cli_scanners(outdated_map: Dict[str, str] | None = None) -> list[Dict
         ("gitleaks", "Gitleaks (Secrets + Git History)", ["version"], "brew install gitleaks"),
         ("trufflehog", "TruffleHog (800+ Secret Detectors)", ["--version"], "brew install trufflehog"),
         ("trivy", "Trivy (SCA / IaC / License / SBOM)", ["--version"], "brew install trivy"),
-        ("semgrep", "Semgrep (SAST)", ["--version"], "brew install semgrep"),
+        ("yara", "YARA (Local Malware & Backdoor)", ["--version"], "brew install yara"),
+        ("semgrep", "Semgrep (SAST Security Audit)", ["--version"], "brew install semgrep"),
         ("ruff", "Ruff (Python Lint / SAST)", ["--version"], "brew install ruff"),
-        ("zizmor", "zizmor (GitHub Actions Audit)", ["--version"], "brew install zizmor"),
+        ("zizmor", "zizmor (GitHub Actions Security)", ["--version"], "brew install zizmor"),
+        ("actionlint", "actionlint (GitHub Actions Syntax)", ["-version"], "brew install actionlint"),
         ("hadolint", "Hadolint (Dockerfile Audit)", ["--version"], "brew install hadolint"),
     ]
     tool_dirs = ("/opt/homebrew/bin", "/usr/local/bin")
