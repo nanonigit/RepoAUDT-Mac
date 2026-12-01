@@ -490,6 +490,17 @@ def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = N
         evidence.append("Aggregated P1 Signal")
         return _finish("P1", str(item.get("priority_reason") or "集約CVE内の最高優先度を引き継ぎ"), "high")
 
+    # Context-aware React dangerouslySetInnerHTML triage (dynamic HTML = P1, static locales = P2, JSON-LD = P3)
+    if "dangerouslysetinnerhtml" in rule_id or "dangerouslysetinnerhtml" in low_title:
+        if sev == "low":
+            evidence.append("JSON-LD Script Escape Hardening")
+            return _finish("P3", "JSON-LD 出力の < エスケープ推奨（.replace(/</g, '\\\\u003c')）", "high")
+        if sev == "medium":
+            evidence.append("Static/i18n dangerouslySetInnerHTML")
+            return _finish("P2", "固定翻訳文等の dangerouslySetInnerHTML（サニタイズまたは JSX 化推奨）", "medium")
+        evidence.append("Dynamic HTML XSS Risk")
+        return _finish("P1", "XSS リスク — 動的 HTML のサニタイズ（DOMPurify 等）が必要", "high")
+
     has_p1_keyword = (
         bool(_P1_WORD_RE.search(low_blob))
         or any(kw in low_blob for kw in _P1_PHRASES)

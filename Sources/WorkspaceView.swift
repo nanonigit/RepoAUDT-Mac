@@ -4127,6 +4127,15 @@ struct MainContentView: View {
         if raw.contains("環境設定ファイルのGit管理") {
             return "Environment config file tracked in Git (no secret detected — .gitignore recommended)"
         }
+        if raw.contains("JSON-LD 出力の") {
+            return "JSON-LD script escape hardening recommended (.replace(/</g, '\\\\u003c'))"
+        }
+        if raw.contains("固定翻訳文等の dangerouslySetInnerHTML") {
+            return "Static/i18n dangerouslySetInnerHTML (DOMPurify or plain JSX recommended)"
+        }
+        if raw.contains("XSS リスク") {
+            return "XSS risk — sanitize dynamic HTML with DOMPurify before rendering"
+        }
         if raw.contains("CISA KEV") {
             return "CISA KEV actively exploited vulnerability — immediate patching required"
         }
@@ -5770,6 +5779,19 @@ struct MainContentView: View {
                     "コード修正より先に、プロバイダ側（AWS IAM / OpenAI / DB / SSH 等）で該当キー・パスワード・秘密鍵を即時無効化・ローテーションし、不正利用履歴（CloudTrail・監査ログ等）を確認してください。",
                     "認証情報はソースコードやフロントエンドに直書きせず、環境変数またはシークレットマネージャー（AWS Secrets Manager / Vault / GitHub Secrets 等）へ移行してください。",
                     "誤コミットされたファイルは `git rm --cached`＋`.gitignore` 追加のうえ、必要に応じ Git 履歴からも削除（`git filter-repo` 等）してください。"
+                ]
+        }
+        if lowTitle.contains("dangerouslysetinnerhtml") || lowTitle.contains("xss") {
+            return isEnglish
+                ? [
+                    "For dynamic HTML (blog posts, CMS/API/DB content), sanitize with `isomorphic-dompurify` (`DOMPurify.sanitize(html)`) before passing to `dangerouslySetInnerHTML`.",
+                    "For JSON-LD `<script type=\"application/ld+json\">`, escape `<` via `JSON.stringify(data).replace(/</g, '\\\\u003c')`.",
+                    "For static or localized strings, prefer standard React JSX rendering instead of `dangerouslySetInnerHTML`."
+                ]
+                : [
+                    "ブログ・CMS・API/DB 由来の動的 HTML には `isomorphic-dompurify` を導入し、`DOMPurify.sanitize(html)` を通してから `dangerouslySetInnerHTML` に渡してください。",
+                    "SEO 用の JSON-LD（`<script type=\"application/ld+json\">`）は `JSON.stringify(data).replace(/</g, '\\\\u003c')` でタグ抜けを防いでください。",
+                    "リポジトリ内の固定文言・翻訳テキストは、可能な限り `dangerouslySetInnerHTML` を使わず通常の React JSX で描画してください。"
                 ]
         }
         if hasWorkflow || lowTitle.contains("zizmor") || lowTitle.contains("github actions") {

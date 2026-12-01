@@ -429,12 +429,44 @@ def parse_semgrep(raw, directory, files, match_component):
         seen.add(key)
         component = match_component(relative)
         short_rule = check_id.rsplit(".", 1)[-1]
+        norm_sev = _SEMGREP_SEVERITY.get(sev_raw, "medium")
+        desc_text = message or f"Semgrep rule `{check_id}` flagged this code pattern."
+
+        # Context-aware refinement for React dangerouslySetInnerHTML:
+        # separate real dynamic-HTML XSS (P1/high) from JSON-LD (P3/low) & static i18n locales (P2/medium),
+        # and skip lines already sanitized with DOMPurify / escaped JSON-LD.
+        if "dangerouslysetinnerhtml" in check_id.lower():
+            try:
+                src_lines = (directory / relative).read_text(encoding="utf-8", errors="ignore").splitlines()
+                ctx_window = "\n".join(src_lines[max(0, line - 5) : min(len(src_lines), line + 3)])
+            except OSError:
+                ctx_window = ""
+            low_ctx = ctx_window.lower()
+            if any(tok in low_ctx for tok in ("dompurify.sanitize", "sanitizehtml(", "sanitize_html(", "xss(")):
+                continue
+            if "json.stringify(" in low_ctx and ("application/ld+json" in low_ctx or "jsonld" in low_ctx or "schema" in low_ctx):
+                if "\\u003c" in low_ctx or ".replace(/</" in low_ctx:
+                    continue
+                norm_sev = "low"
+                desc_text = (
+                    "JSON-LD (`<script type=\"application/ld+json\">`) で `JSON.stringify()` を直接出力しています。"
+                    "データに `</script>` が含まれるとタグ抜けの原因になるため、`.replace(/</g, '\\\\u003c')` の追加を推奨します。"
+                )
+            elif any(tok in low_ctx for tok in ("locales?.", "locales.", "t(", "i18n", "translations")):
+                norm_sev = "medium"
+                desc_text = (
+                    "翻訳・固定文言（`locales` 等）を `dangerouslySetInnerHTML` で描画しています。"
+                    "外部入力ではないため直ちに緊急ではありませんが、将来の CMS 化等に備え `DOMPurify.sanitize()` または通常 JSX への置換を推奨します。"
+                )
+            else:
+                norm_sev = "high"
+
         findings.append({
-            "severity": _SEMGREP_SEVERITY.get(sev_raw, "medium"),
+            "severity": norm_sev,
             "title": f"[semgrep] {short_rule} ({Path(relative).name}:{line})",
             "file": f"{relative}:{line} (Target: {component})",
             "target_node": component,
-            "desc": message or f"Semgrep rule `{check_id}` flagged this code pattern.",
+            "desc": desc_text,
             "official_source": f"https://semgrep.dev/r/{check_id}",
             "scanner": "semgrep",
             "rule_id": check_id,
