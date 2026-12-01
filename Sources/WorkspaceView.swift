@@ -6165,7 +6165,7 @@ struct MainContentView: View {
                     }
 
                     if !threatFeedStacks.isEmpty {
-                        Text(english ? "Detected Stacks:" : "自社構成:")
+                        Text(english ? "Loaded Repo Stacks:" : "読込済リポジトリ構成:")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -6285,7 +6285,7 @@ struct MainContentView: View {
                         Text(
                             english
                                 ? "Matched 0 of \(threatFeedItems.count) recent KEV/GHSA threats across \(threatFeedScannedRepos) repos."
-                                : "緊急脅威 \(threatFeedItems.count)件を自社 \(threatFeedScannedRepos)リポジトリと照合済 — 該当なし"
+                                : "緊急脅威 \(threatFeedItems.count)件を読込済 \(threatFeedScannedRepos)リポジトリと照合済 — 該当なし"
                         )
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.primary)
