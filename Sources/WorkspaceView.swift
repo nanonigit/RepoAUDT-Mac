@@ -5299,7 +5299,36 @@ struct MainContentView: View {
 
     @ViewBuilder
     private func remediationTrackerSummaryBar() -> some View {
-        GroupBox {
+        let pendingRecords = remediationRequests.values.filter { $0.status == "requested" }
+        let resolvedRecords = remediationRequests.values.filter { $0.status == "resolved" }
+        let tierOrder = ["P0", "P1", "P2", "P3"]
+        let pendingElapsedPills: [(tier: String, text: String, isUrgent: Bool)] = tierOrder.compactMap { tier in
+            let items = pendingRecords.filter { $0.tier == tier }
+            guard !items.isEmpty else { return nil }
+            var byDays: [Int: Int] = [:]
+            for it in items {
+                byDays[max(0, it.elapsedDays), default: 0] += 1
+            }
+            let maxDays = byDays.keys.max() ?? 0
+            let parts = byDays.keys.sorted(by: >).map { d -> String in
+                let cnt = byDays[d] ?? 0
+                return english ? "\(d)d: \(cnt)" : "\(d)日経過 \(cnt)件"
+            }
+            return (
+                tier: tier,
+                text: "\(tier): \(parts.joined(separator: " / "))",
+                isUrgent: tier == "P0" || maxDays >= 3
+            )
+        }
+        let resolvedBreakdownText: String = {
+            let parts = tierOrder.compactMap { tier -> String? in
+                let cnt = resolvedRecords.filter { $0.tier == tier }.count
+                return cnt > 0 ? "\(tier): \(cnt)" : nil
+            }
+            return parts.isEmpty ? "" : "（\(parts.joined(separator: " · "))）"
+        }()
+
+        return GroupBox {
             HStack(spacing: 14) {
                 Image(systemName: "paperplane.circle.fill")
                     .font(.title3)
@@ -5311,23 +5340,42 @@ struct MainContentView: View {
                         Text(english ? "Pending: \(remediationRequestedCount)" : "対応待ち: \(remediationRequestedCount)件")
                             .font(.caption.monospacedDigit().weight(.medium))
                             .foregroundStyle(SemanticColors.role("infoText"))
-                        if remediationOverdue3dCount > 0 {
-                            Text(english ? "Overdue (3d+): \(remediationOverdue3dCount)" : "⏰ 3日以上経過: \(remediationOverdue3dCount)件")
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(SemanticColors.role("warningText"))
-                        }
                         if remediationResolvedCount > 0 {
-                            Text(english ? "Resolved: \(remediationResolvedCount)" : "✅ 修正確認済み: \(remediationResolvedCount)件")
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(SemanticColors.role("successText"))
+                            Text(
+                                english
+                                    ? "✅ Resolved: \(remediationResolvedCount)\(resolvedBreakdownText)"
+                                    : "✅ 修正確認済み: \(remediationResolvedCount)件\(resolvedBreakdownText)"
+                            )
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(SemanticColors.role("successText"))
                         }
                     }
                 }
-                Spacer()
-                Button(english ? "View Status" : "進捗を確認") {
-                    showRemediationTrackerSheet = true
+                Spacer(minLength: 8)
+                if !pendingElapsedPills.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "alarm.fill")
+                            .font(.caption)
+                            .foregroundStyle(SemanticColors.role("warningText"))
+                        ForEach(pendingElapsedPills, id: \.tier) { pill in
+                            let tint = pill.tier == "P0"
+                                ? SemanticColors.role("dangerText")
+                                : (pill.isUrgent ? SemanticColors.role("warningText") : SemanticColors.role("infoText"))
+                            Text(pill.text)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(tint.opacity(0.15), in: Capsule())
+                                .foregroundStyle(tint)
+                        }
+                    }
                 }
-                .buttonStyle(.bordered)
+                Button {
+                    showRemediationTrackerSheet = true
+                } label: {
+                    Label(english ? "View Status" : "進捗を確認", systemImage: "list.bullet.clipboard")
+                }
+                .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
             .padding(.horizontal, 12)
@@ -5954,11 +6002,11 @@ struct MainContentView: View {
             } else {
                 List {
                     if !pending.isEmpty {
-                        Section(english ? "Pending Remediation (\(pending.count))" : "対応待ち（\(pending.count)件）") {
+                        Section {
                             ForEach(pending) { rec in
                                 HStack(alignment: .top, spacing: 10) {
-                                    Text(rec.tier)
-                                        .font(.caption2.bold())
+                                    Text(rec.indexCode.isEmpty ? rec.tier : rec.indexCode)
+                                        .font(.caption2.monospaced().bold())
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(SemanticColors.role(rec.tier == "P0" ? "dangerText" : "warningText").opacity(0.18), in: Capsule())
@@ -5988,13 +6036,45 @@ struct MainContentView: View {
                                         }
                                     }
                                     Spacer()
-                                    Button(english ? "Unmark" : "解除") {
-                                        Task { await clearRemediationRecord(rec) }
+                                    HStack(spacing: 6) {
+                                        Button {
+                                            copyTrackerRemediationRequest(records: [rec], feedbackKey: "tracker_\(rec.id)")
+                                        } label: {
+                                            Label(
+                                                copiedRevocationKey == "tracker_\(rec.id)"
+                                                    ? (english ? "Copied" : "コピー済")
+                                                    : (english ? "Copy Request" : "依頼コピー"),
+                                                systemImage: copiedRevocationKey == "tracker_\(rec.id)" ? "checkmark" : "doc.on.doc"
+                                            )
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+
+                                        Button(english ? "Unmark" : "解除") {
+                                            Task { await clearRemediationRecord(rec) }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
                                 }
                                 .padding(.vertical, 4)
+                            }
+                        } header: {
+                            HStack {
+                                Text(english ? "Pending Remediation (\(pending.count))" : "対応待ち（\(pending.count)件）")
+                                Spacer()
+                                Button {
+                                    copyTrackerRemediationRequest(records: pending, feedbackKey: "tracker_batch")
+                                } label: {
+                                    Label(
+                                        copiedRevocationKey == "tracker_batch"
+                                            ? (english ? "Copied!" : "コピー済")
+                                            : (english ? "Copy All Pending (\(pending.count))" : "一括修正依頼をコピー (\(pending.count))"),
+                                        systemImage: copiedRevocationKey == "tracker_batch" ? "checkmark" : "doc.on.doc"
+                                    )
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
                             }
                         }
                     }
@@ -6004,6 +6084,14 @@ struct MainContentView: View {
                                 HStack(alignment: .top, spacing: 10) {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(SemanticColors.role("successText"))
+                                    if !rec.indexCode.isEmpty {
+                                        Text(rec.indexCode)
+                                            .font(.caption2.monospaced().bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
+                                            .foregroundStyle(SemanticColors.role("successText"))
+                                    }
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(rec.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                                         Text("\(rec.repo) · \(rec.file)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
@@ -6028,7 +6116,50 @@ struct MainContentView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 740, minHeight: 460)
+        .frame(minWidth: 780, minHeight: 480)
+    }
+
+    private func copyTrackerRemediationRequest(records: [RemediationRequestRecord], feedbackKey: String) {
+        guard !records.isEmpty else { return }
+        var enLines: [String] = []
+        var jaLines: [String] = []
+        for rec in records {
+            let codeTag = rec.indexCode.isEmpty ? "[\(rec.tier)]" : "[\(rec.indexCode)]"
+            let reqDateStr = formattedAnalysisDate(rec.requestedAt).map { String($0.prefix(10)) } ?? ""
+            let elapsedEn = reqDateStr.isEmpty ? "\(rec.elapsedDays)d elapsed" : "requested \(reqDateStr), \(rec.elapsedDays)d elapsed"
+            let elapsedJa = reqDateStr.isEmpty ? "\(rec.elapsedDays)日経過" : "\(reqDateStr) 依頼・\(rec.elapsedDays)日経過"
+            enLines.append("- \(codeTag) `\(rec.repo)` · `\(rec.file)` (\(elapsedEn))\n  - \(rec.title)")
+            jaLines.append("- \(codeTag) `\(rec.repo)` · `\(rec.file)`（\(elapsedJa)）\n  - \(rec.title)")
+        }
+
+        let text = """
+        # 🛡️ Security Remediation Follow-Up Request (\(records.count) pending item(s))
+
+        Hi team, following up on the pending security remediation item(s) below. Could you please share the current status or fix them when you have a moment?
+
+        \(enLines.joined(separator: "\n"))
+
+        Please let us know once merged so we can verify resolution. Thank you!
+
+        ---
+
+        # 🛡️ セキュリティ修正依頼 進捗確認・リマインド（対応待ち \(records.count)件）
+
+        お疲れさまです！以下のセキュリティ指摘について、現在「対応待ち」となっております。ご対応状況のご共有または修正のご対応をお願いいたします。
+
+        \(jaLines.joined(separator: "\n"))
+
+        マージ完了しましたらご一報いただけると助かります。よろしくお願いいたします！
+        """
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedRevocationKey = feedbackKey
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            if copiedRevocationKey == feedbackKey {
+                copiedRevocationKey = nil
+            }
+        }
     }
 
     private func copyDrilldownFixPrompt(for groups: [DrilldownFindingGroup]) {
