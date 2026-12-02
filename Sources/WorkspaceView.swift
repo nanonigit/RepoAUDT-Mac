@@ -1927,26 +1927,66 @@ struct MainContentView: View {
                             let pendingRevocations = revocationChecks.filter { !$0.revokedConfirmed }.count
                             let remediationBadgeCount = remediationRequestedCount + pendingRevocations
 
-                            let detailTabs: [(id: String, title: String, symbol: String, count: Int, alert: Bool)] = [
+                            let latestCommitShortTime: String = {
+                                var latest = ""
+                                for r in allRepos {
+                                    if let t = formattedAnalysisDate(r.updatedAt), t > latest { latest = t }
+                                }
+                                for u in monitorUpdates {
+                                    if let t = formattedAnalysisDate(u.detectedAt), t > latest { latest = t }
+                                }
+                                // Format "2026/12/02 04:08" -> "12/02 04:08"
+                                if latest.count >= 16, latest.dropFirst(4).first == "/" {
+                                    return String(latest.dropFirst(5).prefix(11))
+                                }
+                                return latest
+                            }()
+                            let remediationBadgeText: String = {
+                                if remediationRequestedCount > 0 && pendingRevocations > 0 {
+                                    return "\(remediationRequestedCount) + \(pendingRevocations)"
+                                }
+                                if remediationRequestedCount > 0 { return "\(remediationRequestedCount)" }
+                                if pendingRevocations > 0 { return "\(pendingRevocations)" }
+                                return ""
+                            }()
+                            let latestDbUpdateShortTime: String = {
+                                let candidates = [vulnDbFeedAt, vulnDbTrivyAt, engineYaraUpdatedAt].filter { !$0.isEmpty }
+                                guard let latest = candidates.max() else { return "" }
+                                if latest.count >= 16, latest.dropFirst(4).first == "/" {
+                                    return String(latest.dropFirst(5).prefix(11))
+                                }
+                                return latest
+                            }()
+                            let threatTabBadge: String = {
+                                if threatFeedMatchedCount > 0 {
+                                    return latestDbUpdateShortTime.isEmpty
+                                        ? "\(threatFeedMatchedCount)"
+                                        : "\(threatFeedMatchedCount) · \(latestDbUpdateShortTime)"
+                                }
+                                return latestDbUpdateShortTime
+                            }()
+                            let detailTabs: [(id: String, title: String, symbol: String, badge: String, alert: Bool)] = [
                                 (
                                     id: "monitor",
                                     title: english ? "Commit Monitor" : "コミット監視",
                                     symbol: "arrow.triangle.2.circlepath",
-                                    count: monitorUpdates.count,
+                                    badge: !latestCommitShortTime.isEmpty
+                                        ? latestCommitShortTime
+                                        : (monitorUpdates.isEmpty ? "" : "\(monitorUpdates.count)"),
                                     alert: false
                                 ),
                                 (
                                     id: "remediation",
                                     title: english ? "Remediation & Keys" : "修正依頼 & キー失効",
                                     symbol: "paperplane.circle.fill",
-                                    count: remediationBadgeCount,
+                                    badge: remediationBadgeText,
                                     alert: remediationBadgeCount > 0
                                 ),
                                 (
                                     id: "threat",
                                     title: english ? "Threats & Engines" : "脅威 & エンジン",
                                     symbol: "shield.lefthalf.filled",
-                                    count: threatFeedMatchedCount,
+                                    badge: threatTabBadge,
                                     alert: threatFeedMatchedCount > 0
                                 ),
                             ]
@@ -1968,8 +2008,8 @@ struct MainContentView: View {
                                                     Text(tab.title)
                                                         .font(.subheadline.weight(isSelected ? .semibold : .medium))
                                                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                                    if tab.count > 0 {
-                                                        Text("\(tab.count)")
+                                                    if !tab.badge.isEmpty {
+                                                        Text(tab.badge)
                                                             .font(.caption2.monospacedDigit().bold())
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 1)
