@@ -218,6 +218,7 @@ struct MainContentView: View {
     @State private var showCodeqlSheet = false
     @State private var codeqlSelectedRepoId = ""
     @State private var codeqlSelectedRepoIds: [String] = []
+    @State private var codeqlRepoSearch = ""
     @State private var codeqlScanning = false
     @State private var codeqlError = ""
     @State private var codeqlScannedAt = ""
@@ -7092,76 +7093,109 @@ struct MainContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.3), lineWidth: 1))
             }
 
-            // Batch priority P0/P1 scan bar
-            HStack(spacing: 10) {
-                Button {
-                    Task { await runCodeqlScan(priorityOnly: true) }
-                } label: {
-                    if codeqlScanning {
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.small)
-                            Text(english ? "Analyzing…" : "深掘り解析中…")
-                        }
-                    } else {
-                        Label(
-                            english ? "Batch Deep Scan P0/P1 Repos (Top 5)" : "P0/P1 重要リポジトリを一括深掘り（最大5件）",
-                            systemImage: "bolt.shield.fill"
-                        )
-                    }
+            // Multi-select repository checklist (up to 5 repos) — sorted by risk with P0/P1 badges & search
+            let sortedCodeqlRepos: [WorkspaceRepository] = repositories
+                .filter { r in
+                    let q = codeqlRepoSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return q.isEmpty || r.name.lowercased().contains(q)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(codeqlScanning || repositories.isEmpty)
+                .sorted { lhs, rhs in
+                    let la = aspmRepos.first(where: { $0.id == lhs.id || $0.repo == lhs.name })
+                    let ra = aspmRepos.first(where: { $0.id == rhs.id || $0.repo == rhs.name })
+                    let lP0 = la?.p0 ?? 0, rP0 = ra?.p0 ?? 0
+                    if lP0 != rP0 { return lP0 > rP0 }
+                    let lP1 = la?.p1 ?? 0, rP1 = ra?.p1 ?? 0
+                    if lP1 != rP1 { return lP1 > rP1 }
+                    let lRisk = la?.riskScore ?? 0, rRisk = ra?.riskScore ?? 0
+                    if lRisk != rRisk { return lRisk > rRisk }
+                    return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+                }
 
-                Spacer()
-                if !codeqlScannedRepos.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
                     Text(
                         english
-                            ? "Last scanned: \(codeqlScannedRepos.count) repo(s)"
-                            : "前回対象: \(codeqlScannedRepos.count) リポジトリ"
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-            }
-
-            // Multi-select repository checklist (up to 5 repos)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(
-                        english
-                            ? "Select Repositories (up to 5): \(codeqlSelectedRepoIds.count) / 5 selected"
-                            : "深掘り対象リポジトリを選択（最大5件）：\(codeqlSelectedRepoIds.count) / 5 件選択中"
+                            ? "Select Repositories (up to 5): \(codeqlSelectedRepoIds.count) / 5"
+                            : "深掘り対象を選択（最大5件）：\(codeqlSelectedRepoIds.count) / 5 件選択中"
                     )
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                     Spacer()
+                    Button {
+                        let top5 = repositories
+                            .sorted { lhs, rhs in
+                                let la = aspmRepos.first(where: { $0.id == lhs.id || $0.repo == lhs.name })
+                                let ra = aspmRepos.first(where: { $0.id == rhs.id || $0.repo == rhs.name })
+                                if (la?.p0 ?? 0) != (ra?.p0 ?? 0) { return (la?.p0 ?? 0) > (ra?.p0 ?? 0) }
+                                if (la?.p1 ?? 0) != (ra?.p1 ?? 0) { return (la?.p1 ?? 0) > (ra?.p1 ?? 0) }
+                                return (la?.riskScore ?? 0) > (ra?.riskScore ?? 0)
+                            }
+                            .prefix(5)
+                            .map(\.id)
+                        codeqlSelectedRepoIds = Array(top5)
+                    } label: {
+                        Label(
+                            english ? "Auto-pick Top 5 P0/P1" : "P0/P1 上位5件を自動チェック",
+                            systemImage: "sparkles"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(codeqlScanning || repositories.isEmpty)
+
                     if !codeqlSelectedRepoIds.isEmpty {
-                        Button(english ? "Clear" : "選択クリア") {
+                        Button(english ? "Clear" : "クリア") {
                             codeqlSelectedRepoIds = []
                         }
-                        .buttonStyle(.plain)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .disabled(codeqlScanning)
                     }
+
                     Button {
                         Task { await runCodeqlScan(priorityOnly: false) }
                     } label: {
-                        Label(
-                            english ? "Deep Scan Selected (\(codeqlSelectedRepoIds.count))" : "選択した \(codeqlSelectedRepoIds.count) 件を深掘り",
-                            systemImage: "play.fill"
-                        )
+                        if codeqlScanning {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.small)
+                                Text(english ? "Analyzing…" : "深掘り解析中…")
+                            }
+                        } else {
+                            Label(
+                                english ? "Deep Scan Selected (\(codeqlSelectedRepoIds.count))" : "選択した \(codeqlSelectedRepoIds.count) 件を深掘り解析",
+                                systemImage: "play.fill"
+                            )
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(codeqlScanning || codeqlSelectedRepoIds.isEmpty)
                 }
 
+                HStack(spacing: 8) {
+                    TextField(english ? "Filter repositories by name…" : "リポジトリ名で絞り込み（全\(repositories.count)件）…", text: $codeqlRepoSearch)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                    if !codeqlScannedRepos.isEmpty {
+                        Text(
+                            english
+                                ? "Last: \(codeqlScannedRepos.count) repo(s)"
+                                : "前回: \(codeqlScannedRepos.count)件"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(repositories) { r in
+                        ForEach(sortedCodeqlRepos) { r in
                             let isSelected = codeqlSelectedRepoIds.contains(r.id)
                             let atLimit = !isSelected && codeqlSelectedRepoIds.count >= 5
+                            let aspm = aspmRepos.first(where: { $0.id == r.id || $0.repo == r.name })
+                            let p0 = aspm?.p0 ?? 0
+                            let p1 = aspm?.p1 ?? 0
+                            let risk = aspm?.riskScore ?? 0
                             Button {
                                 if isSelected {
                                     codeqlSelectedRepoIds.removeAll { $0 == r.id }
@@ -7178,9 +7212,29 @@ struct MainContentView: View {
                                         .foregroundStyle(atLimit ? .tertiary : .primary)
                                         .lineLimit(1)
                                     Spacer()
+                                    if p0 > 0 {
+                                        Text("P0: \(p0)")
+                                            .font(.caption2.monospacedDigit().bold())
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(SemanticColors.tierColor("P0").opacity(0.18), in: Capsule())
+                                            .foregroundStyle(SemanticColors.tierColor("P0"))
+                                    }
+                                    if p1 > 0 {
+                                        Text("P1: \(p1)")
+                                            .font(.caption2.monospacedDigit().bold())
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(SemanticColors.tierColor("P1").opacity(0.18), in: Capsule())
+                                            .foregroundStyle(SemanticColors.tierColor("P1"))
+                                    }
+                                    Text("Risk \(risk)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 48, alignment: .trailing)
                                 }
                                 .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .padding(.vertical, 5)
                                 .background(
                                     isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor),
                                     in: RoundedRectangle(cornerRadius: 6)
@@ -7190,8 +7244,12 @@ struct MainContentView: View {
                             .disabled(codeqlScanning || atLimit)
                         }
                     }
+                    .padding(6)
                 }
-                .frame(maxHeight: 148)
+                .scrollIndicators(.visible)
+                .frame(maxHeight: codeqlResults.isEmpty ? .infinity : 200)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.4), lineWidth: 1))
             }
 
             if !codeqlError.isEmpty {
