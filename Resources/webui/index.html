@@ -4417,7 +4417,17 @@
 .native-host body .visual-node-card:hover,
 .native-host body .visual-node-card.selected { transform: none; border-color: var(--workspace-accent); box-shadow: none; }
 .native-host body .canvas-floating-dock { background: var(--workspace-surface); border-color: var(--workspace-border); box-shadow: 0 2px 8px #0002; }
-.native-host body :is(button, input, select, textarea) { font-family: -apple-system, sans-serif; }
+html.native-host {
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+.native-host body,
+.native-host body :is(h1, h2, h3, h4, p, div, span, label, button, input, select, textarea) {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", sans-serif !important;
+}
+.native-host body :is(code, pre) {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace !important;
+}
 .native-host body :is(button, a)[style*="background"],
 .native-host body .table-view-btn, .native-host body .gh-link-btn,
 .native-host body .hotspot-copy-btn {
@@ -14502,7 +14512,30 @@ function renderAuditChat() {
           ${modelOptions.map(opt => `<option value="${escapeHtml(opt.value)}" ${opt.value === state.selectedProvider ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`).join('')}
         </select>`;
 
-  const displayRepo = state.repoName || (selectedDiagram?.is_root ? '' : (selectedDiagram?.repo || ''));
+  const allRepos = (Array.isArray(diagrams) ? diagrams : []).filter(d => d && !d.is_root);
+  if (!state.repository) {
+    state.repository = selectedDiagram && !selectedDiagram.is_root ? String(selectedDiagram.id) : '__ALL__';
+  }
+  if (!state.tierFilter) state.tierFilter = 'ALL';
+  const isAllRepos = state.repository === '__ALL__';
+  const repoSelectHtml = `
+    <select id="audit-chat-repo-select" aria-label="${auditLabel('Target repository', '対象リポジトリ')}" style="max-width: 240px; font-size: 0.92rem; padding: 3px 8px; border-radius: 6px;">
+      <option value="__ALL__" ${isAllRepos ? 'selected' : ''}>🌐 ${auditLabel(`All Repositories (${allRepos.length})`, `全リポジトリ横断 (${allRepos.length}件)`)}</option>
+      ${allRepos.map(d => `<option value="${escapeHtml(String(d.id))}" ${String(d.id) === String(state.repository) ? 'selected' : ''}>${escapeHtml(String(d.repo || d.id))}</option>`).join('')}
+    </select>`;
+  const tierFilterOptions = [
+    ['ALL', auditLabel('All Priorities', '全優先度')],
+    ['P0', auditLabel('P0 Only', 'P0 のみ')],
+    ['P1', auditLabel('P1 Only', 'P1 のみ')],
+    ['P0_P1', auditLabel('P0 + P1', 'P0 + P1')],
+    ['P2', auditLabel('P2 Only', 'P2 のみ')],
+    ['P3', auditLabel('P3 Only', 'P3 のみ')],
+  ];
+  const tierSelectHtml = `
+    <select id="audit-chat-tier-select" aria-label="${auditLabel('Priority filter', '優先度フィルター')}" style="font-size: 0.92rem; padding: 3px 8px; border-radius: 6px;">
+      ${tierFilterOptions.map(([val, lbl]) => `<option value="${val}" ${val === state.tierFilter ? 'selected' : ''}>${escapeHtml(lbl)}</option>`).join('')}
+    </select>`;
+
   const historySelectHtml = auditConversations.length > 1
     ? `<select id="audit-chat-history" aria-label="${auditLabel('Chat history', 'チャット履歴')}">
         ${auditConversations.map(c => {
@@ -14514,18 +14547,21 @@ function renderAuditChat() {
       </select>`
     : '';
 
+  const canChat = isAllRepos || (selectedDiagram && !selectedDiagram.is_root) || allRepos.some(d => String(d.id) === String(state.repository));
+
   section.innerHTML = `
     <header class="audit-chat-topbar">
       <div class="audit-chat-topbar-left">
-        <span class="audit-chat-repo-pill">${escapeHtml(displayRepo || auditLabel('AI Chat', 'AI チャット'))}</span>
-        ${context && context.path ? `<code style="font-size:0.74rem;padding:2px 6px;border-radius:5px;background:rgba(148,163,184,0.14);">${escapeHtml(context.path)}${context.line ? ':' + context.line : ''}</code>` : ''}
+        ${repoSelectHtml}
+        ${tierSelectHtml}
+        ${context && context.path && !isAllRepos ? `<code style="font-size:0.85rem;padding:2px 6px;border-radius:5px;background:rgba(148,163,184,0.14);">${escapeHtml(context.path)}${context.line ? ':' + context.line : ''}</code>` : ''}
         ${historySelectHtml}
-        <button type="button" id="audit-chat-new" class="table-view-btn" style="font-size:0.76rem;padding:4px 9px;">${auditLabel('+ New', '＋ 新規')}</button>
+        <button type="button" id="audit-chat-new" class="table-view-btn" style="font-size:0.9rem;padding:4px 9px;">${auditLabel('+ New', '＋ 新規')}</button>
       </div>
-      <button type="button" id="audit-chat-back" class="table-view-btn" style="font-size:0.78rem;padding:4px 10px;">${auditLabel('← Audit', '← 監査結果')}</button>
+      <button type="button" id="audit-chat-back" class="table-view-btn" style="font-size:0.9rem;padding:4px 10px;">${auditLabel('← Audit', '← 監査結果')}</button>
     </header>
-    ${!selectedDiagram || selectedDiagram.is_root
-      ? `<div class="audit-chat-scroll"><div class="audit-chat-messages"><div class="chat-welcome-card">${auditLabel('Select a repository from the left sidebar to start chatting.', '左サイドバーからリポジトリを選択するとチャットを開始できます。')}</div></div></div>`
+    ${!canChat
+      ? `<div class="audit-chat-scroll"><div class="audit-chat-messages"><div class="chat-welcome-card">${auditLabel('Select a repository or All Repositories above to start chatting.', '上のメニューからリポジトリまたは「全リポジトリ横断」を選択するとチャットを開始できます。')}</div></div></div>`
       : `
     <div class="audit-chat-scroll">
       <div class="audit-chat-messages" aria-live="polite">
@@ -14569,6 +14605,50 @@ function renderAuditChat() {
         </div>
       </div>
     </form>`}`;
+  const repoSelect = section.querySelector('#audit-chat-repo-select');
+  if (repoSelect) {
+    repoSelect.onchange = () => {
+      const nextVal = repoSelect.value;
+      state.repository = nextVal;
+      state.context = null;
+      if (nextVal === '__ALL__') {
+        state.repoName = auditLabel('All Repositories', '全リポジトリ横断');
+        const allReposList = (Array.isArray(diagrams) ? diagrams : []).filter(d => d && !d.is_root);
+        const tf = state.tierFilter || 'ALL';
+        const matchTier = (t) => tf === 'ALL' ? true : (tf === 'P0_P1' ? (t === 'P0' || t === 'P1') : t === tf);
+        let cnt = 0;
+        for (const d of allReposList) {
+          for (const it of (d.coderabbit?.action_items || [])) {
+            if (!it || it.suppressed) continue;
+            if (matchTier(String(it.priority_tier || 'P2').toUpperCase())) cnt++;
+          }
+        }
+        const tfLabel = tf === 'ALL' ? auditLabel('all priorities', '全優先度') : tf.replace('_', '+');
+        state.greetingHtml = `<div><strong>🌐 ${escapeHtml(state.repoName)}</strong>（${escapeHtml(tfLabel)} · ${cnt}${auditLabel(' findings', '件')}）</div><div style="margin-top:6px;">${auditLabel('Ask anything across all repositories (e.g., "Summarize all P0 findings by priority").', '全リポジトリを横断して質問できます（例：「P0だけまとめて対応順を教えて」）。')}</div>`;
+      } else {
+        const target = (Array.isArray(diagrams) ? diagrams : []).find(d => String(d.id) === String(nextVal));
+        state.repoName = target?.repo || nextVal;
+        if (target) {
+          const idx = diagrams.indexOf(target);
+          if (idx >= 0) selectedDiagram = target;
+          const tf = state.tierFilter || 'ALL';
+          const matchTier = (t) => tf === 'ALL' ? true : (tf === 'P0_P1' ? (t === 'P0' || t === 'P1') : t === tf);
+          const cnt = (target.coderabbit?.action_items || []).filter(it => it && !it.suppressed && matchTier(String(it.priority_tier || 'P2').toUpperCase())).length;
+          const tfLabel = tf === 'ALL' ? auditLabel('all priorities', '全優先度') : tf.replace('_', '+');
+          state.greetingHtml = `<div><strong>${escapeHtml(state.repoName)}</strong>（${escapeHtml(tfLabel)} · ${cnt}${auditLabel(' findings', '件')}）</div><div style="margin-top:6px;">${auditLabel('What would you like to check or discuss?', 'このリポジトリについて何を確認・相談しますか？')}</div>`;
+        }
+      }
+      saveAuditConversations();
+      renderAuditChat();
+    };
+  }
+  const tierSelect = section.querySelector('#audit-chat-tier-select');
+  if (tierSelect) {
+    tierSelect.onchange = () => {
+      state.tierFilter = tierSelect.value || 'ALL';
+      if (repoSelect) repoSelect.onchange();
+    };
+  }
   const backBtn = section.querySelector('#audit-chat-back');
   if (backBtn) {
     backBtn.onclick = () => jumpToAuditRepoPage(state.repository, state.context?.title || '');
@@ -14663,7 +14743,9 @@ async function sendAuditQuestion(state) {
       reqModel = parts.slice(1).join('::');
     }
     const response = await auditRequest('chat', {
-      repository: state.repository, ...location, ...findingPayload, question, history, language: currentLang,
+      repository: state.repository,
+      tier_filter: state.tierFilter || 'ALL',
+      ...location, ...findingPayload, question, history, language: currentLang,
       ...(reqProvider ? {provider: reqProvider} : {}),
       ...(reqModel ? {model: reqModel} : {})
     });

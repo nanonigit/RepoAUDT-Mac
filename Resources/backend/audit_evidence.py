@@ -573,6 +573,128 @@ def verify_diff_paths(paths, repo, root, ref, *, evidence_path=None, instruction
     return checks
 
 
+def _matches_tier_filter(tier, tier_filter):
+    tf = str(tier_filter or "ALL").upper().strip()
+    t = str(tier or "P2").upper().strip()
+    if tf in ("", "ALL"):
+        return True
+    if tf == "P0_P1":
+        return t in ("P0", "P1")
+    return t == tf
+
+
+def portfolio_chat_answer(payload, state):
+    """Answer a cross-repository chat question scoped by optional P0-P3 tier_filter."""
+    prompt = payload.get("question")
+    history = payload.get("history", [])
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
+        raise EvidenceError("Enter a question between 1 and 4000 characters.")
+    if (
+        not isinstance(history, list)
+        or len(history) > 6
+        or any(
+            not isinstance(item, dict)
+            or item.get("role") not in ("user", "assistant")
+            or not isinstance(item.get("text"), str)
+            or len(item["text"]) > 4000
+            for item in history
+        )
+    ):
+        raise EvidenceError("Invalid conversation history.")
+    settings = load_settings()
+    requested_provider = str(payload.get("provider") or "").strip()
+    requested_model = str(payload.get("model") or "").strip()
+    if requested_provider in ("gemini_cli", "openai", "claude", "gemini", "groq", "local", "copilot"):
+        settings["active_provider"] = requested_provider
+        if requested_model:
+            settings.setdefault("models", {})[requested_provider] = requested_model
+    chosen = choose_active_llm(settings)
+    if not chosen:
+        return {
+            "ai_error": "Configure an AI provider in AI Connections to get an answer."
+        }
+
+    tier_filter = str(payload.get("tier_filter") or "ALL").upper().strip()
+    tier_rank = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+    collected = []
+    repo_count = 0
+    tier_totals = {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+    for d in state.get("diagrams", []):
+        if not isinstance(d, dict) or d.get("is_root"):
+            continue
+        repo_name = str(d.get("repo") or d.get("github_url") or "")
+        repo_count += 1
+        cr = d.get("coderabbit") or {}
+        actions = cr.get("action_items") or []
+        seen_local = set()
+        for it in actions:
+            if not isinstance(it, dict) or it.get("suppressed"):
+                continue
+            t = str(it.get("priority_tier") or "P2").upper()
+            if t in tier_totals:
+                tier_totals[t] += 1
+            if not _matches_tier_filter(t, tier_filter):
+                continue
+            title = str(it.get("title") or "").strip()
+            file_loc = str(it.get("file") or "").split(" (Target:", 1)[0].strip()
+            key = (repo_name, title, file_loc)
+            if key in seen_local:
+                continue
+            seen_local.add(key)
+            collected.append(
+                {
+                    "tier": t,
+                    "repo": repo_name,
+                    "title": title,
+                    "file": file_loc,
+                    "priority_reason": str(it.get("priority_reason") or "")[:160],
+                    "desc": str(it.get("desc") or it.get("comment") or "")[:320],
+                    "fix_cmd": str(it.get("fix_cmd") or "")[:160],
+                }
+            )
+    collected.sort(key=lambda x: (tier_rank.get(x["tier"], 9), x["repo"], x["file"], x["title"]))
+    facts = {
+        "scope": "all_repositories",
+        "tier_filter": tier_filter,
+        "repositories_scanned": repo_count,
+        "tier_totals_across_all_repos": tier_totals,
+        "matched_findings_count": len(collected),
+        "findings": collected[:80],
+    }
+    references = [
+        {"kind": "portfolio", "label": f"{repo_count} repositories ({tier_filter}: {len(collected)} findings)"}
+    ]
+    effective_prompt = expand_slash_command(prompt, payload.get("language"))
+    system = (
+        "You are a defensive security audit assistant with portfolio-wide visibility across all scanned repositories. "
+        "Answer in "
+        + ("English" if payload.get("language") == "en" else "Japanese")
+        + ". Base your answer strictly on the supplied findings data. Group by repository or priority when helpful, "
+        "cite exact repository names and file paths, and suggest concrete defensive remediations only."
+    )
+    try:
+        answer = call_llm_provider(
+            *chosen,
+            system,
+            json.dumps(
+                {"portfolio_audit_data": facts, "history": history, "question": effective_prompt},
+                ensure_ascii=False,
+            ),
+        )
+    except Exception:
+        return {
+            "ai_error": "The configured AI provider did not answer. Check AI Connections and retry."
+        }
+    return {
+        "answer": answer[:16000],
+        "provider": chosen[0],
+        "model": chosen[2],
+        "references": references,
+        "instructions_loaded": [],
+        "diff_path_checks": [],
+    }
+
+
 def chat_answer(payload, evidence, repo=None, root=None):
     prompt = payload.get("question")
     history = payload.get("history", [])
@@ -610,10 +732,14 @@ def chat_answer(payload, evidence, repo=None, root=None):
     if isinstance(repo, dict):
         cr = repo.get("coderabbit") or {}
         raw_findings = list(cr.get("action_items") or []) + list(cr.get("findings") or [])
+        tier_filter = str(payload.get("tier_filter") or "ALL").upper().strip()
         seen_titles = set()
         summarized_findings = []
         for item in raw_findings:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or item.get("suppressed"):
+                continue
+            item_tier = str(item.get("priority_tier") or "P2").upper()
+            if not _matches_tier_filter(item_tier, tier_filter):
                 continue
             title = str(item.get("title") or "").strip()
             if not title or title in seen_titles:
@@ -621,16 +747,19 @@ def chat_answer(payload, evidence, repo=None, root=None):
             seen_titles.add(title)
             summarized_findings.append(
                 {
+                    "tier": item_tier,
                     "severity": item.get("severity"),
                     "title": title,
                     "file": item.get("file"),
                     "desc": str(item.get("desc") or item.get("comment") or "")[:500],
                 }
             )
-            if len(summarized_findings) >= 15:
+            if len(summarized_findings) >= 30:
                 break
         if summarized_findings:
             facts["saved_findings"] = summarized_findings
+        if tier_filter != "ALL":
+            facts["tier_filter"] = tier_filter
         advisories = (repo.get("deps") or {}).get("security_advisories") or []
         if advisories:
             facts["security_advisories"] = [
@@ -784,6 +913,8 @@ def pull_request_status(root, reference):
 def handle(payload, state, chat=False, *, pull_request=False):
     if not isinstance(payload, dict):
         raise EvidenceError("Invalid request.")
+    if chat and str(payload.get("repository") or "").strip() == "__ALL__":
+        return portfolio_chat_answer(payload, state)
     repo = next(
         (
             d
