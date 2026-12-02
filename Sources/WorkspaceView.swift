@@ -1602,7 +1602,7 @@ struct MainContentView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center, spacing: 12) {
-                    Text("RepoAUDT Mac")
+                    Text(english ? "Automated Repository Audit" : "リポジトリ自動監査")
                         .font(.title2.bold())
                     Text(appVersionLabel)
                         .font(.caption.monospaced())
