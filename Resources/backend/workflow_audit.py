@@ -259,7 +259,13 @@ def parse_actionlint(
         if key in seen:
             continue
         seen.add(key)
-        severity = "medium" if kind in ("credentials", "shellcheck") else "low"
+        if kind == "credentials":
+            severity = "medium"
+        elif kind == "shellcheck":
+            # Only shellcheck `:error:` findings warrant P2; `:info:`, `:style:`, and `:warning:` are P3 hints.
+            severity = "medium" if ":error:" in message.lower() else "low"
+        else:
+            severity = "low"
         component = match_component(path)
         findings.append({
             "severity": severity,

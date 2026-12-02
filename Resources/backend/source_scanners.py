@@ -548,10 +548,26 @@ def _classify_react_dangerous_html(
     )
 
 
+def _is_inside_babel_jsx_script(src_lines: List[str], line: int) -> bool:
+    """Return True if `line` (1-based) is inside an open `<script type="text/babel">` or `text/jsx` block."""
+    for idx in range(line - 2, max(-1, line - 500), -1):
+        low = src_lines[idx].lower()
+        if "</script>" in low:
+            return False
+        if "<script" in low:
+            return (
+                'type="text/babel"' in low
+                or "type='text/babel'" in low
+                or 'type="text/jsx"' in low
+                or "type='text/jsx'" in low
+            )
+    return False
+
+
 def _is_jsx_babel_script_false_positive(src_lines: List[str], line: int) -> bool:
-    """Detect Semgrep `var-in-script-tag` false positives:
+    """Detect Semgrep `var-in-script-tag` / `unquoted-attribute-var` false positives:
     1. JS/HTML comment lines containing example `{{...}}` placeholders (`/* ... */`, `// ...`, `<!-- ... -->`).
-    2. JSX inline object literals (`style={{...}}`, `={{...}}`) inside `<script type="text/babel">` / `<script type="text/jsx">`.
+    2. JSX inline object literals (`style={{...}}`, `={{...}}`) or JSX expressions inside `<script type="text/babel">` / `<script type="text/jsx">`.
     """
     if not src_lines or line < 1 or line > len(src_lines):
         return False
@@ -564,11 +580,9 @@ def _is_jsx_babel_script_false_positive(src_lines: List[str], line: int) -> bool
     no_comments = re.sub(r"//.*$", "", no_block_comments)
     if "{{" in target_line and "{{" not in no_comments:
         return True
-    # 2. JSX object literals inside `<script type="text/babel">` / `<script type="text/jsx">`
-    if "style={{" in target_line or "={{" in target_line:
-        prefix_text = "\n".join(src_lines[max(0, line - 40) : line]).lower()
-        if 'type="text/babel"' in prefix_text or "type='text/babel'" in prefix_text or 'type="text/jsx"' in prefix_text:
-            return True
+    # 2. JSX attribute expressions (`style={{...}}`, `prop={...}`) inside `<script type="text/babel">` / `text/jsx`
+    if ("style={{" in target_line or "={{" in target_line or "={" in target_line) and _is_inside_babel_jsx_script(src_lines, line):
+        return True
     return False
 
 
@@ -666,10 +680,10 @@ def parse_semgrep(raw, directory, files, match_component):
         desc_text = message or f"Semgrep rule `{check_id}` flagged this code pattern."
 
         # Context-aware refinement (deterministic, zero-AI):
-        # 1) Filter JSX `style={{...}}` inside `<script type="text/babel">` false positives for `var-in-script-tag`.
+        # 1) Filter JSX `style={{...}}` inside `<script type="text/babel">` false positives for `var-in-script-tag` & `unquoted-attribute-var`.
         # 2) Separate real dynamic-HTML XSS (P1/high) from static/i18n/UI-prop (P2/medium) & JSON-LD (P3/low).
         low_check_id = check_id.lower()
-        if "var-in-script-tag" in low_check_id:
+        if "var-in-script-tag" in low_check_id or "unquoted-attribute-var" in low_check_id:
             try:
                 src_lines = (directory / relative).read_text(encoding="utf-8", errors="ignore").splitlines()
             except OSError:
@@ -1260,6 +1274,8 @@ def scan_hadolint(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], st
         dirs[:] = [d for d in dirs if d not in ignore_dirs]
         for fn in filenames:
             low = fn.lower()
+            if low.endswith((".dockerignore", ".md", ".txt", ".json", ".yml", ".yaml", ".sh", ".bak", ".example")):
+                continue
             if low == "dockerfile" or low.startswith("dockerfile.") or low.endswith(".dockerfile"):
                 rel = str(Path(root, fn).relative_to(repo_path))
                 dockerfiles.append(rel)
@@ -2096,6 +2112,20 @@ def scan_checkov(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str
     findings: List[Dict[str, Any]] = []
     seen: set = set()
     sev_map = {"CRITICAL": "high", "HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
+    # Enterprise compliance / optional governance checks that belong in P3 backlog rather than P2
+    low_compliance_rules = {
+        "CKV_AWS_144",  # S3 cross-region replication
+        "CKV2_AWS_62",  # S3 event notifications
+        "CKV2_AWS_61",  # S3 lifecycle configuration
+        "CKV_AWS_374",  # CloudFront geo restriction
+        "CKV_AWS_310",  # CloudFront origin failover
+        "CKV2_AWS_38",  # Route53 DNSSEC
+        "CKV2_AWS_39",  # Route53 query logging
+        "CKV_AWS_18",   # S3 access logging
+        "CKV_AWS_145",  # S3 KMS CMK encryption
+        "CKV_AWS_136",  # ECR KMS CMK encryption
+        "CKV_AWS_119",  # DynamoDB KMS CMK encryption
+    }
 
     for block in blocks:
         if not isinstance(block, dict):
@@ -2115,7 +2145,7 @@ def scan_checkov(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str
                 continue
             seen.add(dedup)
             raw_sev = str(chk.get("severity") or "MEDIUM").upper()
-            sev = sev_map.get(raw_sev, "medium")
+            sev = "low" if check_id.upper() in low_compliance_rules else sev_map.get(raw_sev, "medium")
             tier = "P1" if sev == "high" else ("P2" if sev == "medium" else "P3")
             guideline = str(chk.get("guideline") or "")
             findings.append({

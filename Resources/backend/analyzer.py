@@ -988,16 +988,40 @@ def run_coderabbit_static_audit(
         action_items.append(item)
         findings.append({**item, "line": "dependencies"})
 
+    def _is_generated_or_vendor_file(p: Path, rel: str) -> bool:
+        low_name = p.name.lower()
+        low_rel = rel.replace("\\", "/").lower()
+        if (
+            low_name.endswith((".min.js", ".bundle.js", ".chunk.js"))
+            or low_name.startswith(("workbox-", "sw.", "service-worker"))
+            or low_name in {"sw.js", "service-worker.js"}
+        ):
+            return True
+        return any(seg in low_rel for seg in ("/public/workbox", "/static/vendor/", "/public/vendor/", "/generated/", "/__generated__/"))
+
+    def _is_test_or_cli_script(p: Path, rel: str) -> Tuple[bool, bool]:
+        low_name = p.name.lower()
+        low_rel = rel.replace("\\", "/").lower()
+        is_test = (
+            low_name.startswith("test_")
+            or low_name.endswith(("_test.py", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js"))
+            or any(seg in f"/{low_rel}" for seg in ("/tests/", "/test/", "/__tests__/", "/e2e/", "/fixtures/"))
+        )
+        is_script = any(seg in f"/{low_rel}" for seg in ("/scripts/", "/tools/", "/bin/", "/evals/", "/skills/"))
+        return is_test, is_script
+
     source_files = [
         p for p in repo_dir.rglob("*")
         if p.is_file()
         and p.suffix in {".swift", ".py", ".ts", ".tsx", ".js", ".sh"}
         and not any(part in ignore_dirs for part in p.parts)
+        and not _is_generated_or_vendor_file(p, str(p.relative_to(repo_dir)))
     ]
 
     files_reviewed = len(source_files)
     for sf in source_files[:60]:
         rel_path = str(sf.relative_to(repo_dir))
+        is_test_file, is_cli_script = _is_test_or_cli_script(sf, rel_path)
         try:
             lines = sf.read_text(encoding="utf-8", errors="ignore").splitlines()
         except Exception:
@@ -1022,7 +1046,7 @@ def run_coderabbit_static_audit(
                     findings.append({**item, "line": f"L{idx}"})
                 break
 
-            if sf.suffix == ".py" and (re.match(r"^except\s*:", stripped) or ("subprocess.run(" in stripped and "timeout=" not in stripped)):
+            if sf.suffix == ".py" and not is_test_file and (re.match(r"^except\s*:", stripped) or ("subprocess.run(" in stripped and "timeout=" not in stripped)):
                 target_node = match_component_for_file(rel_path)
                 if "except" in stripped:
                     item = {
@@ -1036,7 +1060,7 @@ def run_coderabbit_static_audit(
                     }
                 else:
                     item = {
-                        "severity": "high",
+                        "severity": "low" if is_cli_script else "medium",
                         "title": f"外部プロセス実行時の timeout パラメータ未設定 ({sf.name}:{idx})",
                         "file": f"{rel_path}:{idx} (Target: {target_node})",
                         "target_node": target_node,
@@ -1049,7 +1073,7 @@ def run_coderabbit_static_audit(
                     findings.append({**item, "line": f"L{idx}"})
                 break
 
-            if sf.suffix in {".ts", ".tsx", ".js"} and ("fetch(" in stripped or "JSON.parse(" in stripped):
+            if sf.suffix in {".ts", ".tsx", ".js"} and not is_test_file and ("fetch(" in stripped or "JSON.parse(" in stripped):
                 target_node = match_component_for_file(rel_path)
                 if "fetch(" in stripped and "AbortSignal" not in "\n".join(lines[max(0, idx-3):idx+5]):
                     item = {
@@ -1066,10 +1090,10 @@ def run_coderabbit_static_audit(
                         findings.append({**item, "line": f"L{idx}"})
                     break
 
-        if len(lines) > 380 and len(action_items) < 3:
+        if len(lines) > 380 and len(action_items) < 3 and not is_test_file:
             target_node = match_component_for_file(rel_path)
             item = {
-                "severity": "medium",
+                "severity": "low",
                 "title": f"肥大化モジュール ({len(lines)}行) の責務分離とテスト容易性向上 ({sf.name})",
                 "file": f"{rel_path}:1-{len(lines)} (Target: {target_node})",
                 "target_node": target_node,

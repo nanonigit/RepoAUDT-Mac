@@ -390,10 +390,12 @@ def scan_eol_runtimes(repo: Path, match_component):
         cycle = str(ev.get("cycle") or "")
         latest = str(ev.get("latest") or "")
         if is_eol:
+            sev_eol = "high" if ev.get("eol_over_1y") else "medium"
+            tier_eol = "P1" if sev_eol == "high" else "P2"
             findings.append({
-                "severity": "high",
-                "priority_tier": "P1",
-                "category": "Dependencies (SCA)",
+                "severity": sev_eol,
+                "priority_tier": tier_eol,
+                "category": "eol",
                 "rule_id": f"eol-{prod}-{cycle}",
                 "title": f"[EOL] {prod} {cycle} はサポート終了済みです（EOL: {eol_date}）",
                 "file": f"runtime:{prod} (Target: {match_component('Dockerfile')})",

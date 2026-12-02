@@ -1289,11 +1289,49 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
         runtime_findings, runtime_patch_scan = scan_runtime_patches(Path(repo_dir), match_comp)
     secret_findings = scan_secrets_and_credentials(repo_dir, match_comp)
 
+    # Cross-scanner IaC dedup: map Checkov rule_id -> equivalent Trivy AVD rule_id
+    # so identical findings on the same Terraform resource (±15 lines) are not double-counted.
+    _checkov_to_trivy_equiv = {
+        "ckv_aws_26": "avd-aws-0095",   # SNS topic encryption
+        "ckv_aws_28": "avd-aws-0024",   # DynamoDB PITR
+        "ckv_aws_51": "avd-aws-0031",   # ECR mutable image tags
+        "ckv_aws_68": "avd-aws-0011",   # CloudFront WAF
+        "ckv_aws_2": "avd-aws-0054",    # ALB plain HTTP
+        "ckv_aws_136": "avd-aws-0033",  # ECR KMS encryption
+        "ckv_aws_119": "avd-aws-0025",  # DynamoDB CMK encryption
+        "ckv_aws_53": "avd-aws-0086",   # S3 public access block
+        "ckv_aws_54": "avd-aws-0087",   # S3 public policy
+        "ckv_aws_19": "avd-aws-0088",   # S3 encryption
+        "ckv_aws_18": "avd-aws-0089",   # S3 access logging
+        "ckv_aws_21": "avd-aws-0090",   # S3 versioning
+        "ckv_aws_55": "avd-aws-0091",   # S3 ignore public ACLs
+        "ckv_aws_56": "avd-aws-0093",   # S3 restrict public buckets
+        "ckv_aws_20": "avd-aws-0094",   # S3 public read ACL
+    }
+    trivy_iac_locs: Dict[Tuple[str, str], List[int]] = {}
+    for item in ext_sast_findings:
+        if str(item.get("scanner") or "").lower() != "trivy":
+            continue
+        rid = str(item.get("rule_id") or "").lower()
+        loc = str(item.get("file") or "").split(" (", 1)[0]
+        if ":" in loc:
+            fp, ln_s = loc.rsplit(":", 1)
+            if ln_s.isdigit():
+                trivy_iac_locs.setdefault((fp.lstrip("./"), rid), []).append(int(ln_s))
+
     combined_sast = secret_findings + runtime_findings + source_findings + ext_sast_findings + extended_findings + sast_findings
     deduped_sast: List[Dict[str, Any]] = []
     seen_sast_locs = set()
     for item in combined_sast:
         loc = str(item.get("file") or "").split(" (", 1)[0]
+        rid = str(item.get("rule_id") or "").lower()
+        if str(item.get("scanner") or "").lower() == "checkov" and rid in _checkov_to_trivy_equiv and ":" in loc:
+            fp, ln_s = loc.rsplit(":", 1)
+            if ln_s.isdigit():
+                ln_i = int(ln_s)
+                eq_lines = trivy_iac_locs.get((fp.lstrip("./"), _checkov_to_trivy_equiv[rid]), [])
+                if any(abs(ln_i - tl) <= 15 for tl in eq_lines):
+                    continue
         key = (loc, str(item.get("rule_id") or ""))
         if key in seen_sast_locs:
             continue
@@ -1303,6 +1341,11 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
     source_scan = {**source_scan, **ext_scan, **extended_scan}
     security_advisories = enrich_advisories_with_epss(security_advisories)
 
+    existing_eol_rule_ids = {
+        str(f.get("rule_id") or "").lower()
+        for f in sast_findings
+        if str(f.get("scanner") or "").lower() == "eol" or str(f.get("rule_id") or "").lower().startswith("eol-")
+    }
     extracted_versions = extract_repo_runtime_and_framework_versions(Path(repo_dir))
     merged_runtime = {**extracted_versions, **runtime_info}
     runtime_eol = evaluate_runtime_eol(merged_runtime) if merged_runtime else []
@@ -1310,12 +1353,18 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
         if eol_item.get("is_eol"):
             prod = eol_item["product"]
             cyc = eol_item["cycle"]
+            eol_rule_id = f"eol-{prod}-{cyc}".lower()
+            if eol_rule_id in existing_eol_rule_ids:
+                continue
+            existing_eol_rule_ids.add(eol_rule_id)
             eol_date = eol_item.get("eol")
             latest_cyc = eol_item.get("latest_active_cycle") or "latest"
             sev_eol = "high" if eol_item.get("eol_over_1y") else "medium"
             sast_findings.append({
                 "severity": sev_eol,
                 "category": "eol",
+                "rule_id": eol_rule_id,
+                "scanner": "eol",
                 "title": f"[EOL検出] {prod} {cyc} はサポート終了済みです (EOL: {eol_date})",
                 "file": f"package.json / Dockerfile (Target: {match_comp('package.json')})",
                 "target_node": match_comp("package.json"),
