@@ -194,6 +194,7 @@ struct MainContentView: View {
     @State private var vulnDbTrivyAt = ""
     @State private var engineToolVersions: [String: String] = [:]
     @State private var engineFindingCounts: [String: [String: Int]] = [:]
+    @State private var selectedEngineInfoId: String? = nil
     @State private var engineAiSummary = ""
     @State private var engineYaraRuleCount = 5
     @State private var engineYaraUpdatedAt = ""
@@ -5961,6 +5962,7 @@ struct MainContentView: View {
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             liveEngineCard(
+                id: "sca",
                 title: english ? "Dependencies & Supply Chain (OSV + Trivy)" : "依存関係・サプライチェーン（OSV + Trivy）",
                 active: true,
                 statusText: scaTools.text,
@@ -5973,6 +5975,20 @@ struct MainContentView: View {
                 symbol: "shippingbox.fill",
                 tint: SemanticColors.tierColor("P1"),
                 tierCounts: engineFindingCounts["sca"],
+                helpBullets: english
+                    ? [
+                        "Targets: package.json / lockfiles, requirements.txt, pyproject.toml, go.mod, Dockerfile.",
+                        "Checks: Known CVEs weighted by CISA KEV & EPSS, OpenSSF MAL-* malicious packages, EOL runtimes, and copyleft (GPL/AGPL) licenses.",
+                        "Also generates CycloneDX SBOM for compliance & audit reporting."
+                    ]
+                    : [
+                        "対象ファイル：package.json / 各種 lockfile・requirements.txt・pyproject.toml・go.mod・Dockerfile",
+                        "検査内容：既知 CVE（CISA KEV / EPSS で優先度判定）、悪性パッケージ（MAL-*）、サポート終了（EOL）ランタイム、コピーレフト（GPL/AGPL）ライセンス違反",
+                        "監査提出用の CycloneDX SBOM 出力にも対応しています。"
+                    ],
+                helpPrivacy: english
+                    ? "Privacy: Only package names & versions are queried against OSV.dev; source code is never sent."
+                    : "通信：パッケージ名とバージョンのみ OSV.dev へ照合（ソースコード本文は送信しません）。",
                 actionLabel: english ? "Update DB" : "DB更新",
                 actionBusy: updatingAuditTarget == "trivy" || updatingAuditTarget == "all",
                 onOpen: {
@@ -5987,6 +6003,7 @@ struct MainContentView: View {
             }
 
             liveEngineCard(
+                id: "malware",
                 title: english ? "Local Malware & AI Backdoor (YARA + Unicode)" : "ローカルマルウェア・AI バックドア検知（YARA）",
                 active: true,
                 statusText: yaraTools.active ? "\(yaraTools.text) · \(engineYaraRuleCount)ルール" : (english ? "Built-in Unicode/AI Backdoor" : "内蔵スキャナ稼働中"),
@@ -5999,6 +6016,20 @@ struct MainContentView: View {
                 symbol: "ant.fill",
                 tint: SemanticColors.tierColor("P0"),
                 tierCounts: engineFindingCounts["malware"],
+                helpBullets: english
+                    ? [
+                        "Targets: All source files, scripts, and AI agent rule files (.cursorrules, CLAUDE.md, AGENTS.md, SKILL.md).",
+                        "Checks: Local YARA signatures (WebShell, crypto miners, reverse shells, info-stealers), Trojan Source BiDi overrides, invisible Unicode Tags, and hidden prompt-injection commands.",
+                        "Rules can be refreshed anytime via 'Update Rules' (Neo23x0 signature-base)."
+                    ]
+                    : [
+                        "対象ファイル：全ソースコード・スクリプト、および AI エージェント設定（.cursorrules / CLAUDE.md / AGENTS.md / SKILL.md）",
+                        "検査内容：YARA シグネチャ（WebShell・マイナー・リバースシェル・情報窃取）、Trojan Source（BiDi 制御文字）、不可視 Unicode Tags、AI ルールへの隠しコマンド注入",
+                        "「ルール更新」で公式コミュニティルール（signature-base）を取り込めます。"
+                    ],
+                helpPrivacy: english
+                    ? "Privacy: 100% offline local scan — zero files or hashes ever leave your Mac."
+                    : "通信：完全ローカル実行（ファイルやハッシュ値の外部送信は一切ありません）。",
                 actionLabel: english ? "Update Rules" : "ルール更新",
                 actionBusy: updatingAuditTarget == "yara" || updatingAuditTarget == "all",
                 onOpen: {
@@ -6013,6 +6044,7 @@ struct MainContentView: View {
             }
 
             liveEngineCard(
+                id: "secrets",
                 title: english ? "Secrets, Git History & Revocation" : "シークレット・Git 履歴＆失効確認",
                 active: secretTools.active,
                 statusText: secretTools.text,
@@ -6023,6 +6055,20 @@ struct MainContentView: View {
                 symbol: "key.fill",
                 tint: SemanticColors.role("actionText"),
                 tierCounts: engineFindingCounts["secrets"],
+                helpBullets: english
+                    ? [
+                        "Targets: Current HEAD files, full Git commit history, and committed .env / credential files.",
+                        "Checks: Gitleaks + TruffleHog (800+ detectors) with automatic public-key filtering and secret masking.",
+                        "Tracks whether removed keys still remain in Git history and supports opt-in live revocation checks (AWS / OpenAI / GitHub)."
+                    ]
+                    : [
+                        "対象ファイル：最新コード（HEAD）・過去すべての Git コミット履歴・.env 系認証ファイル",
+                        "検査内容：Gitleaks + TruffleHog（800+ ルール）による API キー・秘密鍵・トークンのマスク検知（公開キーは自動除外）",
+                        "削除後の Git 履歴残存を自動判定し、AWS / OpenAI / GitHub の実失効確認にも対応します。"
+                    ],
+                helpPrivacy: english
+                    ? "Privacy: Scanning is strictly local (no verification calls unless you explicitly click live revocation check)."
+                    : "通信：検知スキャンは完全ローカル実行（失効確認ボタンを押したときのみ該当 API へ照会）。",
                 actionLabel: english ? "Update Tools" : "ツール更新",
                 actionBusy: updatingAuditTarget == "secrets",
                 onOpen: {
@@ -6037,6 +6083,7 @@ struct MainContentView: View {
             }
 
             liveEngineCard(
+                id: "sast",
                 title: english ? "SAST, IaC & GitHub Actions" : "コード・IaC・GitHub Actions 監査",
                 active: sastCiTools.active,
                 statusText: sastCiTools.text,
@@ -6047,6 +6094,20 @@ struct MainContentView: View {
                 symbol: "magnifyingglass.circle.fill",
                 tint: SemanticColors.tierColor("P2"),
                 tierCounts: engineFindingCounts["sast"],
+                helpBullets: english
+                    ? [
+                        "Targets: Application code (TS/JS/Python/Go), Terraform, Dockerfiles, and .github/workflows/*.yml.",
+                        "Checks: Semgrep (SQLi, context-aware XSS/dangerouslySetInnerHTML), Ruff (Python SAST), Hadolint (Dockerfile), zizmor & actionlint (GitHub Actions injection & excessive permissions), plus CORS / Next.js config audits.",
+                        "Feeds directly into each repository's Risk Score (0–100) and BLOCK / WARN / PASS release gate."
+                    ]
+                    : [
+                        "対象ファイル：アプリコード（TS/JS/Python/Go 等）・Terraform / Dockerfile・.github/workflows/*.yml",
+                        "検査内容：Semgrep（SQLi・文脈判定付き XSS）・Ruff（Python SAST）・Hadolint（Dockerfile）・zizmor / actionlint（Actions インジェクション・過剰権限）・CORS / Next.js 設定監査",
+                        "検出結果は各リポジトリのリスクスコア（0–100）および BLOCK / WARN ゲートに反映されます。"
+                    ],
+                helpPrivacy: english
+                    ? "Privacy: All static analyzers run locally with telemetry disabled (--metrics=off)."
+                    : "通信：静的解析ツールはすべてローカル実行（Semgrep のテレメトリも無効化済み）。",
                 actionLabel: english ? "Update Tools" : "ツール更新",
                 actionBusy: updatingAuditTarget == "sast",
                 onOpen: {
@@ -6063,6 +6124,7 @@ struct MainContentView: View {
     }
 
     private func liveEngineCard(
+        id: String,
         title: String,
         active: Bool,
         statusText: String,
@@ -6071,6 +6133,8 @@ struct MainContentView: View {
         symbol: String,
         tint: Color,
         tierCounts: [String: Int]? = nil,
+        helpBullets: [String] = [],
+        helpPrivacy: String = "",
         actionLabel: String? = nil,
         actionBusy: Bool = false,
         onOpen: (() -> Void)? = nil,
@@ -6083,13 +6147,68 @@ struct MainContentView: View {
         let totalFound = p0c + p1c + p2c + p3c
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: symbol)
                     .font(.subheadline)
                     .foregroundStyle(tint)
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                if !helpBullets.isEmpty {
+                    Button {
+                        selectedEngineInfoId = (selectedEngineInfoId == id) ? nil : id
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(english ? "What does this engine check?" : "このエンジンが何を調べているか表示")
+                    .popover(
+                        isPresented: Binding(
+                            get: { selectedEngineInfoId == id },
+                            set: { if !$0 && selectedEngineInfoId == id { selectedEngineInfoId = nil } }
+                        ),
+                        arrowEdge: .bottom
+                    ) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: symbol)
+                                    .foregroundStyle(tint)
+                                Text(title)
+                                    .font(.caption.bold())
+                            }
+                            Divider()
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(helpBullets.enumerated()), id: \.offset) { _, line in
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Text("•")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(tint)
+                                        Text(line)
+                                            .font(.caption)
+                                            .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                            if !helpPrivacy.isEmpty {
+                                Divider()
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: "lock.shield.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(SemanticColors.role("successText"))
+                                    Text(helpPrivacy)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(width: 360)
+                    }
+                }
                 Spacer(minLength: 4)
                 HStack(spacing: 4) {
                     Circle()
