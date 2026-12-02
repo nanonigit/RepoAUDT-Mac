@@ -717,7 +717,7 @@ def _probe_cli_version(binary: str, flag: str = "--version") -> Optional[str]:
             env=env,
         )
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-        m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", out)
+        m = re.search(r"\bv?(\d+\.\d+(?:\.\d+)?)\b", out)
         return m.group(1) if m else "installed"
     except Exception:
         return "installed"
@@ -1047,12 +1047,12 @@ def update_audit_databases(target: str = "trivy") -> Dict[str, Any]:
             except Exception as exc:
                 messages.append(f"Nuclei 更新エラー: {exc}")
 
-    if tgt == "secrets":
+    if tgt in ("secrets", "all"):
         ok_s, msg_s = _upgrade_brew_formulae(["gitleaks", "trufflehog"])
         any_ok = any_ok or ok_s
         messages.append(msg_s)
 
-    if tgt == "sast":
+    if tgt in ("sast", "all"):
         ok_a, msg_a = _upgrade_brew_formulae(["semgrep", "ruff", "hadolint", "zizmor", "actionlint"])
         any_ok = any_ok or ok_a
         messages.append(msg_a)

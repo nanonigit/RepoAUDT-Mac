@@ -2094,7 +2094,7 @@ struct MainContentView: View {
                                                         Text(english ? "Updating…" : "更新中…")
                                                     }
                                                 } else {
-                                                    Label(english ? "Update Feeds & DB" : "フィード・DBを一括更新", systemImage: "arrow.clockwise")
+                                                    Label(english ? "Update All" : "すべて一括更新", systemImage: "arrow.clockwise")
                                                         .lineLimit(1)
                                                         .foregroundStyle(.primary)
                                                 }
@@ -6125,7 +6125,7 @@ struct MainContentView: View {
                     ? "Privacy: Scanning is strictly local (no verification calls unless you explicitly click live revocation check)."
                     : "通信：検知スキャンは完全ローカル実行（失効確認ボタンを押したときのみ該当 API へ照会）。",
                 actionLabel: english ? "Update Tools" : "ツール更新",
-                actionBusy: updatingAuditTarget == "secrets",
+                actionBusy: updatingAuditTarget == "secrets" || updatingAuditTarget == "all",
                 onOpen: {
                     openDrilldown(
                         tier: nil,
@@ -6164,7 +6164,7 @@ struct MainContentView: View {
                     ? "Privacy: All static analyzers run locally with telemetry disabled (--metrics=off)."
                     : "通信：静的解析ツールはすべてローカル実行（Semgrep / Checkov のテレメトリも無効化済み）。",
                 actionLabel: english ? "Update Tools" : "ツール更新",
-                actionBusy: updatingAuditTarget == "sast",
+                actionBusy: updatingAuditTarget == "sast" || updatingAuditTarget == "all",
                 onOpen: {
                     openDrilldown(
                         tier: nil,
