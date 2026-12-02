@@ -1320,11 +1320,27 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
                 trivy_iac_locs.setdefault((fp.lstrip("./"), rid), []).append(int(ln_s))
 
     combined_sast = secret_findings + runtime_findings + source_findings + ext_sast_findings + extended_findings + sast_findings
+    # Collect workflow files already flagged for P1/high template-injection so actionlint's
+    # `expression` ("is potentially untrusted") does not double-count the same workflow as P3.
+    wf_template_inj_files = set()
+    for item in combined_sast:
+        rid_c = str(item.get("rule_id") or "").lower()
+        title_c = str(item.get("title") or "")
+        if rid_c == "template-injection" or "シェルインジェクションリスク" in title_c:
+            loc_c = str(item.get("file") or "").split(" (", 1)[0]
+            fp_c = loc_c.rsplit(":", 1)[0].lstrip("./") if ":" in loc_c else loc_c.lstrip("./")
+            if fp_c:
+                wf_template_inj_files.add(fp_c)
+
     deduped_sast: List[Dict[str, Any]] = []
     seen_sast_locs = set()
     for item in combined_sast:
         loc = str(item.get("file") or "").split(" (", 1)[0]
         rid = str(item.get("rule_id") or "").lower()
+        if rid == "actionlint-expression" and "is potentially untrusted" in str(item.get("desc") or "").lower():
+            fp_al = loc.rsplit(":", 1)[0].lstrip("./") if ":" in loc else loc.lstrip("./")
+            if fp_al in wf_template_inj_files:
+                continue
         if str(item.get("scanner") or "").lower() == "checkov" and rid in _checkov_to_trivy_equiv and ":" in loc:
             fp, ln_s = loc.rsplit(":", 1)
             if ln_s.isdigit():

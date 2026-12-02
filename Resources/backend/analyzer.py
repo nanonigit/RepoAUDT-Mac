@@ -1121,20 +1121,6 @@ def run_coderabbit_static_audit(
             action_items.append(item)
             findings.append({**item, "line": "NSAppTransportSecurity"})
 
-    if not (repo_dir / ".coderabbit.yaml").exists() and len(action_items) == 0:
-        target_node = components[0]["name"] if components else repo_name
-        item = {
-            "severity": "low",
-            "title": "CodeRabbit AI 自動レビュー設定 (.coderabbit.yaml) の導入推奨",
-            "file": f".coderabbit.yaml (Target: {target_node})",
-            "target_node": target_node,
-            "desc": "リポジトリ直下に `.coderabbit.yaml` が未配置です。PR作成時の日本語AIコードレビュー・セキュリティ監査を自動化するため設定ファイルの追加を推奨します。",
-            "diff": "+ language: ja-JP\n+ reviews:\n+   profile: assertive\n+   high_level_summary: true",
-            "fix_cmd": "cat << 'EOF' > .coderabbit.yaml\nlanguage: ja-JP\nreviews:\n  profile: assertive\nEOF",
-        }
-        action_items.append(item)
-        findings.append({**item, "line": "Root Config"})
-
     walkthrough = [
         {
             "title": c["name"],
@@ -1459,7 +1445,7 @@ def analyze_checkout(
         coderabbit.get("findings") or []
     )
     if runtime_inventory:
-        coderabbit["action_items"].insert(0, runtime_inventory)
+        coderabbit["runtime_inventory"] = runtime_inventory
     authorization_findings, authorization_scope = authorization_audit.scan_authorization(
         repo_dir, revision,
         lambda path: next((item["name"] for item in components

@@ -851,6 +851,6 @@ def scan_runtime_patches(root, match_component):
                 hit for name in advisory["symbols"] for hit in candidates.get(name, [])
             ][:8]
         findings.append(issue_for(item, advisory, match_component))
-    if evidence:
-        findings.insert(0, inventory_finding(result))
+    # Keep component inventory in `result["evidence"]` metadata only; do not emit
+    # an informational non-vulnerability card into security findings.
     return findings, result
