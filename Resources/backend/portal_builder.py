@@ -8724,7 +8724,13 @@ def build_portal_html(data, is_shareable=False):
         if (canvasContainer) canvasContainer.style.display = 'none';
         if (crView) crView.style.display = 'block';
         if (selectedDiagram) renderRepoSummaryHero(selectedDiagram);
-        renderCodeRabbitView();
+        const curItem = selectedDiagram;
+        const crSig = curItem
+          ? `${curItem.id || curItem.repo || ''}|${curItem.analyzed_at || ''}|${curItem.updatedAt || ''}|${(curItem.coderabbit && Array.isArray(curItem.coderabbit.findings) ? curItem.coderabbit.findings.length : 0)}|${currentLang}`
+          : '';
+        if (!(crSig && window.__repoaudtLastRenderedCrSig === crSig && crView && crView.querySelector('.workspace-audit'))) {
+          renderCodeRabbitView();
+        }
       }
       updateHeaderBreadcrumbs();
       if (typeof publishNativeWorkspace === 'function') publishNativeWorkspace(mode);
@@ -8766,6 +8772,11 @@ def build_portal_html(data, is_shareable=False):
         return;
       }
       const repo = selectedDiagram;
+      const curRepoId = String(repo.id || repo.repo || '');
+      const sameRepoRender = window.__repoaudtLastRenderedCrRepoId === curRepoId;
+      const prevScrollTop = sameRepoRender ? (view.scrollTop || 0) : 0;
+      const prevMainScrollTop = sameRepoRender && view.parentElement ? (view.parentElement.scrollTop || 0) : 0;
+      window.__repoaudtLastRenderedCrRepoId = curRepoId;
       window.__repoaudtLastRenderedCrSig = `${repo.id || repo.repo || ''}|${repo.analyzed_at || ''}|${repo.updatedAt || ''}|${(repo.coderabbit && Array.isArray(repo.coderabbit.findings) ? repo.coderabbit.findings.length : 0)}|${currentLang}`;
       const rawIssues = getWorkspaceIssues(repo);
       const findingSortOrder = safeStorageGet('repoaudt_finding_sort', 'severityDesc');
@@ -9423,6 +9434,14 @@ def build_portal_html(data, is_shareable=False):
             </aside>`;
           })() : ''}
         </section>`;
+      if (sameRepoRender && (prevScrollTop > 0 || prevMainScrollTop > 0)) {
+        view.scrollTop = prevScrollTop;
+        if (view.parentElement && prevMainScrollTop > 0) view.parentElement.scrollTop = prevMainScrollTop;
+        requestAnimationFrame(() => {
+          view.scrollTop = prevScrollTop;
+          if (view.parentElement && prevMainScrollTop > 0) view.parentElement.scrollTop = prevMainScrollTop;
+        });
+      }
       for (const btBtn of view.querySelectorAll('[data-batch-tier]')) {
         btBtn.addEventListener('click', () => {
           const nextT = btBtn.dataset.batchTier || '';

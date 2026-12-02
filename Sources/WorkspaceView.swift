@@ -255,6 +255,7 @@ struct MainContentView: View {
     @State private var remediationTrackerPageIndex = 0
     @State private var remediationTrackerTab = "pending"
     @State private var remediationTrackerTierFilter = "ALL"
+    @State private var drilldownSubTierFilter = "ALL"
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -653,12 +654,26 @@ struct MainContentView: View {
             .toolbar {
                 if page != .dashboard {
                     ToolbarItem(placement: .navigation) {
+                        let backToAuditList = (page == .audit && hasSelectedRepository)
                         Button {
-                            showPage(.dashboard)
+                            if backToAuditList {
+                                selection = [WorkspacePage.audit.rawValue]
+                            } else {
+                                showPage(.dashboard)
+                            }
                         } label: {
-                            Label(english ? "Dashboard" : "ダッシュボードへ戻る", systemImage: "chevron.left")
+                            Label(
+                                backToAuditList
+                                    ? (english ? "Audit Results" : "監査結果一覧へ戻る")
+                                    : (english ? "Dashboard" : "ダッシュボードへ戻る"),
+                                systemImage: "chevron.left"
+                            )
                         }
-                        .help(english ? "Back to Dashboard" : "ダッシュボードへ戻る")
+                        .help(
+                            backToAuditList
+                                ? (english ? "Back to Audit Results list" : "監査結果一覧へ戻る")
+                                : (english ? "Back to Dashboard" : "ダッシュボードへ戻る")
+                        )
                     }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -747,11 +762,18 @@ struct MainContentView: View {
             Task { await refreshAspmPortfolio() }
         }
         .sheet(item: $drilldownFilter) { filter in
-            let filteredItems = filteredDrilldownItems(drilldownItems)
+            let tierScopedItems = (filter.tier == nil && drilldownSubTierFilter != "ALL")
+                ? drilldownItems.filter { $0.tier.uppercased() == drilldownSubTierFilter }
+                : drilldownItems
+            let filteredItems = filteredDrilldownItems(tierScopedItems)
             let groups = groupedDrilldownItems(filteredItems)
             let resolvedRecords: [RemediationRequestRecord] = remediationRequests.values
                 .filter { rec in
-                    rec.status == "resolved" && (filter.tier == nil || rec.tier.uppercased() == filter.tier?.uppercased())
+                    guard rec.status == "resolved" else { return false }
+                    if let t = filter.tier {
+                        return rec.tier.uppercased() == t.uppercased()
+                    }
+                    return drilldownSubTierFilter == "ALL" || rec.tier.uppercased() == drilldownSubTierFilter
                 }
                 .sorted { lhs, rhs in
                     if !lhs.indexCode.isEmpty && !rhs.indexCode.isEmpty && lhs.indexCode != rhs.indexCode {
@@ -843,7 +865,7 @@ struct MainContentView: View {
                             .controlSize(.small)
                             .disabled(resolvedRecords.isEmpty)
                         } else {
-                            let unrequestedItems = drilldownItems.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
+                            let unrequestedItems = tierScopedItems.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
                             let unrequestedGroups = groupedDrilldownItems(unrequestedItems)
                             Menu {
                                 Button {
@@ -902,6 +924,43 @@ struct MainContentView: View {
                             .controlSize(.small)
                             .disabled(groups.isEmpty && unrequestedItems.isEmpty)
                         }
+                    }
+                }
+                if filter.tier == nil && !drilldownItems.isEmpty {
+                    let subTiers = ["P0", "P1", "P2", "P3"]
+                    HStack(spacing: 6) {
+                        let allSel = drilldownSubTierFilter == "ALL"
+                        Button {
+                            drilldownSubTierFilter = "ALL"
+                        } label: {
+                            Text(english ? "All (\(drilldownItems.count))" : "すべて (\(drilldownItems.count))")
+                                .font(.caption.monospacedDigit().weight(allSel ? .bold : .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(allSel ? Color.accentColor.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
+                                .overlay(Capsule().stroke(allSel ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: 1))
+                                .foregroundStyle(allSel ? Color.accentColor : .secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(subTiers, id: \.self) { t in
+                            let cnt = drilldownItems.filter { $0.tier.uppercased() == t }.count
+                            let isSel = drilldownSubTierFilter == t
+                            let tint = SemanticColors.tierColor(t)
+                            Button {
+                                drilldownSubTierFilter = t
+                            } label: {
+                                Text("\(t) (\(cnt))")
+                                    .font(.caption.monospacedDigit().weight(isSel ? .bold : .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(isSel ? tint.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
+                                    .overlay(Capsule().stroke(isSel ? tint : Color.secondary.opacity(0.25), lineWidth: 1))
+                                    .foregroundStyle(isSel ? tint : (cnt > 0 ? tint.opacity(0.85) : .secondary.opacity(0.55)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
                     }
                 }
                 if !drilldownItems.isEmpty {
@@ -3504,10 +3563,7 @@ struct MainContentView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 Button {
-                    selection = ["repo:" + repo.id]
-                    coordinator.page = .audit
-                    coordinator.send("repository", value: repo.id)
-                    coordinator.send("page", value: WorkspacePage.audit.command)
+                    openDrilldown(tier: nil, diagramId: repo.id, title: repo.name)
                 } label: {
                     HStack(spacing: 12) {
                         if let aspm {
@@ -3529,14 +3585,7 @@ struct MainContentView: View {
                             Image(systemName: "folder").font(.title3).foregroundStyle(.secondary)
                         }
                         VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text(repo.name).font(.body.weight(.medium)).lineLimit(1)
-                                if let aspm {
-                                    Text("Risk \(aspm.riskScore)")
-                                        .font(.caption2.monospacedDigit().weight(.semibold))
-                                        .foregroundStyle(riskScoreColor(aspm.riskScore))
-                                }
-                            }
+                            Text(repo.name).font(.body.weight(.medium)).lineLimit(1)
                             HStack(spacing: 6) {
                                 Text(repo.commit.isEmpty ? (english ? "Commit not recorded" : "コミット未記録") : String(repo.commit.prefix(10)))
                                 Text("·")
@@ -3586,10 +3635,7 @@ struct MainContentView: View {
                 }
 
                 Button {
-                    selection = ["repo:" + repo.id]
-                    coordinator.page = .audit
-                    coordinator.send("repository", value: repo.id)
-                    coordinator.send("page", value: WorkspacePage.audit.command)
+                    openDrilldown(tier: nil, diagramId: repo.id, title: repo.name)
                 } label: {
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
@@ -5748,6 +5794,7 @@ struct MainContentView: View {
     }
 
     private func openDrilldown(tier: String?, diagramId: String? = nil, engineGroup: String? = nil, title: String) {
+        drilldownSubTierFilter = "ALL"
         drilldownFilter = DashboardDrilldownFilter(tier: tier, title: title)
         loadingDrilldown = true
         drilldownItems = []
