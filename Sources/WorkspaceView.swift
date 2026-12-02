@@ -882,17 +882,6 @@ struct MainContentView: View {
                         }
                     }
                 }
-                if let notice = drilldownCopyNotice {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                        Text(notice)
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(SemanticColors.role("successText"))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(SemanticColors.role("successText").opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                }
                 if !drilldownItems.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "paperplane")
@@ -1292,6 +1281,25 @@ struct MainContentView: View {
             }
             .padding(20)
             .frame(minWidth: 820, minHeight: 520)
+            .overlay(alignment: .bottom) {
+                if let notice = drilldownCopyNotice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                        Text(notice)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(SemanticColors.role("successText"))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(SemanticColors.role("successText").opacity(0.45), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+                    .padding(.bottom, 16)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.18), value: drilldownCopyNotice)
             .confirmationDialog(
                 pendingUnmarkItems.count > 1
                     ? (english
