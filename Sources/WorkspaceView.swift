@@ -1924,9 +1924,6 @@ struct MainContentView: View {
 
                     case "details":
                         VStack(alignment: .leading, spacing: 12) {
-                            let pendingRevocations = revocationChecks.filter { !$0.revokedConfirmed }.count
-                            let remediationBadgeCount = remediationRequestedCount + pendingRevocations
-
                             let latestCommitShortTime: String = {
                                 var latest = ""
                                 for r in allRepos {
@@ -1941,14 +1938,7 @@ struct MainContentView: View {
                                 }
                                 return latest
                             }()
-                            let remediationBadgeText: String = {
-                                if remediationRequestedCount > 0 && pendingRevocations > 0 {
-                                    return "\(remediationRequestedCount) + \(pendingRevocations)"
-                                }
-                                if remediationRequestedCount > 0 { return "\(remediationRequestedCount)" }
-                                if pendingRevocations > 0 { return "\(pendingRevocations)" }
-                                return ""
-                            }()
+                            let remediationBadgeText = remediationRequestedCount > 0 ? "\(remediationRequestedCount)" : ""
                             let latestDbUpdateShortTime: String = {
                                 let candidates = [vulnDbFeedAt, vulnDbTrivyAt, engineYaraUpdatedAt].filter { !$0.isEmpty }
                                 guard let latest = candidates.max() else { return "" }
@@ -1983,7 +1973,7 @@ struct MainContentView: View {
                                     title: english ? "Remediation" : "修正依頼管理",
                                     symbol: "paperplane.circle.fill",
                                     badge: remediationBadgeText,
-                                    alert: remediationBadgeCount > 0
+                                    alert: remediationRequestedCount > 0
                                 ),
                                 (
                                     id: "threat",
