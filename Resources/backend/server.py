@@ -825,11 +825,94 @@ def _upgrade_brew_formulae(formulae: List[str]) -> Tuple[bool, str]:
         return False, f"更新エラー: {exc}"
 
 
+def _classify_finding_engine_group(item: Dict[str, Any]) -> str:
+    """Map an audit finding to one of the 4 Dashboard engine cards: sca, malware, secrets, sast."""
+    scanner = str(item.get("scanner") or "").strip().lower()
+    rule_id = str(item.get("rule_id") or "").strip().lower()
+    title = str(item.get("title") or "").lower()
+    cat = str(item.get("category") or "").strip().lower()
+
+    if (
+        scanner in ("yara", "ai-backdoor-audit")
+        or item.get("is_malware")
+        or "yara" in rule_id
+        or rule_id in ("trojan-source-bidi-override", "invisible-unicode-tag-smuggling", "zero-width-obfuscation", "ai-rules-file-backdoor")
+        or "[yara]" in title
+        or "隠し文字" in title
+        or "バックドア" in title
+        or "trojan source" in title
+    ):
+        if "マルウェアパッケージ" in title or "mal-" in title or "mal-" in rule_id:
+            return "sca"
+        return "malware"
+
+    if (
+        scanner in ("gitleaks", "gitleaks-git", "trufflehog", "secret-scan")
+        or cat == "secrets"
+        or "シークレット" in title
+        or "gitleaks" in title
+        or "trufflehog" in title
+        or "環境設定ファイルコミット" in title
+        or "exposed credential" in title
+    ):
+        return "secrets"
+
+    if (
+        scanner in ("osv", "osv-deps", "trivy-vuln", "trivy-license", "deps", "eol")
+        or (scanner == "trivy" and cat not in ("iac", "misconfig"))
+        or "[osv" in title
+        or "依存関係" in title
+        or "ライセンス" in title
+        or "cve-" in title
+        or "ghsa-" in title
+        or "mal-" in title
+        or "eol" in title
+    ):
+        return "sca"
+
+    return "sast"
+
+
+def _collect_engine_finding_counts() -> Dict[str, Dict[str, int]]:
+    counts: Dict[str, Dict[str, int]] = {
+        g: {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+        for g in ("sca", "malware", "secrets", "sast")
+    }
+    try:
+        st = analyzer.load_saved_analyses()
+        diagrams = st.get("diagrams") if isinstance(st, dict) else []
+        for d in diagrams or []:
+            if not isinstance(d, dict) or d.get("is_root"):
+                continue
+            cr = d.get("coderabbit") if isinstance(d.get("coderabbit"), dict) else {}
+            actions = cr.get("action_items") if isinstance(cr.get("action_items"), list) else []
+            seen: set = set()
+            for it in actions:
+                if not isinstance(it, dict) or it.get("suppressed"):
+                    continue
+                t_str = str(it.get("title") or "")
+                f_str = str(it.get("file") or "").split(" (Target:")[0]
+                dedup = (t_str, f_str)
+                if dedup in seen:
+                    continue
+                seen.add(dedup)
+                tier = str(it.get("priority_tier") or "P2").upper()
+                if tier not in ("P0", "P1", "P2", "P3"):
+                    tier = "P2"
+                grp = _classify_finding_engine_group(it)
+                counts[grp][tier] += 1
+    except Exception:
+        pass
+    return counts
+
+
 def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
     now_ts = time.time()
     with _ENGINE_STATUS_LOCK:
         if not force and _ENGINE_STATUS_CACHE["data"] is not None and (now_ts - _ENGINE_STATUS_CACHE["ts"]) < 300:
-            return _ENGINE_STATUS_CACHE["data"]
+            cached = dict(_ENGINE_STATUS_CACHE["data"])
+            cached["finding_counts"] = _collect_engine_finding_counts()
+            return cached
 
     specs = (
         ("trivy", "--version"),
@@ -878,6 +961,7 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
         "trivy_db_at": trivy_db_at,
         "yara_rule_count": yara_info["rule_count"],
         "yara_updated_at": yara_info["updated_at"],
+        "finding_counts": _collect_engine_finding_counts(),
         "ai": {
             "active_provider": active_p,
             "secondary_provider": sec_p,

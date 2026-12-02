@@ -193,6 +193,7 @@ struct MainContentView: View {
     @State private var vulnDbFeedCached = false
     @State private var vulnDbTrivyAt = ""
     @State private var engineToolVersions: [String: String] = [:]
+    @State private var engineFindingCounts: [String: [String: Int]] = [:]
     @State private var engineAiSummary = ""
     @State private var engineYaraRuleCount = 5
     @State private var engineYaraUpdatedAt = ""
@@ -5540,7 +5541,38 @@ struct MainContentView: View {
         }
     }
 
-    private func openDrilldown(tier: String?, diagramId: String? = nil, title: String) {
+    private func findingEngineGroup(for it: [String: Any]) -> String {
+        let scanner = ((it["scanner"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ruleId = ((it["rule_id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let title = ((it["title"] as? String) ?? "").lowercased()
+        let cat = ((it["category"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isMalware = (it["is_malware"] as? Bool) == true
+
+        if scanner == "yara" || scanner == "ai-backdoor-audit" || isMalware
+            || ruleId.contains("yara")
+            || ["trojan-source-bidi-override", "invisible-unicode-tag-smuggling", "zero-width-obfuscation", "ai-rules-file-backdoor"].contains(ruleId)
+            || title.contains("[yara]") || title.contains("隠し文字") || title.contains("バックドア") || title.contains("trojan source") {
+            if title.contains("マルウェアパッケージ") || title.contains("mal-") || ruleId.contains("mal-") {
+                return "sca"
+            }
+            return "malware"
+        }
+        if ["gitleaks", "gitleaks-git", "trufflehog", "secret-scan"].contains(scanner)
+            || cat == "secrets"
+            || title.contains("シークレット") || title.contains("gitleaks") || title.contains("trufflehog")
+            || title.contains("環境設定ファイルコミット") || title.contains("exposed credential") {
+            return "secrets"
+        }
+        if ["osv", "osv-deps", "trivy-vuln", "trivy-license", "deps", "eol"].contains(scanner)
+            || (scanner == "trivy" && cat != "iac" && cat != "misconfig")
+            || title.contains("[osv") || title.contains("依存関係") || title.contains("ライセンス")
+            || title.contains("cve-") || title.contains("ghsa-") || title.contains("mal-") || title.contains("eol") {
+            return "sca"
+        }
+        return "sast"
+    }
+
+    private func openDrilldown(tier: String?, diagramId: String? = nil, engineGroup: String? = nil, title: String) {
         drilldownFilter = DashboardDrilldownFilter(tier: tier, title: title)
         loadingDrilldown = true
         drilldownItems = []
@@ -5559,6 +5591,7 @@ struct MainContentView: View {
                 var seen = Set<String>()
                 for it in actions {
                     if (it["suppressed"] as? Bool) == true { continue }
+                    if let targetEngine = engineGroup, findingEngineGroup(for: it) != targetEngine { continue }
                     let t = ((it["priority_tier"] as? String) ?? "P2").uppercased()
                     if let filterTier = tier {
                         if filterTier == "HIGH_CRIT" {
@@ -5939,8 +5972,16 @@ struct MainContentView: View {
                     : "既知 CVE（KEV/EPSS）・悪性パッケージ（MAL-*）・EOL・ライセンス違反を検出し SBOM を出力。",
                 symbol: "shippingbox.fill",
                 tint: SemanticColors.tierColor("P1"),
+                tierCounts: engineFindingCounts["sca"],
                 actionLabel: english ? "Update DB" : "DB更新",
-                actionBusy: updatingAuditTarget == "trivy" || updatingAuditTarget == "all"
+                actionBusy: updatingAuditTarget == "trivy" || updatingAuditTarget == "all",
+                onOpen: {
+                    openDrilldown(
+                        tier: nil,
+                        engineGroup: "sca",
+                        title: english ? "Dependencies & Supply Chain Findings (OSV + Trivy)" : "依存関係・サプライチェーン検出一覧（OSV + Trivy）"
+                    )
+                }
             ) {
                 Task { await updateAuditEngine(target: "trivy") }
             }
@@ -5957,8 +5998,16 @@ struct MainContentView: View {
                     : "YARA（WebShell・マイナー・リバースシェル・Stealer）、隠し Unicode、AI ルールファイルバックドアを P0 検知。",
                 symbol: "ant.fill",
                 tint: SemanticColors.tierColor("P0"),
+                tierCounts: engineFindingCounts["malware"],
                 actionLabel: english ? "Update Rules" : "ルール更新",
-                actionBusy: updatingAuditTarget == "yara" || updatingAuditTarget == "all"
+                actionBusy: updatingAuditTarget == "yara" || updatingAuditTarget == "all",
+                onOpen: {
+                    openDrilldown(
+                        tier: nil,
+                        engineGroup: "malware",
+                        title: english ? "Local Malware & AI Backdoor Findings (YARA)" : "ローカルマルウェア・AI バックドア検出一覧（YARA）"
+                    )
+                }
             ) {
                 Task { await updateAuditEngine(target: "yara") }
             }
@@ -5973,8 +6022,16 @@ struct MainContentView: View {
                     : "HEAD＋過去履歴の鍵露出をマスク検出し、履歴残存の自動判定と AWS/OpenAI/GitHub 失効確認に対応。",
                 symbol: "key.fill",
                 tint: SemanticColors.role("actionText"),
+                tierCounts: engineFindingCounts["secrets"],
                 actionLabel: english ? "Update Tools" : "ツール更新",
-                actionBusy: updatingAuditTarget == "secrets"
+                actionBusy: updatingAuditTarget == "secrets",
+                onOpen: {
+                    openDrilldown(
+                        tier: nil,
+                        engineGroup: "secrets",
+                        title: english ? "Secrets & Git History Findings (Gitleaks + TruffleHog)" : "シークレット・Git 履歴検出一覧（Gitleaks / TruffleHog）"
+                    )
+                }
             ) {
                 Task { await updateAuditEngine(target: "secrets") }
             }
@@ -5989,8 +6046,16 @@ struct MainContentView: View {
                     : "SQLi/XSS・CORS・Next.js・Terraform/Dockerfile・Actions 権限/インジェクションと BLOCK/WARN ゲートを評価。",
                 symbol: "magnifyingglass.circle.fill",
                 tint: SemanticColors.tierColor("P2"),
+                tierCounts: engineFindingCounts["sast"],
                 actionLabel: english ? "Update Tools" : "ツール更新",
-                actionBusy: updatingAuditTarget == "sast"
+                actionBusy: updatingAuditTarget == "sast",
+                onOpen: {
+                    openDrilldown(
+                        tier: nil,
+                        engineGroup: "sast",
+                        title: english ? "SAST, IaC & GitHub Actions Findings" : "コード・IaC・GitHub Actions 検出一覧"
+                    )
+                }
             ) {
                 Task { await updateAuditEngine(target: "sast") }
             }
@@ -6005,11 +6070,19 @@ struct MainContentView: View {
         summary: String,
         symbol: String,
         tint: Color,
+        tierCounts: [String: Int]? = nil,
         actionLabel: String? = nil,
         actionBusy: Bool = false,
+        onOpen: (() -> Void)? = nil,
         action: (() -> Void)? = nil
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let p0c = tierCounts?["P0"] ?? 0
+        let p1c = tierCounts?["P1"] ?? 0
+        let p2c = tierCounts?["P2"] ?? 0
+        let p3c = tierCounts?["P3"] ?? 0
+        let totalFound = p0c + p1c + p2c + p3c
+
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
                     .font(.subheadline)
@@ -6041,21 +6114,62 @@ struct MainContentView: View {
                     .disabled(actionBusy || !backend.isReady)
                 }
             }
-            HStack(spacing: 6) {
-                Text(statusText)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .lineLimit(1)
-                Text("·").foregroundStyle(.tertiary)
-                Text(freshnessText)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            Button {
+                onOpen?()
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(statusText)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .lineLimit(1)
+                        Text("·").foregroundStyle(.tertiary)
+                        Text(freshnessText)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    HStack(spacing: 6) {
+                        if totalFound == 0 {
+                            Label(english ? "0 findings (Clean)" : "0件（クリーン）", systemImage: "checkmark.circle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(SemanticColors.role("successText"))
+                        } else {
+                            ForEach([("P0", p0c), ("P1", p1c), ("P2", p2c), ("P3", p3c)], id: \.0) { tier, cnt in
+                                if cnt > 0 {
+                                    let col = SemanticColors.tierColor(tier)
+                                    Text("\(tier): \(cnt)")
+                                        .font(.caption2.monospacedDigit().bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(col.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(col)
+                                }
+                            }
+                        }
+                        Spacer()
+                        if onOpen != nil {
+                            HStack(spacing: 2) {
+                                Text(english ? "Inspect" : "内訳を見る")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .contentShape(Rectangle())
             }
-            Text(summary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            .buttonStyle(.plain)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -6091,8 +6205,10 @@ struct MainContentView: View {
             let trivyAt = (json["trivy_db_at"] as? String) ?? ""
             let yaraCount = (json["yara_rule_count"] as? Int) ?? 5
             let yaraAt = (json["yara_updated_at"] as? String) ?? ""
+            let fCounts = (json["finding_counts"] as? [String: [String: Int]]) ?? [:]
             await MainActor.run {
                 engineToolVersions = versions
+                engineFindingCounts = fCounts
                 engineAiSummary = aiDesc
                 engineYaraRuleCount = yaraCount
                 engineYaraUpdatedAt = yaraAt
