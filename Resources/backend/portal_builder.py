@@ -7172,6 +7172,11 @@ def build_portal_html(data, is_shareable=False):
       } else if (currentViewMode === 'coderabbit') {
         const overlay = document.getElementById('visual-cards-overlay');
         if (overlay) overlay.style.display = 'none';
+        const crSig = `${item.id || item.repo || ''}|${item.analyzed_at || ''}|${item.updatedAt || ''}|${(item.coderabbit && Array.isArray(item.coderabbit.findings) ? item.coderabbit.findings.length : 0)}|${currentLang}`;
+        const crViewEl = document.getElementById('coderabbit-view');
+        if (window.__repoaudtLastRenderedCrSig === crSig && crViewEl && crViewEl.querySelector('.workspace-audit')) {
+          return;
+        }
         renderCodeRabbitView();
         return;
       }
@@ -8761,6 +8766,7 @@ def build_portal_html(data, is_shareable=False):
         return;
       }
       const repo = selectedDiagram;
+      window.__repoaudtLastRenderedCrSig = `${repo.id || repo.repo || ''}|${repo.analyzed_at || ''}|${repo.updatedAt || ''}|${(repo.coderabbit && Array.isArray(repo.coderabbit.findings) ? repo.coderabbit.findings.length : 0)}|${currentLang}`;
       const rawIssues = getWorkspaceIssues(repo);
       const findingSortOrder = safeStorageGet('repoaudt_finding_sort', 'severityDesc');
       const severityScore = sev => {
@@ -9732,11 +9738,9 @@ def build_portal_html(data, is_shareable=False):
           }
         });
       }
-      (async () => {
+      const applyAspmToView = (aspm) => {
+        if (!aspm || typeof aspm !== 'object') return;
         try {
-          const resp = await fetch('/api/aspm');
-          if (!resp.ok) return;
-          const aspm = await resp.json();
           const reposList = Array.isArray(aspm.repos) ? aspm.repos : [];
           const curEntry = reposList.find(r => (r.id && r.id === repo.id) || r.repo === repo.repo);
           const riskScoreHex = (s) => {
@@ -9876,7 +9880,27 @@ def build_portal_html(data, is_shareable=False):
             </div>${svgHtml}`;
           }
         } catch (_err) {}
-      })();
+      };
+      if (window.__repoaudtAspmCache) {
+        applyAspmToView(window.__repoaudtAspmCache);
+      }
+      const nowAspmMs = Date.now();
+      const lastAspmMs = Number(window.__repoaudtAspmFetchedAt || 0);
+      if (!window.__repoaudtAspmCache || (nowAspmMs - lastAspmMs) > 8000) {
+        window.__repoaudtAspmFetchedAt = nowAspmMs;
+        (async () => {
+          try {
+            const resp = await fetch('/api/aspm');
+            if (!resp.ok) return;
+            const aspm = await resp.json();
+            const rawStr = JSON.stringify(aspm);
+            const changed = rawStr !== window.__repoaudtAspmCacheRaw;
+            window.__repoaudtAspmCache = aspm;
+            window.__repoaudtAspmCacheRaw = rawStr;
+            if (changed) applyAspmToView(aspm);
+          } catch (_err) {}
+        })();
+      }
       for (const finding of view.querySelectorAll('.audit-issue')) {
         finding.addEventListener('toggle', () => {
           const button = finding.querySelector('[data-load-finding-source]');
