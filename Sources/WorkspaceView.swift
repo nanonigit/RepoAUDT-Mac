@@ -3200,13 +3200,15 @@ struct MainContentView: View {
         trendSeries: [Int] = [],
         isSelected: Bool = false,
         showReverify: Bool = true,
+        onReverify: (() -> Void)? = nil,
+        isReverifyingOverride: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         let effectiveAccent = count > 0 ? accent : Color.secondary
         let effectiveText = count > 0 ? textTint : Color.secondary
         let badgeTint = statusIsPositive ? SemanticColors.role("successText") : effectiveText
         let trendDelta: Int? = trendSeries.count >= 2 ? ((trendSeries.last ?? 0) - (trendSeries.first ?? 0)) : nil
-        let isReverifyingThis = reverifyingTier == tier
+        let isReverifyingThis = isReverifyingOverride || (onReverify == nil && reverifyingTier == tier)
         return HStack(spacing: 0) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(effectiveAccent)
@@ -3227,7 +3229,11 @@ struct MainContentView: View {
                     Spacer(minLength: 4)
                     if showReverify && count > 0 {
                         Button {
-                            Task { await reloadAndAnalyzeRepositories(force: true, tier: tier) }
+                            if let custom = onReverify {
+                                custom()
+                            } else {
+                                Task { await reloadAndAnalyzeRepositories(force: true, tier: tier) }
+                            }
                         } label: {
                             if isReverifyingThis {
                                 ProgressView().controlSize(.mini)
@@ -3691,6 +3697,24 @@ struct MainContentView: View {
 
             // 4 clickable P0-P3 KPI cards (identical design + mini sparkline as Dashboard)
             let repoTotal = max(1, p0Count + p1Count + p2Count + p3Count)
+            let requestedCountFor: (String) -> Int = { tier in
+                repoAuditItems.filter { $0.tier == tier && remediationRequests[$0.fingerprint]?.status == "requested" }.count
+            }
+            let tierStatusBadge: (String, Int) -> (String?, Bool) = { tier, total in
+                guard total > 0 else { return (nil, false) }
+                let req = requestedCountFor(tier)
+                if req >= total {
+                    return (english ? "✓ All requested" : "✓ 全件依頼済", true)
+                }
+                if req > 0 {
+                    return (english ? "\(req) requested" : "依頼済 \(req)件", false)
+                }
+                return (english ? "\(total) unrequested" : "未依頼 \(total)件", false)
+            }
+            let p0Badge = tierStatusBadge("P0", p0Count)
+            let p1Badge = tierStatusBadge("P1", p1Count)
+            let p2Badge = tierStatusBadge("P2", p2Count)
+            let p3Badge = tierStatusBadge("P3", p3Count)
             let repoHist = aspmHistory.filter { $0.repo == repo.name }
             let p0Series: [Int] = {
                 var arr = Array(repoHist.suffix(12).map(\.p0Count))
@@ -3723,14 +3747,16 @@ struct MainContentView: View {
                     count: p0Count,
                     sharePct: Double(p0Count) * 100.0 / Double(repoTotal),
                     subtitle: english ? "Secrets / Malware" : "シークレット漏洩 / マルウェア",
-                    statusBadge: p0Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P0" ? (english ? "Selected" : "選択中") : nil),
-                    statusIsPositive: p0Count == 0,
-                    symbol: "exclamationmark.octagon.fill",
-                    accent: SemanticColors.tierColor("P0"),
+                    statusBadge: p0Badge.0,
+                    statusIsPositive: p0Badge.1,
+                    symbol: "flame.fill",
+                    accent: SemanticColors.tierAccent("P0"),
                     textTint: SemanticColors.tierColor("P0"),
                     trendSeries: p0Series,
                     isSelected: repoAuditTierFilter == "P0",
-                    showReverify: false
+                    showReverify: true,
+                    onReverify: { Task { await rescanSingleRepository(repo) } },
+                    isReverifyingOverride: repoAuditRescanning
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P0" ? "ALL" : "P0"
                 }
@@ -3742,14 +3768,16 @@ struct MainContentView: View {
                     count: p1Count,
                     sharePct: Double(p1Count) * 100.0 / Double(repoTotal),
                     subtitle: english ? "KEV / RCE / Auth" : "KEV / RCE / 認証バイパス",
-                    statusBadge: p1Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P1" ? (english ? "Selected" : "選択中") : nil),
-                    statusIsPositive: p1Count == 0,
-                    symbol: "flame.fill",
-                    accent: SemanticColors.tierColor("P1"),
+                    statusBadge: p1Badge.0,
+                    statusIsPositive: p1Badge.1,
+                    symbol: "exclamationmark.triangle.fill",
+                    accent: SemanticColors.tierAccent("P1"),
                     textTint: SemanticColors.tierColor("P1"),
                     trendSeries: p1Series,
                     isSelected: repoAuditTierFilter == "P1",
-                    showReverify: false
+                    showReverify: true,
+                    onReverify: { Task { await rescanSingleRepository(repo) } },
+                    isReverifyingOverride: repoAuditRescanning
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P1" ? "ALL" : "P1"
                 }
@@ -3761,14 +3789,16 @@ struct MainContentView: View {
                     count: p2Count,
                     sharePct: Double(p2Count) * 100.0 / Double(repoTotal),
                     subtitle: english ? "CI/CD / IaC / EOL" : "CI/CD / IaC / EOL",
-                    statusBadge: p2Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P2" ? (english ? "Selected" : "選択中") : nil),
-                    statusIsPositive: p2Count == 0,
+                    statusBadge: p2Badge.0,
+                    statusIsPositive: p2Badge.1,
                     symbol: "wrench.and.screwdriver.fill",
-                    accent: SemanticColors.tierColor("P2"),
+                    accent: SemanticColors.tierAccent("P2"),
                     textTint: SemanticColors.tierColor("P2"),
                     trendSeries: p2Series,
                     isSelected: repoAuditTierFilter == "P2",
-                    showReverify: false
+                    showReverify: true,
+                    onReverify: { Task { await rescanSingleRepository(repo) } },
+                    isReverifyingOverride: repoAuditRescanning
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P2" ? "ALL" : "P2"
                 }
@@ -3780,14 +3810,16 @@ struct MainContentView: View {
                     count: p3Count,
                     sharePct: Double(p3Count) * 100.0 / Double(repoTotal),
                     subtitle: english ? "Dev Tools / Info" : "開発ツール / 情報",
-                    statusBadge: p3Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P3" ? (english ? "Selected" : "選択中") : nil),
-                    statusIsPositive: p3Count == 0,
+                    statusBadge: p3Badge.0,
+                    statusIsPositive: p3Badge.1,
                     symbol: "info.circle.fill",
-                    accent: SemanticColors.tierColor("P3"),
+                    accent: SemanticColors.tierAccent("P3"),
                     textTint: SemanticColors.tierColor("P3"),
                     trendSeries: p3Series,
                     isSelected: repoAuditTierFilter == "P3",
-                    showReverify: false
+                    showReverify: true,
+                    onReverify: { Task { await rescanSingleRepository(repo) } },
+                    isReverifyingOverride: repoAuditRescanning
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P3" ? "ALL" : "P3"
                 }
@@ -3816,12 +3848,13 @@ struct MainContentView: View {
                     .fixedSize()
                 }
 
-                TextField(english ? "Filter by title, file, CVE…" : "タイトル・ファイル・CVE で絞り込み…", text: $repoAuditSearch)
+                TextField(english ? "Filter…" : "絞り込み…", text: $repoAuditSearch)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
-                    .frame(minWidth: 150, maxWidth: 260)
+                    .frame(minWidth: 80, maxWidth: 200)
+                    .layoutPriority(-1)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 if isResolvedTab {
                     Button {
