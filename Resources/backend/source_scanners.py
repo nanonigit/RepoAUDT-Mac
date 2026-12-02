@@ -549,10 +549,22 @@ def _classify_react_dangerous_html(
 
 
 def _is_jsx_babel_script_false_positive(src_lines: List[str], line: int) -> bool:
-    """Detect Semgrep `var-in-script-tag` false positives on JSX `style={{...}}` inside `<script type="text/babel">`."""
+    """Detect Semgrep `var-in-script-tag` false positives:
+    1. JS/HTML comment lines containing example `{{...}}` placeholders (`/* ... */`, `// ...`, `<!-- ... -->`).
+    2. JSX inline object literals (`style={{...}}`, `={{...}}`) inside `<script type="text/babel">` / `<script type="text/jsx">`.
+    """
     if not src_lines or line < 1 or line > len(src_lines):
         return False
     target_line = src_lines[line - 1]
+    stripped = target_line.strip()
+    # 1. Pure comment lines or `{{...}}` only appearing inside a comment on the line
+    if stripped.startswith(("//", "/*", "*", "<!--")):
+        return True
+    no_block_comments = re.sub(r"/\*.*?\*/", "", target_line)
+    no_comments = re.sub(r"//.*$", "", no_block_comments)
+    if "{{" in target_line and "{{" not in no_comments:
+        return True
+    # 2. JSX object literals inside `<script type="text/babel">` / `<script type="text/jsx">`
     if "style={{" in target_line or "={{" in target_line:
         prefix_text = "\n".join(src_lines[max(0, line - 40) : line]).lower()
         if 'type="text/babel"' in prefix_text or "type='text/babel'" in prefix_text or 'type="text/jsx"' in prefix_text:
