@@ -1958,12 +1958,15 @@ struct MainContentView: View {
                                 return latest
                             }()
                             let threatTabBadge: String = {
+                                let upd = latestDbUpdateShortTime.isEmpty
+                                    ? ""
+                                    : (english ? "Updated: \(latestDbUpdateShortTime)" : "更新: \(latestDbUpdateShortTime)")
                                 if threatFeedMatchedCount > 0 {
-                                    return latestDbUpdateShortTime.isEmpty
+                                    return upd.isEmpty
                                         ? "\(threatFeedMatchedCount)"
-                                        : "\(threatFeedMatchedCount) · \(latestDbUpdateShortTime)"
+                                        : "\(threatFeedMatchedCount) · \(upd)"
                                 }
-                                return latestDbUpdateShortTime
+                                return upd
                             }()
                             let detailTabs: [(id: String, title: String, symbol: String, badge: String, alert: Bool)] = [
                                 (
@@ -1971,20 +1974,20 @@ struct MainContentView: View {
                                     title: english ? "Commit Monitor" : "コミット監視",
                                     symbol: "arrow.triangle.2.circlepath",
                                     badge: !latestCommitShortTime.isEmpty
-                                        ? latestCommitShortTime
+                                        ? (english ? "Latest: \(latestCommitShortTime)" : "最終: \(latestCommitShortTime)")
                                         : (monitorUpdates.isEmpty ? "" : "\(monitorUpdates.count)"),
                                     alert: false
                                 ),
                                 (
                                     id: "remediation",
-                                    title: english ? "Remediation & Keys" : "修正依頼 & キー失効",
+                                    title: english ? "Remediation" : "修正依頼管理",
                                     symbol: "paperplane.circle.fill",
                                     badge: remediationBadgeText,
                                     alert: remediationBadgeCount > 0
                                 ),
                                 (
                                     id: "threat",
-                                    title: english ? "Threats & Engines" : "脅威 & エンジン",
+                                    title: english ? "Audit Engines" : "監査エンジン",
                                     symbol: "shield.lefthalf.filled",
                                     badge: threatTabBadge,
                                     alert: threatFeedMatchedCount > 0
