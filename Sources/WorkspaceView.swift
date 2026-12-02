@@ -860,7 +860,7 @@ struct MainContentView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 290)
+                        .fixedSize()
 
                         if !isResolvedTab {
                             Picker("", selection: $drilldownGrouped) {
@@ -869,7 +869,7 @@ struct MainContentView: View {
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 190)
+                            .fixedSize()
                         }
 
                         Spacer(minLength: 8)
@@ -3748,7 +3748,7 @@ struct MainContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 290)
+                .fixedSize()
 
                 if !isResolvedTab {
                     Picker("", selection: $repoAuditGrouped) {
@@ -3757,7 +3757,7 @@ struct MainContentView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 185)
+                    .fixedSize()
                 }
 
                 TextField(english ? "Filter by title, file, CVE…" : "タイトル・ファイル・CVE で絞り込み…", text: $repoAuditSearch)
@@ -3780,12 +3780,15 @@ struct MainContentView: View {
                     .controlSize(.small)
                     .disabled(resolvedRecords.isEmpty)
                 } else {
+                    let tierPrefix = repoAuditTierFilter == "ALL" ? "" : "\(repoAuditTierFilter) "
                     Menu {
                         Button {
                             copyDrilldownFixPrompt(for: unrequestedGroups)
                         } label: {
                             Label(
-                                english ? "Copy Unrequested Only (\(unrequestedItems.count))" : "未依頼のみ一括コピー (\(unrequestedItems.count)件)",
+                                english
+                                    ? "Copy \(tierPrefix)Unrequested Only (\(unrequestedItems.count))"
+                                    : "\(tierPrefix)未依頼のみ一括コピー (\(unrequestedItems.count)件)",
                                 systemImage: "doc.on.doc"
                             )
                         }
@@ -3796,7 +3799,9 @@ struct MainContentView: View {
                             Task { await toggleRemediationRequest(items: unrequestedItems, requested: true) }
                         } label: {
                             Label(
-                                english ? "Copy Unrequested & Mark Requested (\(unrequestedItems.count))" : "未依頼をコピー＋依頼済みにする (\(unrequestedItems.count)件)",
+                                english
+                                    ? "Copy \(tierPrefix)Unrequested & Mark Requested (\(unrequestedItems.count))"
+                                    : "\(tierPrefix)未依頼をコピー＋依頼済みにする (\(unrequestedItems.count)件)",
                                 systemImage: "paperplane.fill"
                             )
                         }
@@ -3808,16 +3813,34 @@ struct MainContentView: View {
                             copyDrilldownFixPrompt(for: groups)
                         } label: {
                             Label(
-                                english ? "Copy All Visible (\(filteredItems.count))" : "表示中のすべてをコピー (\(filteredItems.count)件)",
+                                english
+                                    ? "Copy All \(tierPrefix)Visible (\(filteredItems.count))"
+                                    : "表示中の\(tierPrefix)すべてをコピー (\(filteredItems.count)件)",
                                 systemImage: "doc.on.doc.fill"
                             )
                         }
                         .disabled(groups.isEmpty)
+
+                        Divider()
+
+                        ForEach(["P0", "P1", "P2", "P3"], id: \.self) { t in
+                            let tItems = repoAuditItems.filter { $0.tier == t }
+                            if !tItems.isEmpty {
+                                Button {
+                                    copyDrilldownFixPrompt(for: groupedDrilldownItems(tItems))
+                                } label: {
+                                    Label(
+                                        english ? "Copy \(t) Fix Requests (\(tItems.count))" : "\(t) の修正依頼をコピー (\(tItems.count)件)",
+                                        systemImage: "doc.on.doc"
+                                    )
+                                }
+                            }
+                        }
                     } label: {
                         Label(
                             unrequestedItems.isEmpty
-                                ? (english ? "Copy Fix Requests" : "修正依頼コピー")
-                                : (english ? "Copy Unrequested (\(unrequestedItems.count))" : "未依頼コピー (\(unrequestedItems.count))"),
+                                ? (english ? "Copy \(tierPrefix)Fix Requests" : "\(tierPrefix)修正依頼コピー")
+                                : (english ? "Copy \(tierPrefix)Unrequested (\(unrequestedItems.count))" : "\(tierPrefix)未依頼コピー (\(unrequestedItems.count))"),
                             systemImage: "doc.on.doc"
                         )
                     } primaryAction: {
@@ -3829,8 +3852,26 @@ struct MainContentView: View {
                     }
                     .menuStyle(.borderedButton)
                     .controlSize(.small)
-                    .disabled(groups.isEmpty && unrequestedItems.isEmpty)
+                    .disabled(groups.isEmpty && unrequestedItems.isEmpty && repoAuditItems.isEmpty)
                 }
+            }
+
+            if !repoAuditItems.isEmpty && !isResolvedTab {
+                HStack(spacing: 14) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "paperplane")
+                        Text(english ? "Mark requested (tracks elapsed days)" : "依頼済みにする（経過日数を追跡）")
+                    }
+                    if repo.name.contains("/") {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.circle")
+                            Text(english ? "Create GitHub Issue" : "GitHub Issue を起票")
+                        }
+                    }
+                    Spacer()
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             }
 
             Divider()
@@ -3894,6 +3935,12 @@ struct MainContentView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(groups) { group in
+                            if group.items.count == 1, let singleItem = group.items.first {
+                                // Single-item finding: render directly as a clean 1-row card without redundant group wrapper
+                                nativeRepoAuditItemRow(singleItem, showTitle: true, repoFullName: repo.name)
+                                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+                            } else {
                             let isExpanded = expandedRepoAuditGroups.contains(group.id)
                             let reqMatches = group.items.compactMap { remediationRequests[$0.fingerprint] }.filter { $0.status == "requested" }
                             let allRequested = !group.items.isEmpty && reqMatches.count == group.items.count
@@ -3973,13 +4020,12 @@ struct MainContentView: View {
                                             Task { await toggleRemediationRequest(items: group.items, requested: true) }
                                         }
                                     } label: {
-                                        Label(
-                                            allRequested ? (english ? "Unmark" : "依頼解除") : (english ? "Mark Requested" : "依頼済みにする"),
-                                            systemImage: allRequested ? "checkmark.circle.fill" : "paperplane"
-                                        )
+                                        Image(systemName: allRequested ? "checkmark.circle.fill" : "paperplane")
+                                            .foregroundStyle(allRequested ? SemanticColors.role("infoText") : .secondary)
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
+                                    .help(allRequested ? (english ? "Unmark requested" : "依頼済みを解除") : (english ? "Mark as requested" : "依頼済みにする"))
 
                                     if repo.name.contains("/") {
                                         Button {
@@ -3988,20 +4034,21 @@ struct MainContentView: View {
                                             if creatingIssueGroupID == group.id {
                                                 ProgressView().controlSize(.small)
                                             } else {
-                                                Label(english ? "Issue" : "Issue起票", systemImage: "exclamationmark.circle")
+                                                Image(systemName: "exclamationmark.circle")
                                             }
                                         }
                                         .buttonStyle(.bordered)
                                         .controlSize(.small)
                                         .disabled(creatingIssueGroupID != nil)
+                                        .help(english ? "Create GitHub Issue via gh CLI and mark as requested" : "GitHub Issue を起票して依頼済みに記録")
                                     }
 
                                     Button {
                                         copyDrilldownFixPrompt(for: [group])
                                     } label: {
-                                        Label(english ? "Copy Fix Request" : "一括修正依頼をコピー", systemImage: "doc.on.doc")
+                                        Label(english ? "Copy (\(group.items.count))" : "まとめてコピー (\(group.items.count)件)", systemImage: "doc.on.doc")
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.bordered)
                                     .controlSize(.small)
                                 }
                                 .padding(.horizontal, 12)
@@ -4023,6 +4070,7 @@ struct MainContentView: View {
                             }
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+                            }
                         }
                     }
                     .padding(.bottom, 20)
@@ -4031,7 +4079,7 @@ struct MainContentView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(filteredItems) { item in
-                            nativeRepoAuditItemRow(item, showTitle: true)
+                            nativeRepoAuditItemRow(item, showTitle: true, repoFullName: repo.name)
                                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
                         }
@@ -4067,7 +4115,7 @@ struct MainContentView: View {
     }
 
     @ViewBuilder
-    private func nativeRepoAuditItemRow(_ item: DrilldownFindingItem, showTitle: Bool = false) -> some View {
+    private func nativeRepoAuditItemRow(_ item: DrilldownFindingItem, showTitle: Bool = false, repoFullName: String? = nil) -> some View {
         let rec = remediationRequests[item.fingerprint]
         let isReq = rec?.status == "requested"
         let isDetailOpen = expandedRepoAuditItemIDs.contains(item.id)
@@ -4124,6 +4172,21 @@ struct MainContentView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help(isReq ? (english ? "Unmark requested" : "依頼済みを解除") : (english ? "Mark as requested" : "依頼済みにする"))
+
+                    if let rName = repoFullName, rName.contains("/") {
+                        Button {
+                            let singleGroups = groupedDrilldownItems([item])
+                            if let g = singleGroups.first {
+                                Task { await createGitHubIssue(for: g, repo: rName) }
+                            }
+                        } label: {
+                            Image(systemName: "exclamationmark.circle")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(creatingIssueGroupID != nil)
+                        .help(english ? "Create GitHub Issue via gh CLI and mark as requested" : "GitHub Issue を起票して依頼済みに記録")
+                    }
 
                     Button {
                         let singleGroup = groupedDrilldownItems([item])
