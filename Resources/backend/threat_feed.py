@@ -134,11 +134,16 @@ def parse_ghsa_critical_payload(raw_json: str, *, limit: int = 30) -> List[Dict[
         published = str(adv.get("published_at") or "")[:10]
         url = str(adv.get("html_url") or (f"https://nvd.nist.gov/vuln/detail/{cve}" if cve.startswith("CVE-") else "https://github.com/advisories"))
         pkgs: List[str] = []
+        pkg_entries: List[Dict[str, str]] = []
         for v in adv.get("vulnerabilities") or []:
             if isinstance(v, dict):
-                pname = str((v.get("package") or {}).get("name") or "").strip()
+                pkg_obj = v.get("package") or {}
+                pname = str(pkg_obj.get("name") or "").strip()
+                eco = str(pkg_obj.get("ecosystem") or "").strip().lower()
                 if pname and pname not in pkgs:
                     pkgs.append(pname)
+                if pname:
+                    pkg_entries.append({"ecosystem": eco, "name": pname.lower()})
         product = ", ".join(pkgs[:2]) if pkgs else summary[:48]
         cvss_obj = adv.get("cvss") if isinstance(adv.get("cvss"), dict) else {}
         cvss_score = str(cvss_obj.get("score") or "")
@@ -148,6 +153,7 @@ def parse_ghsa_critical_payload(raw_json: str, *, limit: int = 30) -> List[Dict[
             "severity": "CRITICAL",
             "cvss": cvss_score,
             "product": product,
+            "packages": pkg_entries,
             "title": summary or cve,
             "summary": desc[:260],
             "published": published,
@@ -159,25 +165,61 @@ def parse_ghsa_critical_payload(raw_json: str, *, limit: int = 30) -> List[Dict[
 
 
 def _detect_stacks_for_threat(item: Dict[str, Any]) -> Set[str]:
-    """Match stack keywords strictly against product/vendor (never free-text prose).
+    """Match stack keywords strictly against standalone product/vendor tokens.
 
-    Prevents unrelated packages (e.g. 'ruflo' mentioning 'Docker Compose' in its
-    description) from falsely matching repositories that merely contain a Dockerfile.
+    - For GHSA package advisories (which declare exact package names like
+      `org.springframework.ai:spring-ai-redis-semantic-cache`), never fall back to
+      loose substring stack matching (which previously matched `redis` against Node.js `ioredis`).
+    - For CISA KEV / non-package advisories, require strict token boundaries so
+      hyphenated compound names do not false-match unrelated runtimes/DBs.
     """
+    if item.get("packages"):
+        return set()
     product_hay = f"{item.get('product', '')} {item.get('vendor', '')}".strip().lower()
     if not product_hay:
         product_hay = str(item.get("title") or "").lower()
     matched: Set[str] = set()
     for stack, keywords in STACK_KEYWORDS.items():
         for kw in keywords:
-            if len(kw) <= 3:
-                if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", product_hay):
-                    matched.add(stack)
-                    break
-            elif kw in product_hay:
+            if re.search(rf"(?<![a-z0-9_.-]){re.escape(kw)}(?![a-z0-9_.-])", product_hay):
                 matched.add(stack)
                 break
     return matched
+
+
+def _extract_repo_package_names(diagram: Dict[str, Any]) -> Dict[str, str]:
+    """Return map of normalized lowercase package name -> version from saved dependency inventory."""
+    out: Dict[str, str] = {}
+    deps = diagram.get("deps") if isinstance(diagram.get("deps"), dict) else {}
+    for pkg in deps.get("packages") or []:
+        if not isinstance(pkg, dict):
+            continue
+        name = str(pkg.get("name") or "").strip().lower()
+        ver = str(pkg.get("version") or "").strip()
+        if name:
+            out[name] = ver
+    return out
+
+
+def _compute_threat_priority_tier(item: Dict[str, Any], match_status: str, matched_repos: List[Dict[str, Any]]) -> str:
+    """Compute canonical P0-P3 priority tier for a threat feed item."""
+    tier_order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+    best_tier: Optional[str] = None
+    for mr in matched_repos:
+        for rf in mr.get("finding_refs") or []:
+            t = str(rf.get("tier") or "").upper()
+            if t in tier_order and (best_tier is None or tier_order[t] < tier_order[best_tier]):
+                best_tier = t
+    if best_tier:
+        return best_tier
+    if item.get("actively_exploited") and match_status == "confirmed":
+        return "P0"
+    sev = str(item.get("severity") or "HIGH").upper()
+    if item.get("actively_exploited") or sev in ("CRITICAL", "HIGH"):
+        return "P1"
+    if sev == "MEDIUM":
+        return "P2"
+    return "P3"
 
 
 def extract_repo_inventory(diagram: Dict[str, Any]) -> Tuple[Dict[str, List[str]], Set[str]]:
@@ -405,10 +447,17 @@ def fetch_and_correlate_threat_feed(
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             if isinstance(cached, dict) and now_ts - float(cached.get("ts", 0)) < CACHE_TTL_SECONDS:
-                feed_items = list(cached.get("items") or [])
-                sources_meta = dict(cached.get("sources") or sources_meta)
-                fetched_at = str(cached.get("fetched_at") or fetched_at)
-                used_cache = True
+                cached_items = list(cached.get("items") or [])
+                # Invalidate legacy cache entries missing exact GHSA `packages` metadata
+                has_legacy_ghsa = any(
+                    isinstance(ci, dict) and ci.get("source") == "GHSA Critical" and "packages" not in ci
+                    for ci in cached_items
+                )
+                if not has_legacy_ghsa:
+                    feed_items = cached_items
+                    sources_meta = dict(cached.get("sources") or sources_meta)
+                    fetched_at = str(cached.get("fetched_at") or fetched_at)
+                    used_cache = True
         except Exception:
             used_cache = False
 
@@ -467,14 +516,15 @@ def fetch_and_correlate_threat_feed(
     # Build repository inventories & global P0/P1/P2/P3 finding index
     non_root = [d for d in diagrams if isinstance(d, dict) and not d.get("is_root")]
     findings_by_repo = _build_global_finding_index(non_root)
-    repo_inventories: List[Tuple[str, str, Dict[str, List[str]], Set[str]]] = []
+    repo_inventories: List[Tuple[str, str, Dict[str, List[str]], Set[str], Dict[str, str]]] = []
     stack_repo_counts: Dict[str, int] = {}
     stack_repos_map: Dict[str, List[Dict[str, str]]] = {}
     for d in non_root:
         did = str(d.get("id") or "").strip()
         rname = str(d.get("repo") or d.get("github_url") or "Repository").strip()
         st_map, cve_set = extract_repo_inventory(d)
-        repo_inventories.append((did, rname, st_map, cve_set))
+        pkg_map = _extract_repo_package_names(d)
+        repo_inventories.append((did, rname, st_map, cve_set, pkg_map))
         for sk in st_map:
             stack_repo_counts[sk] = stack_repo_counts.get(sk, 0) + 1
             stack_repos_map.setdefault(sk, []).append({"id": did, "repo": rname})
@@ -485,15 +535,31 @@ def fetch_and_correlate_threat_feed(
     for it in feed_items:
         cve = str(it.get("cve") or "").upper()
         threat_stacks = _detect_stacks_for_threat(it)
+        threat_pkgs = [
+            str(p.get("name") or "").strip().lower()
+            for p in (it.get("packages") or [])
+            if isinstance(p, dict) and str(p.get("name") or "").strip()
+        ]
         matched_repos: List[Dict[str, Any]] = []
         has_confirmed = False
 
-        for did, rname, st_map, cve_set in repo_inventories:
+        for did, rname, st_map, cve_set, pkg_map in repo_inventories:
             confirmed = bool(cve and cve in cve_set)
             evidences: List[str] = []
-            for sk in sorted(threat_stacks):
-                if sk in st_map:
-                    evidences.extend(st_map[sk])
+            if threat_pkgs:
+                for tp in threat_pkgs:
+                    # Exact package name match (or Maven artifact after ':')
+                    artifact = tp.split(":")[-1] if ":" in tp else tp
+                    if tp in pkg_map:
+                        ver = pkg_map[tp]
+                        evidences.append(f"package ({tp} {ver})".strip())
+                    elif ":" in tp and artifact in pkg_map and any(k.startswith(tp.split(":")[0]) for k in pkg_map):
+                        ver = pkg_map[artifact]
+                        evidences.append(f"package ({artifact} {ver})".strip())
+            else:
+                for sk in sorted(threat_stacks):
+                    if sk in st_map:
+                        evidences.extend(st_map[sk])
             if confirmed or evidences:
                 if confirmed:
                     has_confirmed = True
@@ -525,8 +591,10 @@ def fetch_and_correlate_threat_feed(
         else:
             match_status = "not_affected"
 
+        priority_tier = _compute_threat_priority_tier(it, match_status, matched_repos)
         correlated.append({
             **it,
+            "priority_tier": priority_tier,
             "detected_stacks": sorted(threat_stacks),
             "match_status": match_status,
             "matched_repos": matched_repos,

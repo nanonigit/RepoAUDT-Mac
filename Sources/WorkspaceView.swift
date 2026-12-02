@@ -267,6 +267,7 @@ struct MainContentView: View {
     @State private var repoAuditRescanning = false
     @State private var expandedRepoAuditGroups: Set<String> = []
     @State private var expandedRepoAuditItemIDs: Set<String> = []
+    @State private var repoAuditReturnToDashboard = false
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -676,11 +677,12 @@ struct MainContentView: View {
             .toolbar {
                 if page != .dashboard {
                     ToolbarItem(placement: .navigation) {
-                        let backToAuditList = (page == .audit && hasSelectedRepository)
+                        let backToAuditList = (page == .audit && hasSelectedRepository && !repoAuditReturnToDashboard)
                         Button {
                             if backToAuditList {
                                 selection = [WorkspacePage.audit.rawValue]
                             } else {
+                                repoAuditReturnToDashboard = false
                                 showPage(.dashboard)
                             }
                         } label: {
@@ -4471,6 +4473,7 @@ struct MainContentView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 Button {
+                    repoAuditReturnToDashboard = false
                     selection = ["repo:" + repo.id]
                     coordinator.page = .audit
                 } label: {
@@ -4544,6 +4547,7 @@ struct MainContentView: View {
                 }
 
                 Button {
+                    repoAuditReturnToDashboard = false
                     selection = ["repo:" + repo.id]
                     coordinator.page = .audit
                 } label: {
@@ -6802,12 +6806,14 @@ struct MainContentView: View {
 
     private func jumpToThreatFinding(diagramId: String, ref: ThreatFeedFindingRef) {
         guard !diagramId.isEmpty else { return }
+        repoAuditReturnToDashboard = true
+        coordinator.page = .audit
+        selection = ["repo:\(diagramId)"]
         let payloadStr = (try? JSONSerialization.data(withJSONObject: [
             "fingerprint": ref.fingerprint,
             "title": ref.title,
             "file": ref.file
         ])).flatMap { String(data: $0, encoding: .utf8) } ?? ref.fingerprint
-        selection = ["repo:\(diagramId)"]
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
             coordinator.send("focus-finding", value: payloadStr)
         }
@@ -7028,6 +7034,7 @@ struct MainContentView: View {
                     published: (d["published"] as? String) ?? "",
                     url: (d["url"] as? String) ?? "",
                     matchStatus: (d["match_status"] as? String) ?? "not_affected",
+                    priorityTier: ((d["priority_tier"] as? String) ?? "P1").uppercased(),
                     matchedRepos: repos
                 )
             }
@@ -8595,6 +8602,19 @@ struct MainContentView: View {
                         }
                     }
                     Spacer(minLength: 8)
+                    if !threatFeedShowAll && !matchedItems.isEmpty {
+                        Button {
+                            let allItems = matchedItems.flatMap { drilldownItemsForThreat($0) }
+                            copyDrilldownFixPrompt(for: groupedDrilldownItems(allItems))
+                        } label: {
+                            Label(
+                                english ? "Copy Batch Request (\(matchedItems.count))" : "一括修正依頼をコピー (\(matchedItems.count))",
+                                systemImage: "doc.on.doc"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
                     Picker("", selection: Binding(
                         get: { threatFeedShowAll },
                         set: { newVal in
@@ -8607,7 +8627,7 @@ struct MainContentView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 270)
+                    .fixedSize()
                 }
 
                 let compactFreshnessParts: [String] = {
@@ -8700,6 +8720,13 @@ struct MainContentView: View {
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
+                                        let tierColor = SemanticColors.tierColor(item.priorityTier)
+                                        Text(item.priorityTier)
+                                            .font(.caption2.monospaced().bold())
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(tierColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                                            .foregroundStyle(tierColor)
                                         Text(item.source)
                                             .font(.caption2.bold())
                                             .foregroundStyle(item.source == "CISA KEV" ? SemanticColors.role("dangerText") : SemanticColors.role("infoText"))
@@ -8750,6 +8777,8 @@ struct MainContentView: View {
                                                         if let firstRef = mr.findingRefs.first {
                                                             jumpToThreatFinding(diagramId: mr.diagramId, ref: firstRef)
                                                         } else if !mr.diagramId.isEmpty {
+                                                            repoAuditReturnToDashboard = true
+                                                            coordinator.page = .audit
                                                             selection = ["repo:\(mr.diagramId)"]
                                                         }
                                                     } label: {
@@ -8767,15 +8796,42 @@ struct MainContentView: View {
                                     }
                                 }
                                 Spacer(minLength: 4)
-                                if let url = URL(string: item.url), !item.url.isEmpty {
-                                    Button {
-                                        NSWorkspace.shared.open(url)
-                                    } label: {
-                                        Image(systemName: "arrow.up.right.square")
-                                            .font(.caption)
+                                HStack(spacing: 6) {
+                                    if !item.matchedRepos.isEmpty {
+                                        let threatItems = drilldownItemsForThreat(item)
+                                        let allReq = !threatItems.isEmpty && threatItems.allSatisfy { remediationRequests[$0.fingerprint]?.status == "requested" }
+                                        Button {
+                                            if allReq {
+                                                pendingUnmarkItems = threatItems
+                                            } else {
+                                                Task { await toggleRemediationRequest(items: threatItems, requested: true) }
+                                            }
+                                        } label: {
+                                            Image(systemName: allReq ? "checkmark.circle.fill" : "paperplane")
+                                                .foregroundStyle(allReq ? SemanticColors.role("infoText") : .secondary)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .help(allReq ? (english ? "Unmark requested" : "依頼済みを解除") : (english ? "Mark as requested" : "依頼済みにする"))
+
+                                        Button {
+                                            copyDrilldownFixPrompt(for: groupedDrilldownItems(threatItems))
+                                        } label: {
+                                            Label(english ? "Copy" : "依頼コピー", systemImage: "doc.on.doc")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
                                     }
-                                    .buttonStyle(.borderless)
-                                    .help(item.url)
+                                    if let url = URL(string: item.url), !item.url.isEmpty {
+                                        Button {
+                                            NSWorkspace.shared.open(url)
+                                        } label: {
+                                            Image(systemName: "arrow.up.right.square")
+                                                .font(.caption)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help(item.url)
+                                    }
                                 }
                             }
                             .padding(.vertical, 4)
@@ -8788,6 +8844,46 @@ struct MainContentView: View {
             }
             .padding(12)
         }
+    }
+
+    private func drilldownItemsForThreat(_ item: ThreatFeedItem) -> [DrilldownFindingItem] {
+        var out: [DrilldownFindingItem] = []
+        let threatTitle = item.cve.isEmpty ? item.title : "[\(item.source)] \(item.cve) — \(item.title)"
+        for mr in item.matchedRepos {
+            if !mr.findingRefs.isEmpty {
+                for rf in mr.findingRefs {
+                    out.append(DrilldownFindingItem(
+                        id: "threat-\(item.id)-\(mr.diagramId)-\(rf.fingerprint)",
+                        diagramId: mr.diagramId,
+                        repoName: mr.repo,
+                        tier: rf.tier.isEmpty ? item.priorityTier : rf.tier,
+                        title: rf.title.isEmpty ? threatTitle : rf.title,
+                        file: rf.file.isEmpty ? mr.evidence : rf.file,
+                        reason: item.source,
+                        fingerprint: rf.fingerprint,
+                        indexCode: rf.indexCode,
+                        description: item.title,
+                        fixCommand: ""
+                    ))
+                }
+            } else {
+                let fp = "threat:\(item.cve.isEmpty ? item.id : item.cve):\(mr.repo)"
+                out.append(DrilldownFindingItem(
+                    id: fp,
+                    diagramId: mr.diagramId,
+                    repoName: mr.repo,
+                    tier: item.priorityTier,
+                    title: threatTitle,
+                    file: mr.evidence.isEmpty ? "dependencies" : mr.evidence,
+                    reason: item.source,
+                    fingerprint: fp,
+                    indexCode: item.priorityTier,
+                    description: item.title,
+                    fixCommand: ""
+                ))
+            }
+        }
+        return out
     }
 
     private func copyResolvedForAIVerification(records: [RemediationRequestRecord], tierLabel: String) {
@@ -10280,6 +10376,7 @@ private struct ThreatFeedItem: Identifiable {
     let published: String
     let url: String
     let matchStatus: String
+    let priorityTier: String
     let matchedRepos: [ThreatFeedRepoMatch]
 }
 
