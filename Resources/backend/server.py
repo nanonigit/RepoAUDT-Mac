@@ -1511,8 +1511,14 @@ def run_codeql_deep_scan(
 
                         with _CODEQL_JOB_LOCK:
                             _CODEQL_JOB["stage"] = f"ファイル横断データフロー解析中 ({idx + 1}/{len(targets)})"
+                        pack_map = {
+                            "javascript-typescript": "codeql/javascript-queries",
+                            "python": "codeql/python-queries",
+                            "go": "codeql/go-queries",
+                        }
+                        query_pack = pack_map.get(lang, "codeql/javascript-queries")
                         a_proc = subprocess.run(
-                            [codeql_exe, "database", "analyze", str(db_dir), "--download", "--format=sarif-latest", f"--output={sarif_path}"],
+                            [codeql_exe, "database", "analyze", str(db_dir), query_pack, "--download", "--format=sarif-latest", f"--output={sarif_path}"],
                             capture_output=True,
                             text=True,
                             timeout=240,
