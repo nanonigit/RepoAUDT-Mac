@@ -1725,8 +1725,185 @@ def scan_yara_malware(repo: Path, match_component) -> Tuple[List[Dict[str, Any]]
     return findings, "complete"
 
 
+_SUPPLY_CHAIN_CRITICAL_HOOK_RE = re.compile(
+    r"(?:"
+    r"(?:curl|wget|fetch)\s+[^\n|]*\|\s*(?:ba?sh|sh|zsh|python3?|node|perl)"
+    r"|base64\s+(?:-d|--decode)[^\n|]*\|\s*(?:ba?sh|sh|node|python3?)"
+    r"|eval\s*\(\s*Buffer\.from\("
+    r"|(?:process\.env|AWS_SECRET|GITHUB_TOKEN|NPM_TOKEN)[^\n]*(?:curl|wget|http://|https://|fetch\()"
+    r")",
+    re.IGNORECASE,
+)
+_SUPPLY_CHAIN_SUSPICIOUS_HOOK_RE = re.compile(
+    r"(?:curl\s+https?://|wget\s+https?://|Invoke-WebRequest|powershell\s+-e(?:nc)?|node\s+-e\s+['\"].*(?:http|child_process|execSync))",
+    re.IGNORECASE,
+)
+
+
+def scan_supply_chain_hooks(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str]:
+    """Socket.dev-style local audit of package.json lifecycle hooks (preinstall/postinstall/install) for supply-chain attacks."""
+    findings: List[Dict[str, Any]] = []
+    skip_dirs = {".git", "node_modules", "dist", "build", ".next", "vendor", ".venv", "venv", "__pycache__"}
+    scanned_any = False
+
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fn in files:
+            if fn.lower() != "package.json":
+                continue
+            full = Path(root) / fn
+            try:
+                rel = str(full.relative_to(repo))
+            except ValueError:
+                rel = fn
+            try:
+                pkg = json.loads(full.read_text(encoding="utf-8", errors="ignore"))
+            except Exception:
+                continue
+            if not isinstance(pkg, dict):
+                continue
+            scripts = pkg.get("scripts")
+            if not isinstance(scripts, dict):
+                continue
+            scanned_any = True
+            for hook_name in ("preinstall", "install", "postinstall", "prepare"):
+                cmd = str(scripts.get(hook_name) or "").strip()
+                if not cmd:
+                    continue
+                if _SUPPLY_CHAIN_CRITICAL_HOOK_RE.search(cmd):
+                    findings.append({
+                        "severity": "critical",
+                        "priority_tier": "P0",
+                        "is_malware": True,
+                        "category": "malware",
+                        "rule_id": f"supply-chain-malicious-{hook_name}",
+                        "title": f"🚨 [サプライチェーン検知] package.json の `{hook_name}` に危険な外部実行コマンドが含まれています ({rel})",
+                        "file": f"{rel}:1 (Target: {match_component(rel)})",
+                        "desc": (
+                            f"`{rel}` の `{hook_name}` フックに外部ダウンロード実行または環境変数窃取パターンが検出されました: `{cmd[:160]}`。"
+                            "npm install 時に自動実行される典型的なサプライチェーン攻撃手口のため即座に確認・除去してください。"
+                        ),
+                        "scanner": "supply-chain-hooks",
+                        "confidence": "high",
+                    })
+                elif _SUPPLY_CHAIN_SUSPICIOUS_HOOK_RE.search(cmd):
+                    findings.append({
+                        "severity": "high",
+                        "priority_tier": "P1",
+                        "category": "Dependencies (SCA)",
+                        "rule_id": f"supply-chain-network-{hook_name}",
+                        "title": f"[サプライチェーン警告] `{hook_name}` フックが外部 URL 取得または動的実行を行っています ({rel})",
+                        "file": f"{rel}:1 (Target: {match_component(rel)})",
+                        "desc": (
+                            f"`{rel}` の `{hook_name}` フック（`{cmd[:160]}`）がインストール時に外部通信または動的コード実行を行います。"
+                            "整合性検証（SHA-256 固定）の有無と正当性を確認してください。"
+                        ),
+                        "scanner": "supply-chain-hooks",
+                        "confidence": "medium",
+                    })
+
+    return findings, ("complete" if scanned_any else "no_files")
+
+
+def scan_checkov(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str]:
+    """Run Checkov IaC security scan on Terraform / CloudFormation / Kubernetes files when present."""
+    checkov_bin = _find_cli_binary("checkov")
+    if not checkov_bin:
+        return [], "missing"
+
+    skip_dirs = {".git", "node_modules", "dist", "build", ".next", "vendor", ".venv", "venv", "__pycache__", ".terraform"}
+    has_iac = False
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fn in files:
+            low = fn.lower()
+            if low.endswith((".tf", ".tfvars")) or "cloudformation" in low:
+                has_iac = True
+                break
+        if has_iac:
+            break
+    if not has_iac:
+        return [], "no_files"
+
+    cmd = [
+        checkov_bin,
+        "-d", str(repo),
+        "--framework", "terraform", "cloudformation", "kubernetes",
+        "--output", "json",
+        "--quiet",
+        "--compact",
+        "--soft-fail",
+        "--skip-path", "node_modules",
+        "--skip-path", ".git",
+        "--skip-path", ".terraform",
+    ]
+    env = {
+        "PATH": f"/opt/homebrew/bin:/usr/local/bin:{Path.home() / '.local' / 'bin'}:/usr/bin:/bin",
+        "HOME": str(Path.home()),
+        "BC_SKIP_MAPPING": "TRUE",
+        "CHECKOV_RUN_METADATA_SKIP": "TRUE",
+    }
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=env)
+    except subprocess.TimeoutExpired:
+        return [], "timeout"
+    except OSError:
+        return [], "tool_error"
+
+    raw_out = (proc.stdout or "").strip()
+    if not raw_out:
+        return [], "complete"
+    try:
+        parsed = json.loads(raw_out)
+    except json.JSONDecodeError:
+        return [], "tool_error"
+
+    blocks = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+    findings: List[Dict[str, Any]] = []
+    seen: set = set()
+    sev_map = {"CRITICAL": "high", "HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
+
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        res = block.get("results") or {}
+        failed = res.get("failed_checks") or []
+        for chk in failed:
+            if not isinstance(chk, dict):
+                continue
+            check_id = str(chk.get("check_id") or "CKV")
+            check_name = str(chk.get("check_name") or check_id).strip()
+            file_path = str(chk.get("file_path") or "").lstrip("/")
+            line_range = chk.get("file_line_range") or [1]
+            line_no = int(line_range[0]) if isinstance(line_range, list) and line_range else 1
+            dedup = (check_id, file_path, line_no)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            raw_sev = str(chk.get("severity") or "MEDIUM").upper()
+            sev = sev_map.get(raw_sev, "medium")
+            tier = "P1" if sev == "high" else ("P2" if sev == "medium" else "P3")
+            guideline = str(chk.get("guideline") or "")
+            findings.append({
+                "severity": sev,
+                "priority_tier": tier,
+                "category": "IaC",
+                "rule_id": check_id.lower(),
+                "title": f"[checkov] {check_id}: {check_name} ({Path(file_path).name}:{line_no})",
+                "file": f"{file_path}:{line_no} (Target: {match_component(file_path)})",
+                "desc": f"IaC セキュリティ監査 (Checkov `{check_id}`): {check_name}（対象: `{chk.get('resource') or file_path}`）",
+                "official_source": guideline,
+                "scanner": "checkov",
+                "confidence": "high",
+            })
+            if len(findings) >= 40:
+                break
+
+    return findings, "complete"
+
+
 def scan_extended_security(repo: Path, match_component, *, include_sast: bool = True) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Run extended scanners: gitleaks git history, hadolint, trufflehog (--no-verification), hidden unicode/AI backdoor, YARA malware, and web/supply-chain config checks."""
+    """Run extended scanners: gitleaks git history, hadolint, trufflehog (--no-verification), hidden unicode/AI backdoor, YARA malware, Checkov IaC, endoflife.date EOL, and supply-chain hook checks."""
     all_findings: List[Dict[str, Any]] = []
     statuses: Dict[str, Any] = {}
 
@@ -1746,16 +1923,33 @@ def scan_extended_security(repo: Path, match_component, *, include_sast: bool = 
     all_findings.extend(yara_findings)
     statuses["yara"] = yara_status
 
+    hook_findings, hook_status = scan_supply_chain_hooks(repo, match_component)
+    all_findings.extend(hook_findings)
+    statuses["supply_chain_hooks"] = hook_status
+
+    try:
+        import eol_checker
+        eol_findings, eol_status = eol_checker.scan_eol_runtimes(repo, match_component)
+        all_findings.extend(eol_findings)
+        statuses["eol"] = eol_status
+    except Exception:
+        statuses["eol"] = "error"
+
     if include_sast:
         hado_findings, hado_status = scan_hadolint(repo, match_component)
         all_findings.extend(hado_findings)
         statuses["hadolint"] = hado_status
+
+        checkov_findings, checkov_status = scan_checkov(repo, match_component)
+        all_findings.extend(checkov_findings)
+        statuses["checkov"] = checkov_status
 
         web_findings, web_status = scan_web_and_supply_chain_config(repo, match_component)
         all_findings.extend(web_findings)
         statuses["web_config"] = web_status
     else:
         statuses["hadolint"] = "disabled"
+        statuses["checkov"] = "disabled"
         statuses["web_config"] = "disabled"
 
     return all_findings, statuses

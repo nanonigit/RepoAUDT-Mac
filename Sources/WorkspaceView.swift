@@ -194,7 +194,21 @@ struct MainContentView: View {
     @State private var vulnDbTrivyAt = ""
     @State private var engineToolVersions: [String: String] = [:]
     @State private var engineFindingCounts: [String: [String: Int]] = [:]
+    @State private var engineEolDbAt = ""
     @State private var selectedEngineInfoId: String? = nil
+    @State private var showDastSheet = false
+    @State private var dastUrlInput = ""
+    @State private var dastAuthorized = false
+    @State private var dastScanning = false
+    @State private var dastError = ""
+    @State private var dastScannedAt = ""
+    @State private var dastResults: [[String: String]] = []
+    @State private var showCodeqlSheet = false
+    @State private var codeqlSelectedRepoId = ""
+    @State private var codeqlScanning = false
+    @State private var codeqlError = ""
+    @State private var codeqlScannedAt = ""
+    @State private var codeqlResults: [[String: String]] = []
     @State private var engineAiSummary = ""
     @State private var engineYaraRuleCount = 5
     @State private var engineYaraUpdatedAt = ""
@@ -1310,6 +1324,12 @@ struct MainContentView: View {
         .sheet(isPresented: $showAddRepoSheet) {
             addRepositorySheet()
                 .frame(width: 520)
+        }
+        .sheet(isPresented: $showDastSheet) {
+            dastScanSheet()
+        }
+        .sheet(isPresented: $showCodeqlSheet) {
+            codeqlScanSheet()
         }
         .sheet(isPresented: $showNotificationSettingsSheet) {
             notificationSettingsSheet()
@@ -5991,44 +6011,46 @@ struct MainContentView: View {
         let scaTools = toolVer(["trivy"])
         let yaraTools = toolVer(["yara"])
         let secretTools = toolVer(["gitleaks", "trufflehog"])
-        let sastCiTools = toolVer(["semgrep", "ruff", "hadolint", "zizmor", "actionlint"])
+        let sastCiTools = toolVer(["semgrep", "checkov", "ruff", "hadolint", "zizmor", "actionlint"])
+        let nucleiTools = toolVer(["nuclei"])
+        let codeqlTools = toolVer(["codeql"])
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             liveEngineCard(
                 id: "sca",
-                title: english ? "Dependencies & Supply Chain (OSV + Trivy)" : "依存関係・サプライチェーン（OSV + Trivy）",
+                title: english ? "Dependencies, EOL & Supply Chain (OSV + Trivy)" : "依存関係・EOL・サプライチェーン（OSV + Trivy）",
                 active: true,
-                statusText: scaTools.text,
+                statusText: "\(scaTools.text) · endoflife.date",
                 freshnessText: !vulnDbTrivyAt.isEmpty
-                    ? "Trivy DB: \(vulnDbTrivyAt)"
-                    : (english ? "Live OSV / EPSS lookup" : "OSV / EPSS リアルタイム照合"),
+                    ? "Trivy: \(vulnDbTrivyAt)\(engineEolDbAt.isEmpty ? "" : " · EOL: \(engineEolDbAt)")"
+                    : (english ? "Live OSV / EPSS / EOL lookup" : "OSV / EPSS / endoflife.date 照合"),
                 summary: english
-                    ? "Detects CVEs (KEV/EPSS), MAL-* packages, EOL runtimes, copyleft licenses & exports CycloneDX SBOM."
-                    : "既知 CVE（KEV/EPSS）・悪性パッケージ（MAL-*）・EOL・ライセンス違反を検出し SBOM を出力。",
+                    ? "CVEs (KEV/EPSS), MAL-* packages, official endoflife.date EOL runtimes, preinstall/postinstall hooks & CycloneDX SBOM."
+                    : "既知 CVE（KEV/EPSS）・悪性パッケージ（MAL-*）・endoflife.date 公式 EOL・postinstall フック監視・SBOM 出力。",
                 symbol: "shippingbox.fill",
                 tint: SemanticColors.tierColor("P1"),
                 tierCounts: engineFindingCounts["sca"],
                 helpBullets: english
                     ? [
-                        "Targets: package.json / lockfiles, requirements.txt, pyproject.toml, go.mod, Dockerfile.",
-                        "Checks: Known CVEs weighted by CISA KEV & EPSS, OpenSSF MAL-* malicious packages, EOL runtimes, and copyleft (GPL/AGPL) licenses.",
+                        "Targets: package.json / lockfiles, requirements.txt, pyproject.toml, go.mod, Dockerfile, docker-compose.",
+                        "Checks: Known CVEs weighted by CISA KEV & EPSS, OpenSSF MAL-* malicious packages, official endoflife.date EOL timelines, package.json preinstall/postinstall supply-chain hooks, and copyleft licenses.",
                         "Also generates CycloneDX SBOM for compliance & audit reporting."
                     ]
                     : [
-                        "対象ファイル：package.json / 各種 lockfile・requirements.txt・pyproject.toml・go.mod・Dockerfile",
-                        "検査内容：既知 CVE（CISA KEV / EPSS で優先度判定）、悪性パッケージ（MAL-*）、サポート終了（EOL）ランタイム、コピーレフト（GPL/AGPL）ライセンス違反",
+                        "対象ファイル：package.json / 各種 lockfile・requirements.txt・pyproject.toml・go.mod・Dockerfile・docker-compose",
+                        "検査内容：既知 CVE（CISA KEV / EPSS 加重）、悪性パッケージ（MAL-*）、endoflife.date 公式 EOL 判定、package.json の preinstall/postinstall 不正フック監視、コピーレフト違反",
                         "監査提出用の CycloneDX SBOM 出力にも対応しています。"
                     ],
                 helpPrivacy: english
-                    ? "Privacy: Only package names & versions are queried against OSV.dev; source code is never sent."
-                    : "通信：パッケージ名とバージョンのみ OSV.dev へ照合（ソースコード本文は送信しません）。",
+                    ? "Privacy: Only package/runtime names & versions are queried (OSV.dev / endoflife.date); source code is never sent."
+                    : "通信：パッケージ・ランタイム名とバージョンのみ照合（ソースコード本文は送信しません）。",
                 actionLabel: english ? "Update DB" : "DB更新",
                 actionBusy: updatingAuditTarget == "trivy" || updatingAuditTarget == "all",
                 onOpen: {
                     openDrilldown(
                         tier: nil,
                         engineGroup: "sca",
-                        title: english ? "Dependencies & Supply Chain Findings (OSV + Trivy)" : "依存関係・サプライチェーン検出一覧（OSV + Trivy）"
+                        title: english ? "Dependencies & Supply Chain Findings (OSV + Trivy + EOL)" : "依存関係・EOL・サプライチェーン検出一覧"
                     )
                 }
             ) {
@@ -6037,27 +6059,27 @@ struct MainContentView: View {
 
             liveEngineCard(
                 id: "malware",
-                title: english ? "Local Malware & AI Backdoor (YARA + Unicode)" : "ローカルマルウェア・AI バックドア検知（YARA）",
+                title: english ? "Local Malware & AI Backdoor (YARA + Hooks)" : "ローカルマルウェア・AI バックドア検知（YARA）",
                 active: true,
                 statusText: yaraTools.active ? "\(yaraTools.text) · \(engineYaraRuleCount)ルール" : (english ? "Built-in Unicode/AI Backdoor" : "内蔵スキャナ稼働中"),
                 freshnessText: !engineYaraUpdatedAt.isEmpty
                     ? (english ? "Rules updated: \(engineYaraUpdatedAt)" : "ルール更新: \(engineYaraUpdatedAt) · 外部送信ゼロ")
                     : (english ? "100% offline · 0 data sent" : "完全ローカル（外部送信ゼロ）"),
                 summary: english
-                    ? "YARA rules (WebShell, miner, reverse shell, stealer), hidden BiDi/Unicode Tags & .cursorrules / CLAUDE.md backdoors (P0)."
-                    : "YARA（WebShell・マイナー・リバースシェル・Stealer）、隠し Unicode、AI ルールファイルバックドアを P0 検知。",
+                    ? "YARA rules (WebShell, miner, reverse shell, stealer), hidden BiDi/Unicode Tags, AI rules backdoors & malicious npm hooks (P0)."
+                    : "YARA（WebShell・マイナー・リバースシェル・Stealer）、隠し Unicode、AI ルール汚染、悪性 npm フックを P0 検知。",
                 symbol: "ant.fill",
                 tint: SemanticColors.tierColor("P0"),
                 tierCounts: engineFindingCounts["malware"],
                 helpBullets: english
                     ? [
-                        "Targets: All source files, scripts, and AI agent rule files (.cursorrules, CLAUDE.md, AGENTS.md, SKILL.md).",
-                        "Checks: Local YARA signatures (WebShell, crypto miners, reverse shells, info-stealers), Trojan Source BiDi overrides, invisible Unicode Tags, and hidden prompt-injection commands.",
+                        "Targets: All source files, scripts, package.json install hooks, and AI rule files (.cursorrules, CLAUDE.md, AGENTS.md, SKILL.md).",
+                        "Checks: Local YARA signatures (WebShell, crypto miners, reverse shells, info-stealers), Trojan Source BiDi overrides, invisible Unicode Tags, and curl|sh install hooks.",
                         "Rules can be refreshed anytime via 'Update Rules' (Neo23x0 signature-base)."
                     ]
                     : [
-                        "対象ファイル：全ソースコード・スクリプト、および AI エージェント設定（.cursorrules / CLAUDE.md / AGENTS.md / SKILL.md）",
-                        "検査内容：YARA シグネチャ（WebShell・マイナー・リバースシェル・情報窃取）、Trojan Source（BiDi 制御文字）、不可視 Unicode Tags、AI ルールへの隠しコマンド注入",
+                        "対象ファイル：全ソースコード・スクリプト・package.json インストールフック・AI 設定（.cursorrules / CLAUDE.md / AGENTS.md / SKILL.md）",
+                        "検査内容：YARA シグネチャ（WebShell・マイナー・リバースシェル・情報窃取）、Trojan Source（BiDi 制御文字）、不可視 Unicode Tags、悪性 curl|sh フック",
                         "「ルール更新」で公式コミュニティルール（signature-base）を取り込めます。"
                     ],
                 helpPrivacy: english
@@ -6117,42 +6139,115 @@ struct MainContentView: View {
 
             liveEngineCard(
                 id: "sast",
-                title: english ? "SAST, IaC & GitHub Actions" : "コード・IaC・GitHub Actions 監査",
+                title: english ? "SAST, IaC (Checkov) & GitHub Actions" : "コード・IaC (Checkov)・Actions 監査",
                 active: sastCiTools.active,
                 statusText: sastCiTools.text,
                 freshnessText: english ? "\(repositories.count) repos · ASPM gate" : "\(repositories.count) リポジトリ · ASPM ゲート評価",
                 summary: english
-                    ? "SQLi/XSS, CORS, Next.js, Terraform/Dockerfile, workflow injection/permissions & tier-budgeted Risk Score."
-                    : "SQLi/XSS・CORS・Next.js・Terraform/Dockerfile・Actions 権限/インジェクションと BLOCK/WARN ゲートを評価。",
+                    ? "Semgrep (SQLi/XSS), Checkov (Terraform/AWS/K8s IaC), Ruff, Hadolint, zizmor/actionlint & Risk Score."
+                    : "Semgrep（SQLi/XSS）・Checkov（Terraform/AWS/K8s IaC）・Ruff・Hadolint・zizmor / actionlint で包括監査。",
                 symbol: "magnifyingglass.circle.fill",
                 tint: SemanticColors.tierColor("P2"),
                 tierCounts: engineFindingCounts["sast"],
                 helpBullets: english
                     ? [
-                        "Targets: Application code (TS/JS/Python/Go), Terraform, Dockerfiles, and .github/workflows/*.yml.",
-                        "Checks: Semgrep (SQLi, context-aware XSS/dangerouslySetInnerHTML), Ruff (Python SAST), Hadolint (Dockerfile), zizmor & actionlint (GitHub Actions injection & excessive permissions), plus CORS / Next.js config audits.",
+                        "Targets: Application code (TS/JS/Python/Go), Terraform / CloudFormation / K8s, Dockerfiles, and .github/workflows/*.yml.",
+                        "Checks: Semgrep (SQLi, context-aware XSS), Checkov (deep Terraform/AWS IAM/S3/RDS/K8s IaC policies), Ruff (Python SAST), Hadolint (Dockerfile), zizmor & actionlint (GitHub Actions).",
                         "Feeds directly into each repository's Risk Score (0–100) and BLOCK / WARN / PASS release gate."
                     ]
                     : [
-                        "対象ファイル：アプリコード（TS/JS/Python/Go 等）・Terraform / Dockerfile・.github/workflows/*.yml",
-                        "検査内容：Semgrep（SQLi・文脈判定付き XSS）・Ruff（Python SAST）・Hadolint（Dockerfile）・zizmor / actionlint（Actions インジェクション・過剰権限）・CORS / Next.js 設定監査",
+                        "対象ファイル：アプリコード（TS/JS/Python/Go 等）・Terraform / CloudFormation / K8s・Dockerfile・.github/workflows/*.yml",
+                        "検査内容：Semgrep（SQLi・文脈判定付き XSS）・Checkov（AWS IAM/S3/RDS/K8s の深い IaC 監査）・Ruff・Hadolint・zizmor / actionlint",
                         "検出結果は各リポジトリのリスクスコア（0–100）および BLOCK / WARN ゲートに反映されます。"
                     ],
                 helpPrivacy: english
                     ? "Privacy: All static analyzers run locally with telemetry disabled (--metrics=off)."
-                    : "通信：静的解析ツールはすべてローカル実行（Semgrep のテレメトリも無効化済み）。",
+                    : "通信：静的解析ツールはすべてローカル実行（Semgrep / Checkov のテレメトリも無効化済み）。",
                 actionLabel: english ? "Update Tools" : "ツール更新",
                 actionBusy: updatingAuditTarget == "sast",
                 onOpen: {
                     openDrilldown(
                         tier: nil,
                         engineGroup: "sast",
-                        title: english ? "SAST, IaC & GitHub Actions Findings" : "コード・IaC・GitHub Actions 検出一覧"
+                        title: english ? "SAST, IaC (Checkov) & GitHub Actions Findings" : "コード・IaC (Checkov)・Actions 検出一覧"
                     )
                 }
             ) {
                 Task { await updateAuditEngine(target: "sast") }
             }
+
+            liveEngineCard(
+                id: "dast",
+                title: english ? "External Surface DAST (Nuclei)" : "外形診断 DAST（Nuclei・オンデマンド）",
+                active: nucleiTools.active,
+                statusText: nucleiTools.active ? nucleiTools.text : (english ? "Not installed" : "未インストール"),
+                freshnessText: english ? "Safe non-destructive probe" : "安全な非破壊プローブ（自社URL限定）",
+                summary: english
+                    ? "Probes authorized staging/production URLs for misconfigurations, exposed panels, SSL/TLS & security headers."
+                    : "許可済みステージング／本番 URL に対し、SSL・セキュリティヘッダ・設定ミス・露出パネルを安全に外形診断。",
+                symbol: "globe.badge.chevron.backward",
+                tint: SemanticColors.role("infoText"),
+                tierCounts: nil,
+                helpBullets: english
+                    ? [
+                        "Target: Explicitly authorized staging or production URLs (https://...) that you own.",
+                        "Checks: Non-destructive Nuclei templates (misconfig, exposure, ssl, headers — rate-limited to 20 req/s).",
+                        "Complements static code audits by verifying what is actually reachable from the outside."
+                    ]
+                    : [
+                        "対象：自社所有または診断許可のあるステージング／本番 URL（https://...）",
+                        "検査内容：非破壊テンプレートのみ使用（misconfig / exposure / ssl / headers・秒間20リクエスト制限）",
+                        "静的コード監査では見えない「外部から実際に到達可能な設定不備」を確認できます。"
+                    ],
+                helpPrivacy: english
+                    ? "Safety: Runs ONLY when you click 'Scan URL' and confirm domain ownership; localhost/metadata IPs are blocked."
+                    : "安全設計：「URL を診断」を押して所有確認にチェックした時のみ実行（localhost 等は自動ブロック）。",
+                actionLabel: english ? "Update Templates" : "テンプレート更新",
+                actionBusy: updatingAuditTarget == "nuclei" || updatingAuditTarget == "all",
+                customFooterLabel: english ? "Scan URL →" : "URL を診断する →",
+                onOpen: {
+                    dastError = ""
+                    showDastSheet = true
+                }
+            ) {
+                Task { await updateAuditEngine(target: "nuclei") }
+            }
+
+            liveEngineCard(
+                id: "codeql",
+                title: english ? "Deep Cross-File SAST (CodeQL)" : "ディープ SAST（CodeQL・オンデマンド）",
+                active: codeqlTools.active,
+                statusText: codeqlTools.active ? codeqlTools.text : (english ? "Installing / Not installed" : "準備中 / 未インストール"),
+                freshnessText: english ? "Multi-file taint & dataflow" : "ファイル横断データフロー追跡",
+                summary: english
+                    ? "Compiles a selected repository into a semantic CodeQL DB to trace complex multi-file injection & auth bypass flows."
+                    : "選択リポジトリを CodeQL DB 化し、複数ファイルにまたがる複雑なデータフロー（SQLi・認証バイパス等）を深掘り解析。",
+                symbol: "waveform.path.ecg.rectangle.fill",
+                tint: SemanticColors.role("infoText"),
+                tierCounts: nil,
+                helpBullets: english
+                    ? [
+                        "Targets: Selected JS/TS, Python, or Go repositories on demand (1–3 min per repo).",
+                        "Checks: GitHub's official CodeQL semantic engine tracks untrusted inputs across files/functions from Source to Sink.",
+                        "Recommended for high-risk P0/P1 repositories where deeper proof is needed beyond pattern-based SAST."
+                    ]
+                    : [
+                        "対象：指定した JS/TS・Python・Go リポジトリをオンデマンドで深掘り（1〜3分程度）",
+                        "検査内容：GitHub 公式 CodeQL エンジンが、別ファイルの関数をまたぐ入力〜実行のデータフロー（Taint）を精密追跡",
+                        "P0/P1 の多い重要リポジトリの精密監査に最適です。"
+                    ],
+                helpPrivacy: english
+                    ? "Privacy: Runs 100% locally on your Mac using temporary CodeQL databases (auto-deleted after scan)."
+                    : "通信：Mac 内のローカル一時 DB で完全ローカル実行（解析完了後に一時 DB を自動削除）。",
+                customFooterLabel: english ? "Run Deep Scan →" : "リポジトリを深掘り →",
+                onOpen: {
+                    codeqlError = ""
+                    if codeqlSelectedRepoId.isEmpty, let first = repositories.first {
+                        codeqlSelectedRepoId = first.id
+                    }
+                    showCodeqlSheet = true
+                }
+            )
         }
     }
 
@@ -6170,6 +6265,7 @@ struct MainContentView: View {
         helpPrivacy: String = "",
         actionLabel: String? = nil,
         actionBusy: Bool = false,
+        customFooterLabel: String? = nil,
         onOpen: (() -> Void)? = nil,
         action: (() -> Void)? = nil
     ) -> some View {
@@ -6288,7 +6384,11 @@ struct MainContentView: View {
                         .multilineTextAlignment(.leading)
 
                     HStack(spacing: 6) {
-                        if totalFound == 0 {
+                        if let footer = customFooterLabel {
+                            Text(footer)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        } else if totalFound == 0 {
                             Label(english ? "0 findings (Clean)" : "0件（クリーン）", systemImage: "checkmark.circle.fill")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(SemanticColors.role("successText"))
@@ -6306,7 +6406,7 @@ struct MainContentView: View {
                             }
                         }
                         Spacer()
-                        if onOpen != nil {
+                        if onOpen != nil && customFooterLabel == nil {
                             HStack(spacing: 2) {
                                 Text(english ? "Inspect" : "内訳を見る")
                                     .font(.caption2)
@@ -6327,6 +6427,264 @@ struct MainContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.45)))
+    }
+
+    @ViewBuilder
+    private func dastScanSheet() -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label(
+                    english ? "External Surface DAST (Nuclei)" : "外形診断 DAST（Nuclei）",
+                    systemImage: "globe.badge.chevron.backward"
+                )
+                .font(.headline)
+                Spacer()
+                Button(english ? "Close" : "閉じる") { showDastSheet = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            Text(
+                english
+                    ? "Runs safe, non-destructive Nuclei probes (misconfig, exposure, SSL/TLS, security headers) at 20 req/s against an authorized URL."
+                    : "自社所有・診断許可済みの URL に対し、非破壊テンプレート（misconfig / exposure / SSL / headers・秒間20リクエスト制限）で安全に外形診断します。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                TextField(english ? "https://staging.example.com" : "https://staging.example.com", text: $dastUrlInput)
+                    .textFieldStyle(.roundedBorder)
+                Button {
+                    Task { await runDastScan() }
+                } label: {
+                    if dastScanning {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.small)
+                            Text(english ? "Scanning…" : "診断中…")
+                        }
+                    } else {
+                        Label(english ? "Run DAST Scan" : "診断を実行", systemImage: "play.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(dastScanning || !dastAuthorized || dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Toggle(
+                english
+                    ? "I confirm this URL is owned by our organization or explicitly authorized for non-destructive security testing."
+                    : "この URL は自社所有または診断許可済みであり、非破壊検査の実行権限があることを確認しました。",
+                isOn: $dastAuthorized
+            )
+            .font(.caption)
+
+            if !dastError.isEmpty {
+                Text(dastError)
+                    .font(.caption)
+                    .foregroundStyle(SemanticColors.role("dangerText"))
+            }
+
+            Divider()
+
+            if dastResults.isEmpty && !dastScannedAt.isEmpty && dastError.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(SemanticColors.role("successText"))
+                    Text(english ? "0 medium/high/critical issues detected (\(dastScannedAt))." : "中〜重大レベルの外形不備は検出されませんでした（\(dastScannedAt)）。")
+                        .font(.caption.weight(.medium))
+                }
+                .padding(.vertical, 8)
+            } else if !dastResults.isEmpty {
+                Text(english ? "Findings (\(dastResults.count)) · \(dastScannedAt)" : "検出結果（\(dastResults.count)件）· \(dastScannedAt)")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                List(Array(dastResults.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text((item["severity"] ?? "medium").uppercased())
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(SemanticColors.tierColor((item["severity"] ?? "") == "critical" ? "P0" : "P1").opacity(0.18), in: Capsule())
+                            Text(item["name"] ?? "")
+                                .font(.caption.weight(.semibold))
+                        }
+                        if let m = item["matched_at"], !m.isEmpty {
+                            Text(m).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                        if let desc = item["description"], !desc.isEmpty {
+                            Text(desc).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .frame(width: 680, height: 460)
+    }
+
+    private func runDastScan() async {
+        guard backend.isReady, !dastScanning else { return }
+        await MainActor.run {
+            dastScanning = true
+            dastError = ""
+            dastResults = []
+        }
+        defer { Task { @MainActor in dastScanning = false } }
+        do {
+            let json = try await requestJSON("/api/dast/scan", body: [
+                "url": dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                "authorized": dastAuthorized
+            ])
+            let ok = (json["ok"] as? Bool) ?? false
+            if !ok {
+                await MainActor.run { dastError = (json["error"] as? String) ?? "DAST scan failed." }
+                return
+            }
+            let raw = (json["findings"] as? [[String: Any]]) ?? []
+            let parsed: [[String: String]] = raw.map { d in
+                [
+                    "name": (d["name"] as? String) ?? "",
+                    "severity": (d["severity"] as? String) ?? "medium",
+                    "matched_at": (d["matched_at"] as? String) ?? "",
+                    "description": (d["description"] as? String) ?? "",
+                ]
+            }
+            let scanned = (json["scanned_at"] as? String) ?? ""
+            await MainActor.run {
+                dastResults = parsed
+                dastScannedAt = scanned
+            }
+        } catch {
+            await MainActor.run { dastError = error.localizedDescription }
+        }
+    }
+
+    @ViewBuilder
+    private func codeqlScanSheet() -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label(
+                    english ? "Deep Cross-File SAST (CodeQL)" : "ディープ SAST（CodeQL 深掘り解析）",
+                    systemImage: "waveform.path.ecg.rectangle.fill"
+                )
+                .font(.headline)
+                Spacer()
+                Button(english ? "Close" : "閉じる") { showCodeqlSheet = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            Text(
+                english
+                    ? "Creates a temporary local CodeQL database for the selected repository and traces cross-file dataflows (1–3 minutes)."
+                    : "選択したリポジトリのローカル CodeQL DB を一時生成し、複数ファイルにまたがるデータフロー（SQLi・認証バイパス等）を深掘り解析します（1〜3分程度）。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            HStack(spacing: 10) {
+                Picker(english ? "Repository:" : "対象リポジトリ:", selection: $codeqlSelectedRepoId) {
+                    ForEach(repositories) { r in
+                        Text(r.name).tag(r.id)
+                    }
+                }
+                .frame(maxWidth: 380)
+
+                Button {
+                    Task { await runCodeqlScan() }
+                } label: {
+                    if codeqlScanning {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.small)
+                            Text(english ? "Analyzing…" : "深掘り解析中…")
+                        }
+                    } else {
+                        Label(english ? "Run CodeQL" : "深掘り解析を実行", systemImage: "play.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(codeqlScanning || codeqlSelectedRepoId.isEmpty)
+            }
+
+            if !codeqlError.isEmpty {
+                Text(codeqlError)
+                    .font(.caption)
+                    .foregroundStyle(SemanticColors.role("dangerText"))
+            }
+
+            Divider()
+
+            if codeqlResults.isEmpty && !codeqlScannedAt.isEmpty && codeqlError.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(SemanticColors.role("successText"))
+                    Text(english ? "0 cross-file issues found by CodeQL (\(codeqlScannedAt))." : "CodeQL によるファイル横断の脆弱性は検出されませんでした（\(codeqlScannedAt)）。")
+                        .font(.caption.weight(.medium))
+                }
+                .padding(.vertical, 8)
+            } else if !codeqlResults.isEmpty {
+                Text(english ? "CodeQL Findings (\(codeqlResults.count)) · \(codeqlScannedAt)" : "CodeQL 検出結果（\(codeqlResults.count)件）· \(codeqlScannedAt)")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                List(Array(codeqlResults.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text((item["severity"] ?? "medium").uppercased())
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(SemanticColors.tierColor((item["severity"] ?? "") == "high" ? "P1" : "P2").opacity(0.18), in: Capsule())
+                            Text(item["rule_id"] ?? "")
+                                .font(.caption.monospaced().bold())
+                        }
+                        if let f = item["file"], !f.isEmpty {
+                            Text(f).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                        if let m = item["message"], !m.isEmpty {
+                            Text(m).font(.caption2).foregroundStyle(.primary).lineLimit(3)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .frame(width: 680, height: 460)
+    }
+
+    private func runCodeqlScan() async {
+        guard backend.isReady, !codeqlScanning, !codeqlSelectedRepoId.isEmpty else { return }
+        await MainActor.run {
+            codeqlScanning = true
+            codeqlError = ""
+            codeqlResults = []
+        }
+        defer { Task { @MainActor in codeqlScanning = false } }
+        do {
+            let json = try await requestJSON("/api/codeql/scan", body: ["diagram_id": codeqlSelectedRepoId])
+            let ok = (json["ok"] as? Bool) ?? false
+            if !ok {
+                await MainActor.run { codeqlError = (json["error"] as? String) ?? "CodeQL scan failed." }
+                return
+            }
+            let raw = (json["findings"] as? [[String: Any]]) ?? []
+            let parsed: [[String: String]] = raw.map { d in
+                [
+                    "rule_id": (d["rule_id"] as? String) ?? "",
+                    "severity": (d["severity"] as? String) ?? "medium",
+                    "file": (d["file"] as? String) ?? "",
+                    "message": (d["message"] as? String) ?? "",
+                ]
+            }
+            let scanned = (json["scanned_at"] as? String) ?? ""
+            await MainActor.run {
+                codeqlResults = parsed
+                codeqlScannedAt = scanned
+            }
+        } catch {
+            await MainActor.run { codeqlError = error.localizedDescription }
+        }
     }
 
     private func refreshEngineStatus(force: Bool) async {
@@ -6355,12 +6713,14 @@ struct MainContentView: View {
                 }
             }
             let trivyAt = (json["trivy_db_at"] as? String) ?? ""
+            let eolAt = (json["eol_db_at"] as? String) ?? ""
             let yaraCount = (json["yara_rule_count"] as? Int) ?? 5
             let yaraAt = (json["yara_updated_at"] as? String) ?? ""
             let fCounts = (json["finding_counts"] as? [String: [String: Int]]) ?? [:]
             await MainActor.run {
                 engineToolVersions = versions
                 engineFindingCounts = fCounts
+                if !eolAt.isEmpty { engineEolDbAt = eolAt }
                 engineAiSummary = aiDesc
                 engineYaraRuleCount = yaraCount
                 engineYaraUpdatedAt = yaraAt

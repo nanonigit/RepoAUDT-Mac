@@ -918,12 +918,15 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
         ("trivy", "--version"),
         ("yara", "--version"),
         ("semgrep", "--version"),
+        ("codeql", "--version"),
+        ("checkov", "--version"),
         ("ruff", "--version"),
         ("hadolint", "--version"),
         ("gitleaks", "version"),
         ("trufflehog", "--version"),
         ("zizmor", "--version"),
         ("actionlint", "-version"),
+        ("nuclei", "-version"),
     )
     tools: Dict[str, Dict[str, Any]] = {}
     for name, flag in specs:
@@ -954,11 +957,18 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
                 pass
 
     yara_info = _yara_rules_summary()
+    eol_db_at = ""
+    try:
+        import eol_checker
+        eol_db_at = eol_checker.get_eol_cache_updated_at()
+    except Exception:
+        pass
     data = {
         "ok": True,
         "checked_at": datetime.now().strftime("%Y/%m/%d %H:%M"),
         "tools": tools,
         "trivy_db_at": trivy_db_at,
+        "eol_db_at": eol_db_at,
         "yara_rule_count": yara_info["rule_count"],
         "yara_updated_at": yara_info["updated_at"],
         "finding_counts": _collect_engine_finding_counts(),
@@ -999,14 +1009,43 @@ def update_audit_databases(target: str = "trivy") -> Dict[str, Any]:
                     any_ok = True
                     messages.append("Trivy DB 最新化完了")
                 else:
-                    messages.append(f"Trivy DB 更新失敗")
+                    messages.append("Trivy DB 更新失敗")
             except Exception as exc:
                 messages.append(f"Trivy DB エラー: {exc}")
+        try:
+            import eol_checker
+            ok_eol, msg_eol, _ = eol_checker.refresh_eol_cache(force=True)
+            any_ok = any_ok or ok_eol
+            messages.append(msg_eol)
+        except Exception as exc:
+            messages.append(f"EOL DB エラー: {exc}")
 
     if tgt in ("yara", "all"):
         ok_y, msg_y = _update_yara_rules()
         any_ok = any_ok or ok_y
         messages.append(msg_y)
+
+    if tgt in ("nuclei", "dast", "all"):
+        env = os.environ.copy()
+        extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+        env["PATH"] = ":".join(extra_paths + ([env.get("PATH", "")] if env.get("PATH") else []))
+        nuclei_exe = shutil.which("nuclei", path=env["PATH"])
+        if nuclei_exe:
+            try:
+                proc = subprocess.run(
+                    [nuclei_exe, "-update-templates", "-silent"],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    env=env,
+                )
+                if proc.returncode == 0:
+                    any_ok = True
+                    messages.append("Nuclei テンプレート最新化完了")
+                else:
+                    messages.append("Nuclei テンプレート更新失敗")
+            except Exception as exc:
+                messages.append(f"Nuclei 更新エラー: {exc}")
 
     if tgt == "secrets":
         ok_s, msg_s = _upgrade_brew_formulae(["gitleaks", "trufflehog"])
@@ -1024,6 +1063,184 @@ def update_audit_databases(target: str = "trivy") -> Dict[str, Any]:
         "target": tgt,
         "message": " / ".join(messages) if messages else "更新完了",
         "engines": status,
+    }
+
+
+def run_nuclei_dast_scan(target_url: str, *, authorized: bool = False) -> Dict[str, Any]:
+    """Safe, opt-in Nuclei external surface scan (non-destructive misconfig/exposure/SSL/headers checks)."""
+    import ipaddress
+    import socket
+
+    if not authorized:
+        return {"ok": False, "error": "自社所有または診断許可のあるドメインであることを確認してください。"}
+    url = str(target_url or "").strip()
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return {"ok": False, "error": "有効な http:// または https:// URL を入力してください。"}
+
+    host = parsed.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return {"ok": False, "error": "ローカルループバックアドレスは DAST スキャン対象外です。"}
+    try:
+        resolved_ip = socket.gethostbyname(host)
+        ip_obj = ipaddress.ip_address(resolved_ip)
+        if ip_obj.is_loopback or ip_obj.is_link_local:
+            return {"ok": False, "error": "ループバックまたはリンクローカル IP はスキャン対象外です。"}
+    except Exception:
+        pass
+
+    env = os.environ.copy()
+    extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+    env["PATH"] = ":".join(extra_paths + ([env.get("PATH", "")] if env.get("PATH") else []))
+    nuclei_exe = shutil.which("nuclei", path=env["PATH"])
+    if not nuclei_exe:
+        return {"ok": False, "error": "Nuclei CLI がインストールされていません。"}
+
+    cmd = [
+        nuclei_exe,
+        "-u", url,
+        "-tags", "misconfig,exposure,ssl,headers",
+        "-severity", "medium,high,critical",
+        "-rate-limit", "20",
+        "-timeout", "10",
+        "-jsonl",
+        "-silent",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, env=env)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "Nuclei スキャンがタイムアウトしました（90秒）。"}
+    except OSError as exc:
+        return {"ok": False, "error": f"Nuclei 実行エラー: {exc}"}
+
+    findings: List[Dict[str, Any]] = []
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        info = obj.get("info") if isinstance(obj.get("info"), dict) else {}
+        refs = info.get("reference")
+        ref_url = refs[0] if isinstance(refs, list) and refs else (str(refs) if isinstance(refs, str) else "")
+        findings.append({
+            "template_id": str(obj.get("template-id") or ""),
+            "name": str(info.get("name") or obj.get("template-id") or "Nuclei Finding"),
+            "severity": str(info.get("severity") or "medium").lower(),
+            "matched_at": str(obj.get("matched-at") or url),
+            "description": str(info.get("description") or "")[:240],
+            "reference": ref_url,
+        })
+        if len(findings) >= 50:
+            break
+
+    return {
+        "ok": True,
+        "url": url,
+        "scanned_at": datetime.now().strftime("%Y/%m/%d %H:%M"),
+        "count": len(findings),
+        "findings": findings,
+    }
+
+
+def run_codeql_deep_scan(diagram_id: str) -> Dict[str, Any]:
+    """On-demand CodeQL cross-file dataflow SAST scan for a selected repository."""
+    import tempfile
+
+    env = os.environ.copy()
+    extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
+    env["PATH"] = ":".join(extra_paths + ([env.get("PATH", "")] if env.get("PATH") else []))
+    codeql_exe = shutil.which("codeql", path=env["PATH"])
+    if not codeql_exe:
+        return {"ok": False, "error": "CodeQL CLI がインストールされていません。"}
+
+    st = analyzer.load_saved_analyses()
+    diagrams = st.get("diagrams") if isinstance(st, dict) else []
+    target = next((d for d in (diagrams or []) if isinstance(d, dict) and str(d.get("id") or "") == diagram_id), None)
+    if not target:
+        return {"ok": False, "error": "指定されたリポジトリが見つかりません。"}
+
+    repo_name = str(target.get("repo") or diagram_id)
+    local_dir = str(target.get("local_path") or (target.get("source_revision") or {}).get("local_path") or "").strip()
+    if not local_dir or not Path(local_dir).is_dir():
+        # Fallback to ~/Git/<repo_name>
+        cand = Path.home() / "Git" / repo_name
+        if cand.is_dir():
+            local_dir = str(cand)
+        else:
+            return {"ok": False, "error": f"`{repo_name}` のローカルリポジトリが見つかりません。"}
+
+    repo_path = Path(local_dir)
+    if (repo_path / "package.json").exists():
+        lang = "javascript-typescript"
+    elif (repo_path / "requirements.txt").exists() or (repo_path / "pyproject.toml").exists():
+        lang = "python"
+    elif (repo_path / "go.mod").exists():
+        lang = "go"
+    else:
+        return {"ok": False, "error": "CodeQL 対応言語（JS/TS, Python, Go）が検出されませんでした。"}
+
+    with tempfile.TemporaryDirectory(prefix="repoaudt-codeql-") as tmp:
+        db_dir = Path(tmp) / "db"
+        sarif_path = Path(tmp) / "results.sarif"
+        try:
+            c_proc = subprocess.run(
+                [codeql_exe, "database", "create", str(db_dir), f"--language={lang}", f"--source-root={repo_path}", "--overwrite"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=env,
+            )
+            if c_proc.returncode != 0:
+                return {"ok": False, "error": f"CodeQL DB 作成エラー: {(c_proc.stderr or c_proc.stdout)[-240:]}"}
+
+            a_proc = subprocess.run(
+                [codeql_exe, "database", "analyze", str(db_dir), "--format=sarif-latest", f"--output={sarif_path}"],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                env=env,
+            )
+            if a_proc.returncode != 0 or not sarif_path.is_file():
+                return {"ok": False, "error": f"CodeQL 解析エラー: {(a_proc.stderr or a_proc.stdout)[-240:]}"}
+
+            sarif = json.loads(sarif_path.read_text(encoding="utf-8", errors="ignore"))
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "CodeQL 解析がタイムアウトしました（180秒）。"}
+        except Exception as exc:
+            return {"ok": False, "error": f"CodeQL 実行エラー: {exc}"}
+
+    findings: List[Dict[str, Any]] = []
+    for run in sarif.get("runs") or []:
+        for res in run.get("results") or []:
+            rule_id = str(res.get("ruleId") or "codeql")
+            msg = str((res.get("message") or {}).get("text") or rule_id)
+            level = str(res.get("level") or "warning").lower()
+            locs = res.get("locations") or []
+            file_uri = ""
+            line_no = 1
+            if locs and isinstance(locs[0], dict):
+                phys = locs[0].get("physicalLocation") or {}
+                file_uri = str((phys.get("artifactLocation") or {}).get("uri") or "")
+                line_no = int((phys.get("region") or {}).get("startLine") or 1)
+            findings.append({
+                "rule_id": rule_id,
+                "severity": "high" if level == "error" else ("medium" if level == "warning" else "low"),
+                "file": f"{file_uri}:{line_no}" if file_uri else "",
+                "message": msg[:260],
+            })
+            if len(findings) >= 50:
+                break
+
+    return {
+        "ok": True,
+        "repo": repo_name,
+        "language": lang,
+        "scanned_at": datetime.now().strftime("%Y/%m/%d %H:%M"),
+        "count": len(findings),
+        "findings": findings,
     }
 
 
@@ -1666,6 +1883,25 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(200, update_audit_databases(target=target))
             except Exception as exc:
                 self._send_json(400, {"ok": False, "message": str(exc)})
+            return
+
+        if self.path.startswith("/api/dast/scan"):
+            try:
+                body = json.loads(body_raw) if body_raw else {}
+                target_url = str(body.get("url") or "").strip()
+                authorized = bool(body.get("authorized", False))
+                self._send_json(200, run_nuclei_dast_scan(target_url, authorized=authorized))
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if self.path.startswith("/api/codeql/scan"):
+            try:
+                body = json.loads(body_raw) if body_raw else {}
+                did = str(body.get("diagram_id") or "").strip()
+                self._send_json(200, run_codeql_deep_scan(did))
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
             return
 
         if self.path.startswith("/api/notifications/test"):

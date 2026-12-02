@@ -159,12 +159,15 @@ def _probe_cli_scanners(outdated_map: Dict[str, str] | None = None) -> list[Dict
         ("trivy", "Trivy (SCA / IaC / License / SBOM)", ["--version"], "brew install trivy"),
         ("yara", "YARA (Local Malware & Backdoor)", ["--version"], "brew install yara"),
         ("semgrep", "Semgrep (SAST Security Audit)", ["--version"], "brew install semgrep"),
+        ("codeql", "CodeQL (Deep Cross-File SAST)", ["--version"], "github/codeql-cli-binaries"),
+        ("checkov", "Checkov (Terraform / Cloud IaC)", ["--version"], "uv tool install checkov"),
         ("ruff", "Ruff (Python Lint / SAST)", ["--version"], "brew install ruff"),
         ("zizmor", "zizmor (GitHub Actions Security)", ["--version"], "brew install zizmor"),
         ("actionlint", "actionlint (GitHub Actions Syntax)", ["-version"], "brew install actionlint"),
         ("hadolint", "Hadolint (Dockerfile Audit)", ["--version"], "brew install hadolint"),
+        ("nuclei", "Nuclei (DAST External Surface)", ["-version"], "projectdiscovery/nuclei"),
     ]
-    tool_dirs = ("/opt/homebrew/bin", "/usr/local/bin")
+    tool_dirs = ("/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin"))
     results: list[Dict[str, Any]] = []
     for name, label, ver_args, hint in specs:
         found = next((f"{d}/{name}" for d in tool_dirs if Path(f"{d}/{name}").exists()), "") or (shutil.which(name) or "")

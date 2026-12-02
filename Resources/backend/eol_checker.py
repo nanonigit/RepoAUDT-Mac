@@ -313,3 +313,97 @@ def extract_repo_runtime_and_framework_versions(repo_dir: Path) -> Dict[str, str
             found.setdefault("python", m_py.group(1))
 
     return found
+
+
+EOL_REFRESH_PRODUCTS = ("nodejs", "nextjs", "python", "postgresql", "redis", "go", "ruby", "php", "react")
+
+
+def get_eol_cache_updated_at() -> str:
+    """Return latest mtime of cached endoflife.date JSON files formatted as YYYY/MM/DD HH:MM."""
+    from datetime import datetime
+    cdir = _cache_dir()
+    if not cdir.is_dir():
+        return ""
+    latest_ts = 0.0
+    for f in cdir.glob("*.json"):
+        try:
+            mt = f.stat().st_mtime
+            if mt > latest_ts:
+                latest_ts = mt
+        except OSError:
+            continue
+    if latest_ts <= 0:
+        return ""
+    return datetime.fromtimestamp(latest_ts).strftime("%Y/%m/%d %H:%M")
+
+
+def refresh_eol_cache(*, force: bool = False):
+    """Refresh official endoflife.date JSON caches for core runtimes and databases."""
+    cdir = _cache_dir()
+    if force and cdir.is_dir():
+        for prod in EOL_REFRESH_PRODUCTS:
+            _MEM_CACHE.pop(prod, None)
+            try:
+                (cdir / f"{prod}.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    ok_count = 0
+    for prod in EOL_REFRESH_PRODUCTS:
+        try:
+            cycles, _ = fetch_product_cycles(prod)
+            if cycles:
+                ok_count += 1
+        except Exception:
+            continue
+    if ok_count > 0:
+        return True, f"endoflife.date DB更新完了（{ok_count}製品）", {"updated_at": get_eol_cache_updated_at()}
+    return False, "endoflife.date 接続失敗（内蔵フォールバックを使用）", {}
+
+
+def scan_eol_runtimes(repo: Path, match_component):
+    """Scan repository runtimes/DBs against endoflife.date and return normalized findings."""
+    found = extract_repo_runtime_and_framework_versions(Path(repo))
+    # Also inspect docker-compose files for postgres/redis image versions
+    for dc in Path(repo).rglob("docker-compose*.yml"):
+        if not dc.is_file() or "node_modules" in dc.parts:
+            continue
+        try:
+            txt = dc.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for img, prod in (("postgres", "postgresql"), ("postgresql", "postgresql"), ("redis", "redis")):
+            m = re.search(rf"image:\s*['\"]?(?:docker\.io/(?:library/)?)?{img}:(\d+(?:\.\d+)?)", txt, re.IGNORECASE)
+            if m:
+                found.setdefault(prod, m.group(1))
+
+    if not found:
+        return [], "no_files"
+
+    findings: List[Dict[str, Any]] = []
+    for ev in evaluate_runtime_eol(found):
+        if not isinstance(ev, dict):
+            continue
+        prod = str(ev.get("product") or "")
+        is_eol = ev.get("is_eol") is True
+        eol_date = str(ev.get("eol") or ev.get("eol_date") or "")
+        cycle = str(ev.get("cycle") or "")
+        latest = str(ev.get("latest") or "")
+        if is_eol:
+            findings.append({
+                "severity": "high",
+                "priority_tier": "P1",
+                "category": "Dependencies (SCA)",
+                "rule_id": f"eol-{prod}-{cycle}",
+                "title": f"[EOL] {prod} {cycle} はサポート終了済みです（EOL: {eol_date}）",
+                "file": f"runtime:{prod} (Target: {match_component('Dockerfile')})",
+                "desc": (
+                    f"`{prod} {cycle}` は `{eol_date}` に公式サポート（EOL）が終了しています。"
+                    + (f" 最新サポート版（`{latest}` 等）への更新を推奨します。" if latest else "")
+                ),
+                "official_source": f"https://endoflife.date/{prod}",
+                "scanner": "eol",
+                "confidence": "high",
+            })
+
+    return findings, "complete"

@@ -847,8 +847,8 @@ struct SystemUpdateView: View {
                     Text(english ? "Runtime & App Update" : "実行環境の診断・アップデート")
                         .font(.title2.bold())
                     Text(english
-                         ? "Check Python, GitHub CLI, Copilot SDK, 9 CLI security scanners, and update RepoAUDT Mac from GitHub."
-                         : "Python・GitHub CLI・Copilot SDK・9 種の CLI セキュリティスキャナの状態確認と、GitHub からのアプリ更新を行います。")
+                         ? "Check Python, GitHub CLI, Copilot SDK, 12 CLI security scanners, and update RepoAUDT Mac from GitHub."
+                         : "Python・GitHub CLI・Copilot SDK・12 種の CLI セキュリティスキャナの状態確認と、GitHub からのアプリ更新を行います。")
                         .foregroundStyle(.secondary)
                 }
 
