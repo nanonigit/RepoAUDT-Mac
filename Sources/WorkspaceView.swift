@@ -254,6 +254,7 @@ struct MainContentView: View {
     @AppStorage("remediationTrackerPageSize") private var remediationTrackerPageSize = 5
     @State private var remediationTrackerPageIndex = 0
     @State private var remediationTrackerTab = "pending"
+    @State private var remediationTrackerTierFilter = "ALL"
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -4174,12 +4175,32 @@ struct MainContentView: View {
     }
 
     private func sendTestNotification(channel: String) async {
-        guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/notifications/test") else { return }
         await MainActor.run {
             notifTestingChannel = channel
             notifStatusMessage = ""
         }
         defer { Task { @MainActor in notifTestingChannel = nil } }
+
+        if channel == "macos" {
+            let title = english ? "RepoAUDT Mac — Test Notification" : "RepoAUDT Mac — テスト通知"
+            let body = english
+                ? "macOS notifications are working (alerts will appear for new commits and P0/P1 findings)."
+                : "macOS 通知は正常に動作しています（新着コミット・新規 P0/P1 検出時にお知らせします）。"
+            let (ok, msg): (Bool, String) = await withCheckedContinuation { continuation in
+                AppNotificationManager.sendNotification(title: title, body: body, identifierPrefix: "repoaudt-test") { ok, msg in
+                    continuation.resume(returning: (ok, msg))
+                }
+            }
+            await MainActor.run {
+                notifStatusIsError = !ok
+                notifStatusMessage = ok
+                    ? (english ? "macOS notification sent." : "macOS 通知を送信しました")
+                    : msg
+            }
+            return
+        }
+
+        guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/notifications/test") else { return }
         var body: [String: Any] = ["channel": channel]
         if channel == "google_chat" {
             let trimmed = notifGoogleChatWebhookInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -8112,7 +8133,15 @@ struct MainContentView: View {
                 .buttonStyle(.plain)
 
                 if !remediationTrackerCardCollapsed {
-                    let activeListCount = remediationTrackerTab == "pending" ? pendingRecords.count : resolvedRecords.count
+                    let baseRecords = remediationTrackerTab == "pending" ? pendingRecords : resolvedRecords
+                    let tierOrder = ["P0", "P1", "P2", "P3"]
+                    let filteredPendingRecords = remediationTrackerTierFilter == "ALL"
+                        ? pendingRecords
+                        : pendingRecords.filter { $0.tier.uppercased() == remediationTrackerTierFilter }
+                    let filteredResolvedRecords = remediationTrackerTierFilter == "ALL"
+                        ? resolvedRecords
+                        : resolvedRecords.filter { $0.tier.uppercased() == remediationTrackerTierFilter }
+                    let activeListCount = remediationTrackerTab == "pending" ? filteredPendingRecords.count : filteredResolvedRecords.count
                     let trPageSize = max(1, remediationTrackerPageSize)
                     let trTotalPages = max(1, (activeListCount + trPageSize - 1) / trPageSize)
                     let trSafePage = min(max(0, remediationTrackerPageIndex), trTotalPages - 1)
@@ -8135,14 +8164,21 @@ struct MainContentView: View {
                         .labelsHidden()
                         .frame(width: 280)
 
-                        if remediationTrackerTab == "pending" && !pendingRecords.isEmpty {
+                        if remediationTrackerTab == "pending" && !filteredPendingRecords.isEmpty {
+                            let filterPrefix = remediationTrackerTierFilter == "ALL" ? "" : "\(remediationTrackerTierFilter) "
                             Button {
-                                copyTrackerRemediationRequest(records: pendingRecords, feedbackKey: "tracker_batch")
+                                copyTrackerRemediationRequest(
+                                    records: filteredPendingRecords,
+                                    feedbackKey: "tracker_batch",
+                                    tierFilter: remediationTrackerTierFilter
+                                )
                             } label: {
                                 Label(
                                     copiedRevocationKey == "tracker_batch"
                                         ? (english ? "Copied!" : "コピー済")
-                                        : (english ? "Copy All Pending (\(pendingRecords.count))" : "一括修正依頼をコピー (\(pendingRecords.count))"),
+                                        : (english
+                                            ? "Copy \(filterPrefix)Pending (\(filteredPendingRecords.count))"
+                                            : "\(filterPrefix)一括修正依頼をコピー (\(filteredPendingRecords.count))"),
                                     systemImage: copiedRevocationKey == "tracker_batch" ? "checkmark" : "doc.on.doc"
                                 )
                             }
@@ -8161,14 +8197,66 @@ struct MainContentView: View {
                         }
                     }
 
+                    // P0-P3 priority tier filter pills
+                    HStack(spacing: 6) {
+                        let allSelected = remediationTrackerTierFilter == "ALL"
+                        Button {
+                            remediationTrackerTierFilter = "ALL"
+                            remediationTrackerPageIndex = 0
+                        } label: {
+                            Text(english ? "All (\(baseRecords.count))" : "すべて (\(baseRecords.count))")
+                                .font(.caption.monospacedDigit().weight(allSelected ? .bold : .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    allSelected ? Color.accentColor.opacity(0.22) : Color(nsColor: .controlBackgroundColor),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().stroke(allSelected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: 1)
+                                )
+                                .foregroundStyle(allSelected ? Color.accentColor : .secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(tierOrder, id: \.self) { tier in
+                            let count = baseRecords.filter { $0.tier.uppercased() == tier }.count
+                            let isSelected = remediationTrackerTierFilter == tier
+                            let tint = SemanticColors.tierColor(tier)
+                            Button {
+                                remediationTrackerTierFilter = tier
+                                remediationTrackerPageIndex = 0
+                            } label: {
+                                Text("\(tier) (\(count))")
+                                    .font(.caption.monospacedDigit().weight(isSelected ? .bold : .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        isSelected ? tint.opacity(0.22) : Color(nsColor: .controlBackgroundColor),
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule().stroke(isSelected ? tint : Color.secondary.opacity(0.25), lineWidth: 1)
+                                    )
+                                    .foregroundStyle(isSelected ? tint : (count > 0 ? tint.opacity(0.85) : .secondary.opacity(0.55)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+
                     if remediationTrackerTab == "pending" {
-                        if pendingRecords.isEmpty {
-                            Text(english ? "No pending remediation requests." : "現在「対応待ち」の修正依頼はありません。")
+                        if filteredPendingRecords.isEmpty {
+                            Text(
+                                remediationTrackerTierFilter == "ALL"
+                                    ? (english ? "No pending remediation requests." : "現在「対応待ち」の修正依頼はありません。")
+                                    : (english ? "No pending \(remediationTrackerTierFilter) remediation requests." : "現在「対応待ち」の \(remediationTrackerTierFilter) 修正依頼はありません。")
+                            )
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 6)
                         } else {
-                            let pendingSlice = trStart < trEnd ? Array(pendingRecords[trStart..<trEnd]) : []
+                            let pendingSlice = trStart < trEnd ? Array(filteredPendingRecords[trStart..<trEnd]) : []
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(pendingSlice) { rec in
                                     let tierTint = SemanticColors.tierColor(rec.tier)
@@ -8233,13 +8321,17 @@ struct MainContentView: View {
                             }
                         }
                     } else {
-                        if resolvedRecords.isEmpty {
-                            Text(english ? "No resolved findings recorded yet." : "修正確認済みの項目はまだありません。")
+                        if filteredResolvedRecords.isEmpty {
+                            Text(
+                                remediationTrackerTierFilter == "ALL"
+                                    ? (english ? "No resolved findings recorded yet." : "修正確認済みの項目はまだありません。")
+                                    : (english ? "No resolved \(remediationTrackerTierFilter) findings recorded yet." : "\(remediationTrackerTierFilter) の修正確認済み項目はまだありません。")
+                            )
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 6)
                         } else {
-                            let resolvedSlice = trStart < trEnd ? Array(resolvedRecords[trStart..<trEnd]) : []
+                            let resolvedSlice = trStart < trEnd ? Array(filteredResolvedRecords[trStart..<trEnd]) : []
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(resolvedSlice) { rec in
                                     HStack(spacing: 10) {
@@ -8888,21 +8980,64 @@ struct MainContentView: View {
             if lhs.status != rhs.status { return lhs.status == "requested" }
             return lhs.elapsedDays > rhs.elapsedDays
         }
-        let pending = allRecords.filter { $0.status == "requested" }
-        let resolved = allRecords.filter { $0.status == "resolved" }
+        let allPending = allRecords.filter { $0.status == "requested" }
+        let allResolved = allRecords.filter { $0.status == "resolved" }
+        let pending = remediationTrackerTierFilter == "ALL"
+            ? allPending
+            : allPending.filter { $0.tier.uppercased() == remediationTrackerTierFilter }
+        let resolved = remediationTrackerTierFilter == "ALL"
+            ? allResolved
+            : allResolved.filter { $0.tier.uppercased() == remediationTrackerTierFilter }
+        let tierOrder = ["P0", "P1", "P2", "P3"]
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(english ? "Remediation Request Tracker" : "修正依頼トラッカー（対応待ち・修正確認済み）")
                     .font(.title3.bold())
                 Spacer()
-                Text(english ? "Pending \(pending.count) · Resolved \(resolved.count)" : "対応待ち \(pending.count)件 · 解消済 \(resolved.count)件")
+                Text(english ? "Pending \(allPending.count) · Resolved \(allResolved.count)" : "対応待ち \(allPending.count)件 · 解消済 \(allResolved.count)件")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Button(english ? "Close" : "閉じる") {
                     showRemediationTrackerSheet = false
                 }
                 .keyboardShortcut(.cancelAction)
+            }
+            if !allRecords.isEmpty {
+                HStack(spacing: 6) {
+                    let allSelected = remediationTrackerTierFilter == "ALL"
+                    Button {
+                        remediationTrackerTierFilter = "ALL"
+                    } label: {
+                        Text(english ? "All (\(allPending.count))" : "すべて (\(allPending.count))")
+                            .font(.caption.monospacedDigit().weight(allSelected ? .bold : .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(allSelected ? Color.accentColor.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
+                            .overlay(Capsule().stroke(allSelected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: 1))
+                            .foregroundStyle(allSelected ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(tierOrder, id: \.self) { tier in
+                        let count = allPending.filter { $0.tier.uppercased() == tier }.count
+                        let isSelected = remediationTrackerTierFilter == tier
+                        let tint = SemanticColors.tierColor(tier)
+                        Button {
+                            remediationTrackerTierFilter = tier
+                        } label: {
+                            Text("\(tier) (\(count))")
+                                .font(.caption.monospacedDigit().weight(isSelected ? .bold : .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(isSelected ? tint.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
+                                .overlay(Capsule().stroke(isSelected ? tint : Color.secondary.opacity(0.25), lineWidth: 1))
+                                .foregroundStyle(isSelected ? tint : (count > 0 ? tint.opacity(0.85) : .secondary.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
             }
             Divider()
             if allRecords.isEmpty {
@@ -8971,16 +9106,21 @@ struct MainContentView: View {
                                 .padding(.vertical, 4)
                             }
                         } header: {
+                            let filterPrefix = remediationTrackerTierFilter == "ALL" ? "" : "\(remediationTrackerTierFilter) "
                             HStack {
                                 Text(english ? "Pending Remediation (\(pending.count))" : "対応待ち（\(pending.count)件）")
                                 Spacer()
                                 Button {
-                                    copyTrackerRemediationRequest(records: pending, feedbackKey: "tracker_batch")
+                                    copyTrackerRemediationRequest(
+                                        records: pending,
+                                        feedbackKey: "tracker_batch",
+                                        tierFilter: remediationTrackerTierFilter
+                                    )
                                 } label: {
                                     Label(
                                         copiedRevocationKey == "tracker_batch"
                                             ? (english ? "Copied!" : "コピー済")
-                                            : (english ? "Copy All Pending (\(pending.count))" : "一括修正依頼をコピー (\(pending.count))"),
+                                            : (english ? "Copy \(filterPrefix)Pending (\(pending.count))" : "\(filterPrefix)一括修正依頼をコピー (\(pending.count))"),
                                         systemImage: copiedRevocationKey == "tracker_batch" ? "checkmark" : "doc.on.doc"
                                     )
                                 }
@@ -9030,7 +9170,7 @@ struct MainContentView: View {
         .frame(minWidth: 780, minHeight: 480)
     }
 
-    private func copyTrackerRemediationRequest(records: [RemediationRequestRecord], feedbackKey: String) {
+    private func copyTrackerRemediationRequest(records: [RemediationRequestRecord], feedbackKey: String, tierFilter: String = "ALL") {
         guard !records.isEmpty else { return }
         var enLines: [String] = []
         var jaLines: [String] = []
@@ -9042,9 +9182,10 @@ struct MainContentView: View {
             enLines.append("- \(codeTag) `\(rec.repo)` · `\(rec.file)` (\(elapsedEn))\n  - \(rec.title)")
             jaLines.append("- \(codeTag) `\(rec.repo)` · `\(rec.file)`（\(elapsedJa)）\n  - \(rec.title)")
         }
+        let tierPrefix = (tierFilter == "ALL" || tierFilter.isEmpty) ? "" : "[\(tierFilter)] "
 
         let text = """
-        # 🛡️ Security Remediation Follow-Up Request (\(records.count) pending item(s))
+        # 🛡️ \(tierPrefix)Security Remediation Follow-Up Request (\(records.count) pending item(s))
 
         Hi team, following up on the pending security remediation item(s) below. Could you please share the current status or fix them when you have a moment?
 
@@ -9054,7 +9195,7 @@ struct MainContentView: View {
 
         ---
 
-        # 🛡️ セキュリティ修正依頼 進捗確認・リマインド（対応待ち \(records.count)件）
+        # 🛡️ \(tierPrefix)セキュリティ修正依頼 進捗確認・リマインド（対応待ち \(records.count)件）
 
         お疲れさまです！以下のセキュリティ指摘について、現在「対応待ち」となっております。ご対応状況のご共有または修正のご対応をお願いいたします。
 

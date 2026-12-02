@@ -8,6 +8,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_NOTIFICATION_SETTINGS: Dict[str, Any] = {
@@ -52,8 +53,34 @@ def mask_webhook_url(url: str) -> str:
         return f"{clean[:20]}..."
 
 
+def _enqueue_app_native_notification(title: str, body: str) -> bool:
+    """When RepoAUDT Mac.app is running, enqueue to its native UNUserNotificationCenter queue
+    so notifications display the official RepoAUDT Mac app icon instead of Script Editor."""
+    try:
+        chk = subprocess.run(
+            ["/usr/bin/pgrep", "-x", "RepoAUDT Mac"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        if chk.returncode != 0:
+            return False
+        queue_dir = Path.home() / ".repoaudt"
+        queue_dir.mkdir(parents=True, exist_ok=True)
+        queue_file = queue_dir / "macos_notify_queue.jsonl"
+        line = json.dumps({"title": str(title), "body": str(body)}, ensure_ascii=False) + "\n"
+        with queue_file.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+        return True
+    except Exception:
+        return False
+
+
 def send_macos_notification(title: str, body: str) -> Tuple[bool, str]:
-    """Deliver a native macOS notification via osascript (works both in-app and headless launchd)."""
+    """Deliver a native macOS notification (uses RepoAUDT Mac.app icon when running, osascript fallback for headless launchd)."""
+    if _enqueue_app_native_notification(title, body):
+        return True, "macOS 通知を送信しました"
     script = (
         "on run argv\n"
         "  display notification (item 2 of argv) with title (item 1 of argv) sound name \"default\"\n"

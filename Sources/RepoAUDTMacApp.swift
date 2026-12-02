@@ -5,27 +5,96 @@ import UserNotifications
 import WebKit
 
 enum AppNotificationManager {
+    private static var queueTimer: DispatchSourceTimer?
+    private static let queueFileURL: URL = {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".repoaudt", isDirectory: true)
+            .appendingPathComponent("macos_notify_queue.jsonl")
+    }()
+
     static func requestAuthorization() {
         guard Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
-    static func sendAnalysisCompleted(title: String, body: String) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        let request = UNNotificationRequest(
-            identifier: "repoaudt-analysis-\(UUID().uuidString)",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request) { error in
-            if let error = error {
-                NSLog("Failed to deliver analysis notification: \(error)")
+    static func sendNotification(
+        title: String,
+        body: String,
+        identifierPrefix: String = "repoaudt-notif",
+        completion: ((Bool, String) -> Void)? = nil
+    ) {
+        guard Bundle.main.bundleIdentifier != nil else {
+            completion?(false, "バンドルIDが見つかりません")
+            return
+        }
+        let center = UNUserNotificationCenter.current()
+        let deliver = {
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "\(identifierPrefix)-\(UUID().uuidString)",
+                content: content,
+                trigger: nil
+            )
+            center.add(request) { error in
+                if let error = error {
+                    NSLog("Failed to deliver notification: \(error)")
+                    completion?(false, "macOS 通知の送信に失敗しました: \(error.localizedDescription)")
+                } else {
+                    completion?(true, "macOS 通知を送信しました")
+                }
             }
         }
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                deliver()
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+                    if granted {
+                        deliver()
+                    } else {
+                        let detail = error?.localizedDescription ?? "通知が許可されていません"
+                        completion?(false, "macOS 通知が許可されていません（システム設定 > 通知 > RepoAUDT Mac を確認してください）: \(detail)")
+                    }
+                }
+            case .denied:
+                completion?(false, "macOS 通知がオフになっています。システム設定 > 通知 > RepoAUDT Mac から許可してください。")
+            @unknown default:
+                deliver()
+            }
+        }
+    }
+
+    static func sendAnalysisCompleted(title: String, body: String) {
+        sendNotification(title: title, body: body, identifierPrefix: "repoaudt-analysis")
+    }
+
+    static func startQueueWatcher() {
+        guard queueTimer == nil, Bundle.main.bundleIdentifier != nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.5)
+        timer.setEventHandler {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: queueFileURL.path) else { return }
+            guard let data = try? Data(contentsOf: queueFileURL), !data.isEmpty else {
+                try? fm.removeItem(at: queueFileURL)
+                return
+            }
+            try? fm.removeItem(at: queueFileURL)
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            for line in text.split(separator: "\n") {
+                guard let lineData = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                      let title = obj["title"] as? String,
+                      let body = obj["body"] as? String else { continue }
+                sendNotification(title: title, body: body, identifierPrefix: "repoaudt-backend")
+            }
+        }
+        timer.resume()
+        queueTimer = timer
     }
 }
 
@@ -364,6 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if Bundle.main.bundleIdentifier != nil {
             UNUserNotificationCenter.current().delegate = self
             AppNotificationManager.requestAuthorization()
+            AppNotificationManager.startQueueWatcher()
         }
         if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
            let iconImg = NSImage(contentsOfFile: iconPath) {
