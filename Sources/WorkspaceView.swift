@@ -683,7 +683,8 @@ struct MainContentView: View {
                         Text("English").tag("en")
                     }
                     .labelsHidden()
-                    .frame(width: 105)
+                    .controlSize(.small)
+                    .frame(width: 94)
                     .help(english ? "Display language" : "表示言語")
                 }
             }

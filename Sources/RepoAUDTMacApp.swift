@@ -399,6 +399,7 @@ struct RepoAUDTMacApp: App {
             MainContentView(coordinator: appDelegate.coordinator)
                 .frame(minWidth: 900, minHeight: 620)
         }
+        .windowToolbarStyle(.unifiedCompact)
         .defaultSize(width: 1180, height: 800)
         .commands {
             TextEditingCommands()
