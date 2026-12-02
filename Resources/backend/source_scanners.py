@@ -560,6 +560,63 @@ def _is_jsx_babel_script_false_positive(src_lines: List[str], line: int) -> bool
     return False
 
 
+_WEB_SERVER_IMPORT_RE = re.compile(
+    r"^\s*(?:from|import)\s+(?:fastapi|flask|django|starlette|aiohttp|tornado|bottle|sanic|falcon)\b",
+    re.MULTILINE,
+)
+_NON_PROD_SCRIPT_PATH_PARTS = (
+    "docs/", "scripts/", ".github/", "skills/", "evals/", "tools/", "tests/", "test/", "benchmarks/",
+)
+
+
+def _is_safe_dynamic_urllib(relative: str, src_lines: List[str], line: int) -> bool:
+    """Deterministic filter for Semgrep `dynamic-urllib-use-detected` false positives.
+
+    Returns True (skip) when:
+    1. Explicitly audited with `# noqa: S310`, `# nosec`, or `# nosemgrep`.
+    2. URL scheme is validated to `http`/`https` in the surrounding window.
+    3. `Request(...)` / `urlopen(...)` resolves to a hardcoded `https://` / `http://` literal or constant.
+    4. The file is a local CLI / CI / docs / eval / skill script without any web-server framework.
+    """
+    if not src_lines or line < 1 or line > len(src_lines):
+        return False
+    target_line = src_lines[line - 1]
+    low_target = target_line.lower()
+    if any(tok in low_target for tok in ("noqa: s310", "noqa", "nosec", "nosemgrep")):
+        return True
+
+    ctx_window = "\n".join(src_lines[max(0, line - 14) : min(len(src_lines), line + 2)])
+    low_ctx = ctx_window.lower()
+
+    # Scheme validation guard present nearby
+    if any(tok in low_ctx for tok in ('scheme not in ("http", "https")', "scheme not in ('http', 'https')", 'startswith(("http://", "https://"))', "startswith(('http://', 'https://'))", "startswith('https://')", 'startswith("https://")')):
+        return True
+
+    # Direct https:// / http:// literal in Request(...), urlopen(...), or nearby url assignment
+    if re.search(r"""(?:Request|urlopen)\s*\(\s*f?['"]https?://""", ctx_window):
+        return True
+    if re.search(r"""\b(?:url|api_url|endpoint|target_url|webhook_url)\s*=\s*f?['"]https?://""", ctx_window):
+        return True
+
+    # Non-production CLI / CI / docs / eval / skill script with no web server imports
+    low_rel = relative.replace("\\", "/").lower()
+    full_text = "\n".join(src_lines)
+    is_non_prod_script = any(
+        low_rel.startswith(part) or f"/{part}" in low_rel for part in _NON_PROD_SCRIPT_PATH_PARTS
+    )
+    if is_non_prod_script and not _WEB_SERVER_IMPORT_RE.search(full_text):
+        return True
+
+    # Module-level constant URL starting with https:// (e.g. ENDPOINT = "https://...")
+    req_var_match = re.search(r"Request\s*\(\s*(?:f?['\"]\{)?([A-Z][A-Z0-9_]{2,})", ctx_window)
+    if req_var_match:
+        const_name = req_var_match.group(1)
+        if re.search(rf"""^\s*{re.escape(const_name)}\s*=\s*['"]https?://""", full_text, re.MULTILINE):
+            return True
+
+    return False
+
+
 def parse_semgrep(raw, directory, files, match_component):
     """Parse Semgrep JSON output into normalized SAST findings."""
     text = raw.decode("utf-8", errors="ignore").strip() if isinstance(raw, (bytes, bytearray)) else str(raw).strip()
@@ -606,6 +663,13 @@ def parse_semgrep(raw, directory, files, match_component):
             except OSError:
                 src_lines = []
             if _is_jsx_babel_script_false_positive(src_lines, line):
+                continue
+        elif "dynamic-urllib-use-detected" in low_check_id:
+            try:
+                src_lines = (directory / relative).read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                src_lines = []
+            if _is_safe_dynamic_urllib(relative, src_lines, line):
                 continue
         elif "dangerouslysetinnerhtml" in low_check_id:
             try:
