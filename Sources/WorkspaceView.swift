@@ -3198,6 +3198,8 @@ struct MainContentView: View {
         accent: Color,
         textTint: Color,
         trendSeries: [Int] = [],
+        isSelected: Bool = false,
+        showReverify: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
         let effectiveAccent = count > 0 ? accent : Color.secondary
@@ -3223,7 +3225,7 @@ struct MainContentView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if count > 0 {
+                    if showReverify && count > 0 {
                         Button {
                             Task { await reloadAndAnalyzeRepositories(force: true, tier: tier) }
                         } label: {
@@ -3687,55 +3689,109 @@ struct MainContentView: View {
                 }
             }
 
-            // 4 clickable P0-P3 KPI cards (same native look as Dashboard)
-            HStack(spacing: 10) {
-                ForEach([
-                    ("P0", english ? "Critical" : "緊急対応", p0Count, english ? "Secrets / Malware" : "シークレット漏洩 / マルウェア"),
-                    ("P1", english ? "High" : "最優先", p1Count, english ? "KEV / RCE / Auth" : "KEV / RCE / 認証バイパス"),
-                    ("P2", english ? "Medium" : "計画対応", p2Count, english ? "CI/CD / IaC / EOL" : "CI/CD / IaC / EOL"),
-                    ("P3", english ? "Low" : "低優先", p3Count, english ? "Dev Tools / Info" : "開発ツール / 情報"),
-                ], id: \.0) { tier, label, count, sub in
-                    let isSelected = repoAuditTierFilter == tier
-                    let tint = SemanticColors.tierColor(tier)
-                    Button {
-                        repoAuditTierFilter = isSelected ? "ALL" : tier
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(tier)
-                                    .font(.caption.bold())
-                                    .foregroundStyle(tint)
-                                Text(label)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if isSelected {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(tint)
-                                }
-                            }
-                            Text("\(count)")
-                                .font(.title2.bold().monospacedDigit())
-                                .foregroundStyle(count > 0 ? tint : .secondary)
-                            Text(sub)
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                        .padding(11)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            isSelected ? tint.opacity(0.12) : Color(nsColor: .controlBackgroundColor),
-                            in: RoundedRectangle(cornerRadius: 10)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(isSelected ? tint : Color.secondary.opacity(0.22), lineWidth: isSelected ? 1.5 : 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
+            // 4 clickable P0-P3 KPI cards (identical design + mini sparkline as Dashboard)
+            let repoTotal = max(1, p0Count + p1Count + p2Count + p3Count)
+            let repoHist = aspmHistory.filter { $0.repo == repo.name }
+            let p0Series: [Int] = {
+                var arr = Array(repoHist.suffix(12).map(\.p0Count))
+                if arr.isEmpty { return [p0Count, p0Count] }
+                if arr.last != p0Count { arr.append(p0Count) }
+                return arr.count == 1 ? [arr[0], arr[0]] : arr
+            }()
+            let p1Series: [Int] = {
+                var arr = Array(repoHist.suffix(12).map(\.p1Count))
+                if arr.isEmpty { return [p1Count, p1Count] }
+                if arr.last != p1Count { arr.append(p1Count) }
+                return arr.count == 1 ? [arr[0], arr[0]] : arr
+            }()
+            let p2Series: [Int] = {
+                var arr = Array(repoHist.suffix(12).map(\.p2Count))
+                if arr.isEmpty { return [p2Count, p2Count] }
+                if arr.last != p2Count { arr.append(p2Count) }
+                return arr.count == 1 ? [arr[0], arr[0]] : arr
+            }()
+            let p3Series: [Int] = {
+                var arr = Array(repoHist.suffix(12).map(\.p3Count))
+                if arr.isEmpty { return [p3Count, p3Count] }
+                if arr.last != p3Count { arr.append(p3Count) }
+                return arr.count == 1 ? [arr[0], arr[0]] : arr
+            }()
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                priorityHeroCard(
+                    tier: "P0",
+                    title: english ? "Critical" : "緊急対応",
+                    count: p0Count,
+                    sharePct: Double(p0Count) * 100.0 / Double(repoTotal),
+                    subtitle: english ? "Secrets / Malware" : "シークレット漏洩 / マルウェア",
+                    statusBadge: p0Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P0" ? (english ? "Selected" : "選択中") : nil),
+                    statusIsPositive: p0Count == 0,
+                    symbol: "exclamationmark.octagon.fill",
+                    accent: SemanticColors.tierColor("P0"),
+                    textTint: SemanticColors.tierColor("P0"),
+                    trendSeries: p0Series,
+                    isSelected: repoAuditTierFilter == "P0",
+                    showReverify: false
+                ) {
+                    repoAuditTierFilter = repoAuditTierFilter == "P0" ? "ALL" : "P0"
                 }
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(repoAuditTierFilter == "P0" ? SemanticColors.tierColor("P0") : .clear, lineWidth: 1.5))
+
+                priorityHeroCard(
+                    tier: "P1",
+                    title: english ? "High" : "最優先",
+                    count: p1Count,
+                    sharePct: Double(p1Count) * 100.0 / Double(repoTotal),
+                    subtitle: english ? "KEV / RCE / Auth" : "KEV / RCE / 認証バイパス",
+                    statusBadge: p1Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P1" ? (english ? "Selected" : "選択中") : nil),
+                    statusIsPositive: p1Count == 0,
+                    symbol: "flame.fill",
+                    accent: SemanticColors.tierColor("P1"),
+                    textTint: SemanticColors.tierColor("P1"),
+                    trendSeries: p1Series,
+                    isSelected: repoAuditTierFilter == "P1",
+                    showReverify: false
+                ) {
+                    repoAuditTierFilter = repoAuditTierFilter == "P1" ? "ALL" : "P1"
+                }
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(repoAuditTierFilter == "P1" ? SemanticColors.tierColor("P1") : .clear, lineWidth: 1.5))
+
+                priorityHeroCard(
+                    tier: "P2",
+                    title: english ? "Medium" : "計画対応",
+                    count: p2Count,
+                    sharePct: Double(p2Count) * 100.0 / Double(repoTotal),
+                    subtitle: english ? "CI/CD / IaC / EOL" : "CI/CD / IaC / EOL",
+                    statusBadge: p2Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P2" ? (english ? "Selected" : "選択中") : nil),
+                    statusIsPositive: p2Count == 0,
+                    symbol: "wrench.and.screwdriver.fill",
+                    accent: SemanticColors.tierColor("P2"),
+                    textTint: SemanticColors.tierColor("P2"),
+                    trendSeries: p2Series,
+                    isSelected: repoAuditTierFilter == "P2",
+                    showReverify: false
+                ) {
+                    repoAuditTierFilter = repoAuditTierFilter == "P2" ? "ALL" : "P2"
+                }
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(repoAuditTierFilter == "P2" ? SemanticColors.tierColor("P2") : .clear, lineWidth: 1.5))
+
+                priorityHeroCard(
+                    tier: "P3",
+                    title: english ? "Low" : "低優先",
+                    count: p3Count,
+                    sharePct: Double(p3Count) * 100.0 / Double(repoTotal),
+                    subtitle: english ? "Dev Tools / Info" : "開発ツール / 情報",
+                    statusBadge: p3Count == 0 ? (english ? "Clear" : "なし") : (repoAuditTierFilter == "P3" ? (english ? "Selected" : "選択中") : nil),
+                    statusIsPositive: p3Count == 0,
+                    symbol: "info.circle.fill",
+                    accent: SemanticColors.tierColor("P3"),
+                    textTint: SemanticColors.tierColor("P3"),
+                    trendSeries: p3Series,
+                    isSelected: repoAuditTierFilter == "P3",
+                    showReverify: false
+                ) {
+                    repoAuditTierFilter = repoAuditTierFilter == "P3" ? "ALL" : "P3"
+                }
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(repoAuditTierFilter == "P3" ? SemanticColors.tierColor("P3") : .clear, lineWidth: 1.5))
             }
 
             // Control bar: status filter, grouped/list switcher, search, batch copy menu
@@ -6570,6 +6626,8 @@ struct MainContentView: View {
                     repoDelta: (h["repo_delta"] as? Int) ?? 0,
                     p0Count: (h["p0_count"] as? Int) ?? 0,
                     p1Count: (h["p1_count"] as? Int) ?? 0,
+                    p2Count: (h["p2_count"] as? Int) ?? 0,
+                    p3Count: (h["p3_count"] as? Int) ?? 0,
                     newCount: (h["new_since_prev"] as? Int) ?? 0,
                     resolvedCount: (h["resolved_since_prev"] as? Int) ?? 0
                 )
@@ -10274,6 +10332,8 @@ private struct AspmHistoryPoint: Identifiable {
     let repoDelta: Int
     let p0Count: Int
     let p1Count: Int
+    var p2Count: Int = 0
+    var p3Count: Int = 0
     let newCount: Int
     let resolvedCount: Int
 
