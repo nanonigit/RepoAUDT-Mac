@@ -7056,9 +7056,7 @@
       hero.innerHTML = `
         <div class="hero-left-info">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            ${repoOptionsHtml
-              ? `<select id="hero-repo-select" aria-label="${en ? 'Select repository' : 'リポジトリを切り替え'}" onchange="selectDiagram(Number(this.value))" style="font-size:0.88rem;font-weight:400;padding:4px 10px;border-radius:8px;border:1px solid var(--workspace-border);background:var(--workspace-surface);color:var(--workspace-text);cursor:pointer;max-width:360px;">${repoOptionsHtml}</select>`
-              : `<h2 class="hero-repo-title" style="margin:0;">${escapeHtml(item.repo)}</h2>`}
+            <h2 class="hero-repo-title" style="margin:0;">${escapeHtml(item.repo)}</h2>
             <button type="button" id="toggle-hero-meta-btn" class="table-view-btn" style="font-size:0.72rem;padding:2px 8px;" onclick="(function(btn){const b=document.getElementById('hero-meta-body');if(!b)return;const open=b.style.display==='none';b.style.display=open?'grid':'none';btn.textContent=open?'${en ? '▼ Hide Details' : '▼ 詳細を畳む'}':'${en ? '▶ Commit & PR Details' : '▶ コミット・PR詳細'}';if(typeof safeStorageSet==='function')safeStorageSet('repoaudt_hero_meta_open',open?'1':'0');})(this)">${heroMetaOpen ? (en ? '▼ Hide Details' : '▼ 詳細を畳む') : (en ? '▶ Commit & PR Details' : '▶ コミット・PR詳細')}</button>
             ${updatedStampHtml}
           </div>
@@ -9017,36 +9015,7 @@
             </div>`;
           })()}
 
-          <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px;">
-            <button type="button" data-quick-tier="ALL" class="table-view-btn" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;font-weight:${!ts.tier ? '700' : '500'};">${en ? `All (${activePool.length})` : `すべて (${activePool.length})`}</button>
-            <button type="button" data-quick-tier="P0" class="tier-badge-p0" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p0Cnt>0 ? '1' : '0.45'};">P0 (${p0Cnt})</button>
-            <button type="button" data-quick-tier="P1" class="tier-badge-p1" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p1Cnt>0 ? '1' : '0.45'};">P1 (${p1Cnt})</button>
-            <button type="button" data-quick-tier="P2" class="tier-badge-p2" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p2Cnt>0 ? '1' : '0.45'};">P2 (${p2Cnt})</button>
-            <button type="button" data-quick-tier="P3" class="tier-badge-p3" style="font-size:0.78rem;padding:4px 10px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${p3Cnt>0 ? '1' : '0.45'};">P3 (${p3Cnt})</button>
-          </div>
-          ${enrichedIssues.length > 0 ? `
-          <details id="triage-controls-panel" ${(ts.controlsOpen !== false && (typeof safeStorageGet !== 'function' || safeStorageGet('repoaudt_triage_controls_open') !== '0')) ? 'open' : ''} style="margin-bottom: 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-surface); padding: 10px 12px;">
-            <summary style="cursor: pointer; font-weight: 700; font-size: 0.86rem; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-              <span>🛡️ ${en ? `Security KPI & AutoTriage (P0: ${p0Cnt} · P1: ${p1Cnt} · P2: ${p2Cnt} · P3: ${p3Cnt})` : `セキュリティKPI・AutoTriage（P0: ${p0Cnt} · P1: ${p1Cnt} · P2: ${p2Cnt} · P3: ${p3Cnt}）`}</span>
-              <span style="font-size: 0.74rem; font-weight: 500; color: var(--workspace-muted);">${en ? 'Sparklines: Last 20 scans' : 'ミニグラフ: 直近20回'}</span>
-            </summary>
-            <div style="margin-top: 10px;">
-          <div style="padding: 10px 14px; border-radius: 10px; border: 1px solid var(--workspace-border); background: rgba(56, 189, 248, 0.08); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-            <div style="font-size: 0.86rem;">
-              <strong>🛡️ AutoTriage:</strong>
-              ${en
-                ? `Narrowed <strong>${enrichedIssues.length}</strong> raw detections down to <strong>${actionableCnt}</strong> actionable P0/P1 items${noiseReducedPct > 0 ? ` (${noiseReducedPct}% noise reduced)` : ''}${newCnt > 0 ? ` · <span style="color:#60a5fa;font-weight:700;">New +${newCnt}</span>` : ''}.`
-                : `全スキャン検出 <strong>${enrichedIssues.length}件</strong> → 要対応（P0/P1）<strong>${actionableCnt}件</strong> に絞り込み${noiseReducedPct > 0 ? `（ノイズ <strong>${noiseReducedPct}%</strong> 削減）` : ''}${newCnt > 0 ? ` · <span style="color:#60a5fa;font-weight:700;">新規 +${newCnt}件</span>` : ''}。`}
-            </div>
-            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-              <button type="button" data-triage-tab="actionable" style="${tabBtnStyle(ts.tab === 'actionable')}">${en ? `Actionable (${actionableCnt})` : `要対応 P0/P1 (${actionableCnt})`}</button>
-              <button type="button" data-triage-tab="backlog" style="${tabBtnStyle(ts.tab === 'backlog')}">${en ? `Backlog (${backlogCnt})` : `バックログ P2/P3 (${backlogCnt})`}</button>
-              <button type="button" data-triage-tab="ignored" style="${tabBtnStyle(ts.tab === 'ignored')}">${en ? `Ignored / Snoozed (${ignoredPool.length})` : `許容・スヌーズ済み (${ignoredPool.length})`}</button>
-              <button type="button" data-triage-tab="all" style="${tabBtnStyle(ts.tab === 'all')}">${en ? `All Active (${activePool.length})` : `すべて (${activePool.length})`}</button>
-            </div>
-          </div>
-
-          ${(() => {
+          ${enrichedIssues.length > 0 ? (() => {
             const grandTot = Math.max(1, p0Cnt + p1Cnt + p2Cnt + p3Cnt);
             const pctOf = (c) => Math.round((c / grandTot) * 100);
             const cardDefs = [
@@ -9055,10 +9024,12 @@
               { tier: 'P2', cls: 'tier-kpi-p2', title: en ? 'Planned' : '計画対応', sub: en ? 'CI/CD / IaC / License' : 'CI/CD / IaC / ライセンス', cnt: p2Cnt, color: '#EAB308' },
               { tier: 'P3', cls: 'tier-kpi-p3', title: en ? 'Backlog' : '低優先', sub: en ? 'Dev tools / Revoked' : '開発ツール / 失効済み等', cnt: p3Cnt, color: '#94A3B8' },
             ];
+            const activeTierOnCards = ts.tab === 'deps' ? (window.__repoaudtBatchTier || '') : ts.tier;
+            const dashTabStyle = (active) => `display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border:none;border-bottom:2px solid ${active ? 'var(--workspace-accent)' : 'transparent'};background:${active ? 'rgba(56,189,248,0.10)' : 'transparent'};color:${active ? 'var(--workspace-text)' : 'var(--workspace-muted)'};font-size:0.84rem;font-weight:${active ? '700' : '500'};cursor:pointer;border-radius:8px 8px 0 0;transition:background 0.15s;`;
             return `
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 8px;">
               ${cardDefs.map(c => `
-                <button type="button" data-kpi-tier="${c.tier}" class="tier-kpi-card ${c.cls} ${ts.tier === c.tier ? 'is-active' : ''}" style="text-align:left;padding:10px 12px;border-left:4px solid ${c.cnt > 0 ? c.color : 'rgba(148,163,184,0.35)'};display:flex;flex-direction:column;gap:5px;">
+                <button type="button" data-kpi-tier="${c.tier}" class="tier-kpi-card ${c.cls} ${activeTierOnCards === c.tier ? 'is-active' : ''}" style="text-align:left;padding:10px 12px;border-left:4px solid ${c.cnt > 0 ? c.color : 'rgba(148,163,184,0.35)'};display:flex;flex-direction:column;gap:5px;${activeTierOnCards === c.tier ? 'outline:1.5px solid var(--workspace-accent);' : ''}">
                   <div style="display:flex;align-items:center;gap:6px;">
                     <span style="font-size:0.7rem;font-weight:700;padding:1px 6px;border-radius:999px;background:${c.color}28;color:${c.cnt > 0 ? c.color : 'var(--workspace-muted)'};">${c.tier}</span>
                     <span style="font-size:0.76rem;font-weight:600;color:var(--workspace-muted);">${c.title}</span>
@@ -9074,23 +9045,149 @@
                 </button>
               `).join('')}
             </div>
-            <div style="height:5px;border-radius:999px;overflow:hidden;display:flex;gap:1px;background:rgba(148,163,184,0.14);margin-bottom:10px;">
+            <div style="height:5px;border-radius:999px;overflow:hidden;display:flex;gap:1px;background:rgba(148,163,184,0.14);margin-bottom:12px;">
               ${p0Cnt > 0 ? `<div style="flex:${p0Cnt};background:#FB7185;"></div>` : ''}
               ${p1Cnt > 0 ? `<div style="flex:${p1Cnt};background:#FB923C;"></div>` : ''}
               ${p2Cnt > 0 ? `<div style="flex:${p2Cnt};background:#EAB308;"></div>` : ''}
               ${p3Cnt > 0 ? `<div style="flex:${p3Cnt};background:#94A3B8;"></div>` : ''}
             </div>
-            `;
-          })()}
 
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--workspace-border);margin-bottom:12px;">
+              <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                <button type="button" data-triage-tab="actionable" style="${dashTabStyle(ts.tab === 'actionable')}">
+                  <span>🛡️ ${en ? 'Actionable P0/P1' : '要対応 P0/P1'}</span>
+                  <span style="font-size:0.72rem;padding:1px 7px;border-radius:999px;background:${actionableCnt > 0 ? 'rgba(251,146,60,0.22)' : 'rgba(148,163,184,0.16)'};color:${actionableCnt > 0 ? '#FB923C' : 'var(--workspace-muted)'};font-variant-numeric:tabular-nums;">${actionableCnt}</span>
+                </button>
+                <button type="button" data-triage-tab="backlog" style="${dashTabStyle(ts.tab === 'backlog')}">
+                  <span>📋 ${en ? 'Backlog P2/P3' : 'バックログ P2/P3'}</span>
+                  <span style="font-size:0.72rem;padding:1px 7px;border-radius:999px;background:rgba(148,163,184,0.16);color:var(--workspace-muted);font-variant-numeric:tabular-nums;">${backlogCnt}</span>
+                </button>
+                <button type="button" data-triage-tab="all" style="${dashTabStyle(ts.tab === 'all')}">
+                  <span>📑 ${en ? 'All' : 'すべて'}</span>
+                  <span style="font-size:0.72rem;padding:1px 7px;border-radius:999px;background:rgba(148,163,184,0.16);color:var(--workspace-muted);font-variant-numeric:tabular-nums;">${activePool.length}</span>
+                </button>
+                ${scaActive.length > 0 ? `
+                <button type="button" data-triage-tab="deps" style="${dashTabStyle(ts.tab === 'deps')}">
+                  <span>📦 ${en ? 'Dependency Updates' : '依存関係アップデート'}</span>
+                  <span style="font-size:0.72rem;padding:1px 7px;border-radius:999px;background:rgba(56,189,248,0.18);color:#38bdf8;font-variant-numeric:tabular-nums;">${scaActive.length}</span>
+                </button>` : ''}
+                <button type="button" data-triage-tab="ignored" style="${dashTabStyle(ts.tab === 'ignored')}">
+                  <span>🔕 ${en ? 'Ignored' : '許容・スヌーズ済み'}</span>
+                  <span style="font-size:0.72rem;padding:1px 7px;border-radius:999px;background:rgba(148,163,184,0.16);color:var(--workspace-muted);font-variant-numeric:tabular-nums;">${ignoredPool.length}</span>
+                </button>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;font-size:0.74rem;color:var(--workspace-muted);padding-bottom:6px;">
+                ${noiseReducedPct > 0 ? `<span>${en ? `Noise -${noiseReducedPct}%` : `ノイズ ${noiseReducedPct}% 削減`}</span>` : ''}
+                ${newCnt > 0 ? `<span style="color:#60a5fa;font-weight:700;">${en ? `New +${newCnt}` : `新規 +${newCnt}件`}</span>` : ''}
+              </div>
+            </div>
+            `;
+          })() : ''}
+
+          ${ts.tab === 'deps' && scaActive.length > 0 ? (() => {
+            const scaSorted = [...scaActive].sort((a, b) => {
+              const td = tierScore(b._tier) - tierScore(a._tier);
+              if (td !== 0) return td;
+              return String(a.title || '').localeCompare(String(b.title || ''));
+            });
+            const scaP0 = scaSorted.filter(x => x._tier === 'P0').length;
+            const scaP1 = scaSorted.filter(x => x._tier === 'P1').length;
+            const scaP2 = scaSorted.filter(x => x._tier === 'P2').length;
+            const scaP3 = scaSorted.filter(x => x._tier === 'P3').length;
+            const batchTierFilter = window.__repoaudtBatchTier || '';
+            const scaFiltered = batchTierFilter ? scaSorted.filter(x => x._tier === batchTierFilter) : scaSorted;
+            const BATCH_PAGE_SIZES = [1, 3, 5, 10, 50, 100];
+            const storedBatchSize = Number(
+              window.__repoaudtBatchPageSize
+              || (typeof safeStorageGet === 'function' ? safeStorageGet('repoaudt_batch_page_size') : '')
+              || 10
+            );
+            const batchPageSize = BATCH_PAGE_SIZES.includes(storedBatchSize) ? storedBatchSize : 10;
+            const batchTotalPages = Math.max(1, Math.ceil(scaFiltered.length / batchPageSize));
+            const batchPageIndex = Math.max(0, Math.min(Number(window.__repoaudtBatchPageIndex || 0), batchTotalPages - 1));
+            window.__repoaudtBatchPageIndex = batchPageIndex;
+            const batchStart = batchPageIndex * batchPageSize;
+            const batchPaged = scaFiltered.slice(batchStart, batchStart + batchPageSize);
+            return `
+            <div style="display: grid; gap: 10px;">
+              ${combinedNpmBatchCmd ? `
+                <div style="padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.07); display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                  <span style="font-size: 0.78rem; font-weight: 700; color: #4ade80; white-space: nowrap;">🟢 ${en ? `Safe Patch/Minor (${safeBatchItems.length})` : `安全な一括更新 (${safeBatchItems.length}件)`}</span>
+                  <code style="flex: 1; min-width: 180px; font-size: 0.78rem; overflow-x: auto; white-space: nowrap;">${escapeHtml(combinedNpmBatchCmd)}</code>
+                  <button type="button" class="table-view-btn" style="font-size: 0.76rem; flex-shrink: 0;" onclick="copyCmdFromButton(this)" data-cmd="${encodeURIComponent(combinedNpmBatchCmd)}">${en ? 'Copy batch command' : '一括更新コマンドをコピー'}</button>
+                </div>
+              ` : ''}
+              <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                <button type="button" data-batch-tier="" class="table-view-btn" style="font-size:0.74rem;padding:2px 9px;border-radius:999px;font-weight:${!batchTierFilter ? '700' : '500'};">${en ? `All (${scaSorted.length})` : `すべて (${scaSorted.length})`}</button>
+                ${[['P0', scaP0, 'tier-badge-p0'], ['P1', scaP1, 'tier-badge-p1'], ['P2', scaP2, 'tier-badge-p2'], ['P3', scaP3, 'tier-badge-p3']].map(([t, cnt, cls]) => `<button type="button" data-batch-tier="${t}" class="${cls}" style="font-size:0.74rem;padding:2px 9px;border-radius:999px;cursor:pointer;font-weight:700;opacity:${cnt > 0 ? (batchTierFilter === t ? '1' : '0.85') : '0.35'};outline:${batchTierFilter === t ? '2px solid var(--workspace-accent)' : 'none'};">${t} (${cnt})</button>`).join('')}
+              </div>
+              <div style="display: grid; gap: 8px;">
+                ${batchPaged.map(m => {
+                  const mFp = encodeURIComponent(String(m._fp || ''));
+                  const mTier = m._tier || 'P2';
+                  const mTierCls = `tier-badge-${mTier.toLowerCase()}`;
+                  const mFile = String(m.file || m.path || 'package.json').split(' ')[0];
+                  const mCmd = String(m.fix_cmd || '').trim();
+                  const mUpdBadge = m.update_type === 'Safe Patch/Minor'
+                    ? `<span class="issue-severity info" style="font-size:0.7rem;">Safe Patch/Minor</span>`
+                    : (m.update_type === 'Breaking Major' ? `<span class="issue-severity warning" style="font-size:0.7rem;">Breaking Major</span>` : '');
+                  const mConf = m.confidence ? `<span class="issue-severity neutral" style="font-size:0.7rem;">Confidence: ${escapeHtml(String(m.confidence).charAt(0).toUpperCase() + String(m.confidence).slice(1))}</span>` : '';
+                  const mReach = m.reachability ? `<span class="issue-severity neutral" style="font-size:0.7rem;">ⓘ ${escapeHtml(String(m.reachability))}</span>` : '';
+                  const mPrompt = encodeURIComponent(buildAiAgentFixPrompt(repo.repo, m)).replace(/'/g, '%27');
+                  return `
+                  <details style="border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-surface); padding: 10px 12px;">
+                    <summary style="cursor: pointer; list-style: none; display: flex; align-items: flex-start; gap: 10px;">
+                      <div style="flex: 1; min-width: 0; display: grid; gap: 4px;">
+                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                          <span class="${mTierCls}" style="font-size: 0.72rem; padding: 1px 7px; border-radius: 5px; font-weight: 700;">${escapeHtml(mTier)}</span>
+                          ${mUpdBadge}
+                          ${mConf}
+                          ${mReach}
+                        </div>
+                        <div style="font-weight: 700; font-size: 0.88rem; color: var(--workspace-text); line-height: 1.35;">${escapeHtml(m.title || m.package_name || '')}</div>
+                        <div style="font-size: 0.76rem; color: var(--workspace-muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                          <span>${escapeHtml(mFile)}</span>
+                          ${m.priority_reason ? `<span>· ${escapeHtml(m.priority_reason)}</span>` : ''}
+                          ${mCmd ? `<code>${escapeHtml(mCmd)}</code>` : ''}
+                        </div>
+                      </div>
+                      <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                        ${mCmd ? `<button type="button" class="table-view-btn" style="font-size: 0.74rem; white-space: nowrap;" onclick="event.stopPropagation(); copyCmdFromButton(this);" data-cmd="${encodeURIComponent(mCmd)}">${en ? 'Copy cmd' : 'コマンドコピー'}</button>` : ''}
+                        <button type="button" class="table-view-btn" data-open-drawer="${mFp}" style="font-size: 0.74rem; white-space: nowrap;">${en ? 'Details →' : '詳細パネル →'}</button>
+                      </div>
+                    </summary>
+                    <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--workspace-border); font-size: 0.8rem; display: grid; gap: 6px;">
+                      <p style="margin: 0; color: var(--workspace-text); line-height: 1.5;">${escapeHtml((en && m.desc_en) || m.desc || m.comment || m.summary || (en ? 'No additional details.' : '詳細情報はありません。'))}</p>
+                      ${mCmd ? `<pre style="margin: 0; font-size: 0.78rem; overflow-x: auto;">${escapeHtml(mCmd)}</pre>` : ''}
+                      <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                        <button type="button" class="table-view-btn" style="font-size: 0.75rem;" onclick="copyCmdFromButton(this)" data-cmd="${mPrompt}">${en ? 'Copy fix prompt' : '修正プロンプトをコピー'}</button>
+                        <button type="button" class="table-view-btn" style="font-size: 0.75rem;" data-open-drawer="${mFp}">${en ? 'Open detail panel' : '詳細パネルを開く'}</button>
+                      </div>
+                    </div>
+                  </details>`;
+                }).join('')}
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 4px;font-size:0.78rem;color:var(--workspace-muted);">
+                <span>${en
+                  ? `Showing ${scaFiltered.length ? batchStart + 1 : 0}–${Math.min(scaFiltered.length, batchStart + batchPaged.length)} of ${scaFiltered.length}`
+                  : `全 ${scaFiltered.length} 件中 ${scaFiltered.length ? batchStart + 1 : 0}〜${Math.min(scaFiltered.length, batchStart + batchPaged.length)} 件を表示`}</span>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;">
+                  <div style="display:inline-flex;align-items:center;gap:3px;">
+                    ${BATCH_PAGE_SIZES.map(sz => `<button type="button" data-batch-page-size="${sz}" class="table-view-btn" style="font-size:0.74rem;padding:2px 7px;min-width:28px;${batchPageSize === sz ? 'background:rgba(56,189,248,0.18);border-color:var(--workspace-accent);color:var(--workspace-text);font-weight:700;' : ''}">${sz}</button>`).join('')}
+                  </div>
+                  <div style="display:inline-flex;align-items:center;gap:4px;">
+                    <button type="button" data-batch-page-nav="prev" class="table-view-btn" style="font-size:0.75rem;padding:2px 8px;" ${batchPageIndex <= 0 ? 'disabled' : ''}>&lt;</button>
+                    <span style="font-variant-numeric:tabular-nums;min-width:44px;text-align:center;color:var(--workspace-text);font-weight:600;">${batchPageIndex + 1} / ${batchTotalPages}</span>
+                    <button type="button" data-batch-page-nav="next" class="table-view-btn" style="font-size:0.75rem;padding:2px 8px;" ${batchPageIndex >= batchTotalPages - 1 ? 'disabled' : ''}>&gt;</button>
+                  </div>
+                </div>
+              </div>
+            </div>`;
+          })() : `
           <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--workspace-border); background: var(--workspace-surface);">
             <select id="triage-cat-filter" style="font-size: 0.82rem; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-background); color: var(--workspace-text);">
               <option value="">${en ? 'All Categories' : '全カテゴリ'}</option>
               ${['Secrets', 'Dependencies (SCA)', 'CI/CD', 'IaC', 'SAST'].map(c => `<option value="${c}" ${ts.category === c ? 'selected' : ''}>${c}</option>`).join('')}
-            </select>
-            <select id="triage-tier-filter" style="font-size: 0.82rem; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-background); color: var(--workspace-text);">
-              <option value="">${en ? 'All Tiers (P0-P3)' : '全優先度 (P0-P3)'}</option>
-              ${['P0', 'P1', 'P2', 'P3'].map(p => `<option value="${p}" ${ts.tier === p ? 'selected' : ''}>${p}</option>`).join('')}
             </select>
             <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.82rem; cursor: pointer;">
               <input type="checkbox" id="triage-reachable-only" ${ts.reachableOnly ? 'checked' : ''}>
@@ -9103,31 +9200,6 @@
             <input type="search" id="triage-search-input" placeholder="${en ? 'Filter by title, file, CVE…' : 'タイトル・ファイル・CVEで絞り込み…'}" value="${escapeHtml(ts.search)}" style="flex: 1; min-width: 180px; font-size: 0.82rem; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-background); color: var(--workspace-text);">
             ${(ts.tier || ts.category || ts.reachableOnly || ts.newOnly || ts.search) ? `<button type="button" id="triage-reset-filters" class="table-view-btn" style="font-size: 0.78rem;">${en ? 'Reset' : 'リセット'}</button>` : ''}
           </div>
-          ${scaActive.length > 0 ? `
-          <details id="audit-batch-plan-panel" class="audit-batch-plan" ${(window.__repoaudtBatchPlanOpen === true || ts.batchPlanOpen === true || (typeof safeStorageGet === 'function' && safeStorageGet('repoaudt_batch_plan_open') === '1')) ? 'open' : ''} ontoggle="window.__repoaudtBatchPlanOpen = this.open; if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_batch_plan_open', this.open ? '1' : '0');" style="margin-bottom: 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--workspace-border); background: var(--workspace-surface);">
-            <summary style="cursor: pointer; font-weight: 600; font-size: 0.88rem;">
-              📦 ${en ? `Dependency Autofix Preview (Safe Patch/Minor: ${safeBatchItems.length} · Major Review: ${majorReviewItems.length})` : `依存関係の安全な一括アップデートプレビュー（🟢 Patch/Minor: ${safeBatchItems.length}件 · 🟡 Major要確認: ${majorReviewItems.length}件）`}
-            </summary>
-            <div style="margin-top: 10px; display: grid; gap: 10px;">
-              ${safeBatchItems.length > 0 ? `
-                <div style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.08);">
-                  <div style="font-size: 0.82rem; font-weight: 600; color: #4ade80;">🟢 ${en ? 'Safe Patch / Minor Batch Update' : '安全に一括更新可能（Patch / Minor）'} (${safeBatchItems.length})</div>
-                  ${combinedNpmBatchCmd ? `<pre style="margin: 6px 0; font-size: 0.8rem; overflow-x: auto;">${escapeHtml(combinedNpmBatchCmd)}</pre><button type="button" class="table-view-btn" onclick="copyCmdFromButton(this)" data-cmd="${encodeURIComponent(combinedNpmBatchCmd)}">${en ? 'Copy batch command' : '一括更新コマンドをコピー'}</button>` : ''}
-                </div>
-              ` : ''}
-              ${majorReviewItems.length > 0 ? `
-                <div style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08);">
-                  <div style="font-size: 0.82rem; font-weight: 600; color: #fbbf24;">🟡 ${en ? 'Breaking Major / Manual Review Required' : '要確認（Major アップデート・破壊的変更注意）'} (${majorReviewItems.length})</div>
-                  <ul style="margin: 6px 0 0 18px; padding: 0; font-size: 0.8rem;">
-                    ${majorReviewItems.slice(0, 8).map(m => `<li><code>${escapeHtml(m.package_name || m.title || '')}</code> — <code>${escapeHtml(m.fix_cmd || '')}</code></li>`).join('')}
-                  </ul>
-                </div>
-              ` : ''}
-            </div>
-          </details>` : ''}
-            </div>
-          </details>
-          ` : ''}
           <div class="audit-list">
             ${pagedIssues.length ? pagedIssues.map(issue => {
               const severity = String(issue.severity || 'info').toLowerCase();
@@ -9262,7 +9334,7 @@
               </details>`;
             }).join('') : `<div class="audit-empty">${en ? 'No findings recorded in this analysis. Review the scan scope before drawing conclusions.' : 'この解析に保存された指摘はありません。確認範囲は解析の詳細から確認してください。'}</div>`}
           </div>
-          ${auditPaginationHtml}
+          ${auditPaginationHtml}`}
           ${selectedDrawerIssue ? (() => {
             const dIss = selectedDrawerIssue;
             const dFile = dIss.file || dIss.path || '';
@@ -9347,6 +9419,34 @@
             </aside>`;
           })() : ''}
         </section>`;
+      for (const btBtn of view.querySelectorAll('[data-batch-tier]')) {
+        btBtn.addEventListener('click', () => {
+          const nextT = btBtn.dataset.batchTier || '';
+          window.__repoaudtBatchTier = (window.__repoaudtBatchTier === nextT && nextT) ? '' : nextT;
+          window.__repoaudtBatchPageIndex = 0;
+          window.__repoaudtBatchPlanOpen = true;
+          renderCodeRabbitView();
+        });
+      }
+      for (const bszBtn of view.querySelectorAll('[data-batch-page-size]')) {
+        bszBtn.addEventListener('click', () => {
+          const nextSize = Number(bszBtn.dataset.batchPageSize || 5);
+          window.__repoaudtBatchPageSize = nextSize;
+          if (typeof safeStorageSet === 'function') safeStorageSet('repoaudt_batch_page_size', String(nextSize));
+          window.__repoaudtBatchPageIndex = 0;
+          window.__repoaudtBatchPlanOpen = true;
+          renderCodeRabbitView();
+        });
+      }
+      for (const bnavBtn of view.querySelectorAll('[data-batch-page-nav]')) {
+        bnavBtn.addEventListener('click', () => {
+          const dir = bnavBtn.dataset.batchPageNav;
+          const curIdx = Number(window.__repoaudtBatchPageIndex || 0);
+          window.__repoaudtBatchPageIndex = dir === 'prev' ? Math.max(0, curIdx - 1) : curIdx + 1;
+          window.__repoaudtBatchPlanOpen = true;
+          renderCodeRabbitView();
+        });
+      }
       for (const szBtn of view.querySelectorAll('[data-audit-page-size]')) {
         szBtn.addEventListener('click', () => {
           const nextSize = Number(szBtn.dataset.auditPageSize || 10);
@@ -9482,6 +9582,7 @@
         tabBtn.addEventListener('click', () => {
           ts.tab = tabBtn.dataset.triageTab;
           ts._userPickedTab = true;
+          ts.pageIndex = 0;
           ts.selectedFp = null;
           renderCodeRabbitView();
         });
@@ -9489,9 +9590,15 @@
       for (const kpiBtn of view.querySelectorAll('[data-kpi-tier]')) {
         kpiBtn.addEventListener('click', () => {
           const picked = kpiBtn.dataset.kpiTier;
-          ts.tier = ts.tier === picked ? '' : picked;
-          if (ts.tier === 'P0' || ts.tier === 'P1') ts.tab = 'actionable';
-          else if (ts.tier === 'P2' || ts.tier === 'P3') ts.tab = 'backlog';
+          if (ts.tab === 'deps') {
+            window.__repoaudtBatchTier = (window.__repoaudtBatchTier === picked) ? '' : picked;
+            window.__repoaudtBatchPageIndex = 0;
+          } else {
+            ts.tier = ts.tier === picked ? '' : picked;
+            ts.pageIndex = 0;
+            if (ts.tier === 'P0' || ts.tier === 'P1') ts.tab = 'actionable';
+            else if (ts.tier === 'P2' || ts.tier === 'P3') ts.tab = 'backlog';
+          }
           renderCodeRabbitView();
         });
       }
