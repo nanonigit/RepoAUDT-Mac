@@ -919,7 +919,9 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
             cached["finding_counts"] = fc
             cached["dast_scanned_at"] = dast_st.get("last_scanned_at") or ""
             cached["dast_target_count"] = len(dast_st.get("targets") or [])
+            cached["dast_scanned_count"] = int(dast_st.get("last_scanned_count") or 0)
             cached["codeql_scanned_at"] = codeql_st.get("last_scanned_at") or ""
+            cached["codeql_scanned_count"] = len(codeql_st.get("scanned_repos") or [])
             return cached
 
     specs = (
@@ -987,7 +989,9 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
         "finding_counts": fc,
         "dast_scanned_at": dast_st.get("last_scanned_at") or "",
         "dast_target_count": len(dast_st.get("targets") or []),
+        "dast_scanned_count": int(dast_st.get("last_scanned_count") or 0),
         "codeql_scanned_at": codeql_st.get("last_scanned_at") or "",
+        "codeql_scanned_count": len(codeql_st.get("scanned_repos") or []),
         "ai": {
             "active_provider": active_p,
             "secondary_provider": sec_p,
@@ -1123,12 +1127,73 @@ def _count_tiers_from_list(items: List[Dict[str, Any]]) -> Dict[str, int]:
     return counts
 
 
+_DAST_JOB_LOCK = threading.Lock()
+_DAST_JOB: Dict[str, Any] = {
+    "running": False,
+    "started_at": 0.0,
+    "total": 0,
+    "completed": 0,
+    "current_target": "",
+    "stage": "",
+    "est_per_item": 45,
+    "error": "",
+}
+_CODEQL_JOB_LOCK = threading.Lock()
+_CODEQL_JOB: Dict[str, Any] = {
+    "running": False,
+    "started_at": 0.0,
+    "total": 0,
+    "completed": 0,
+    "current_target": "",
+    "stage": "",
+    "est_per_item": 90,
+    "error": "",
+}
+
+
+def _snapshot_bg_job(job: Dict[str, Any], lock: threading.Lock) -> Dict[str, Any]:
+    with lock:
+        running = bool(job.get("running"))
+        started = float(job.get("started_at") or 0.0)
+        total = max(0, int(job.get("total") or 0))
+        completed = max(0, int(job.get("completed") or 0))
+        est_per = max(15, int(job.get("est_per_item") or 45))
+        elapsed = int(max(0.0, time.time() - started)) if (running and started > 0) else 0
+        if running and total > 0:
+            if completed > 0:
+                avg_per = max(10.0, elapsed / float(completed))
+                est_total = int(round(avg_per * total))
+            else:
+                est_total = max(est_per * total, elapsed + 15)
+            eta = max(5, est_total - elapsed)
+            # Smooth progress within the active item so the bar visibly advances
+            in_item_frac = min(0.88, (elapsed % max(15, est_per)) / float(max(15, est_per))) if completed < total else 0.0
+            progress = min(0.95, (completed + in_item_frac) / float(total))
+        else:
+            est_total = 0
+            eta = 0
+            progress = 1.0 if (not running and total > 0 and completed >= total) else 0.0
+        return {
+            "running": running,
+            "total": total,
+            "completed": completed,
+            "current_target": str(job.get("current_target") or ""),
+            "stage": str(job.get("stage") or ""),
+            "elapsed_seconds": elapsed,
+            "eta_seconds": eta,
+            "estimated_total_seconds": est_total,
+            "progress": round(progress, 3),
+            "error": str(job.get("error") or ""),
+        }
+
+
 def get_dast_state() -> Dict[str, Any]:
     st = _load_json_state(
         "dast_state.json",
         {"targets": [], "last_scanned_at": "", "findings": [], "tier_counts": {"P0": 0, "P1": 0, "P2": 0, "P3": 0}},
     )
     st["tier_counts"] = _count_tiers_from_list(st.get("findings") or [])
+    st["job"] = _snapshot_bg_job(_DAST_JOB, _DAST_JOB_LOCK)
     return st
 
 
@@ -1138,6 +1203,7 @@ def get_codeql_state() -> Dict[str, Any]:
         {"last_scanned_at": "", "scanned_repos": [], "findings": [], "tier_counts": {"P0": 0, "P1": 0, "P2": 0, "P3": 0}},
     )
     st["tier_counts"] = _count_tiers_from_list(st.get("findings") or [])
+    st["job"] = _snapshot_bg_job(_CODEQL_JOB, _CODEQL_JOB_LOCK)
     return st
 
 
@@ -1164,9 +1230,22 @@ def _validate_dast_url(target_url: str) -> Tuple[Optional[str], Optional[str]]:
     return url, None
 
 
-def update_dast_targets(*, add_url: str = "", remove_url: str = "", authorized: bool = False) -> Dict[str, Any]:
+def update_dast_targets(*, add_url: str = "", remove_url: str = "", old_url: str = "", new_url: str = "", authorized: bool = False) -> Dict[str, Any]:
     st = get_dast_state()
     targets: List[str] = [str(u) for u in (st.get("targets") or []) if str(u).strip()]
+    if old_url and new_url:
+        clean_new, err = _validate_dast_url(new_url)
+        if err or not clean_new:
+            return {"ok": False, "error": err or "Invalid URL", **st}
+        old_clean = old_url.strip()
+        if old_clean in targets:
+            idx = targets.index(old_clean)
+            if clean_new in targets and targets.index(clean_new) != idx:
+                targets.pop(idx)
+            else:
+                targets[idx] = clean_new
+        elif clean_new not in targets:
+            targets.append(clean_new)
     if add_url:
         if not authorized:
             return {"ok": False, "error": "自社所有または診断許可のあるドメインであることを確認してください。", **st}
@@ -1178,12 +1257,17 @@ def update_dast_targets(*, add_url: str = "", remove_url: str = "", authorized: 
     if remove_url:
         targets = [u for u in targets if u != remove_url.strip()]
     st["targets"] = targets
-    _save_json_state("dast_state.json", st)
+    _save_json_state("dast_state.json", {k: v for k, v in st.items() if k != "job"})
     return {"ok": True, **st}
 
 
-def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan_all: bool = False) -> Dict[str, Any]:
+def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan_all: bool = False, async_mode: bool = False) -> Dict[str, Any]:
     """Safe, opt-in Nuclei external surface scan (single URL or all saved authorized targets)."""
+    with _DAST_JOB_LOCK:
+        if _DAST_JOB.get("running"):
+            st_cur = get_dast_state()
+            return {"ok": True, "already_running": True, "targets": st_cur.get("targets") or [], "job": st_cur["job"]}
+
     st = get_dast_state()
     urls_to_scan: List[str] = []
 
@@ -1200,6 +1284,7 @@ def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan
         urls_to_scan = [clean_url]
         if clean_url not in (st.get("targets") or []):
             st["targets"] = list(st.get("targets") or []) + [clean_url]
+            _save_json_state("dast_state.json", {k: v for k, v in st.items() if k != "job"})
 
     env = os.environ.copy()
     extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
@@ -1208,72 +1293,130 @@ def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan
     if not nuclei_exe:
         return {"ok": False, "error": "Nuclei CLI がインストールされていません。"}
 
-    findings: List[Dict[str, Any]] = []
-    for url in urls_to_scan:
-        cmd = [
-            nuclei_exe,
-            "-u", url,
-            "-tags", "misconfig,exposure,ssl,headers",
-            "-severity", "medium,high,critical",
-            "-rate-limit", "20",
-            "-timeout", "10",
-            "-jsonl",
-            "-silent",
-        ]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, env=env)
-        except subprocess.TimeoutExpired:
-            continue
-        except OSError as exc:
-            return {"ok": False, "error": f"Nuclei 実行エラー: {exc}"}
-
-        for line in (proc.stdout or "").splitlines():
-            line = line.strip()
-            if not line or not line.startswith("{"):
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            info = obj.get("info") if isinstance(obj.get("info"), dict) else {}
-            sev = str(info.get("severity") or "medium").lower()
-            tier = "P0" if sev == "critical" else ("P1" if sev == "high" else ("P2" if sev == "medium" else "P3"))
-            refs = info.get("reference")
-            ref_url = refs[0] if isinstance(refs, list) and refs else (str(refs) if isinstance(refs, str) else "")
-            findings.append({
-                "template_id": str(obj.get("template-id") or ""),
-                "name": str(info.get("name") or obj.get("template-id") or "Nuclei Finding"),
-                "severity": sev,
-                "tier": tier,
-                "matched_at": str(obj.get("matched-at") or url),
-                "description": str(info.get("description") or "")[:240],
-                "reference": ref_url,
+    def _execute() -> Dict[str, Any]:
+        with _DAST_JOB_LOCK:
+            _DAST_JOB.update({
+                "running": True,
+                "started_at": time.time(),
+                "total": len(urls_to_scan),
+                "completed": 0,
+                "current_target": urls_to_scan[0],
+                "stage": "Nuclei 非破壊プローブ実行中（SSL / ヘッダ / 設定ミス / 露出パネル）",
+                "est_per_item": 45,
+                "error": "",
             })
-            if len(findings) >= 80:
-                break
+        findings: List[Dict[str, Any]] = []
+        last_err = ""
+        try:
+            for idx, url in enumerate(urls_to_scan):
+                with _DAST_JOB_LOCK:
+                    _DAST_JOB["completed"] = idx
+                    _DAST_JOB["current_target"] = url
+                    _DAST_JOB["stage"] = f"Nuclei 非破壊プローブ実行中 ({idx + 1}/{len(urls_to_scan)})"
+                cmd = [
+                    nuclei_exe,
+                    "-u", url,
+                    "-tags", "misconfig,exposure,ssl,headers",
+                    "-severity", "medium,high,critical",
+                    "-rate-limit", "20",
+                    "-timeout", "10",
+                    "-jsonl",
+                    "-silent",
+                ]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, env=env)
+                except subprocess.TimeoutExpired:
+                    continue
+                except OSError as exc:
+                    last_err = f"Nuclei 実行エラー: {exc}"
+                    continue
 
-    scanned_at = datetime.now().strftime("%Y/%m/%d %H:%M")
-    tier_counts = _count_tiers_from_list(findings)
-    st["last_scanned_at"] = scanned_at
-    st["findings"] = findings
-    st["tier_counts"] = tier_counts
-    _save_json_state("dast_state.json", st)
+                for line in (proc.stdout or "").splitlines():
+                    line = line.strip()
+                    if not line or not line.startswith("{"):
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    info = obj.get("info") if isinstance(obj.get("info"), dict) else {}
+                    sev = str(info.get("severity") or "medium").lower()
+                    tier = "P0" if sev == "critical" else ("P1" if sev == "high" else ("P2" if sev == "medium" else "P3"))
+                    refs = info.get("reference")
+                    ref_url = refs[0] if isinstance(refs, list) and refs else (str(refs) if isinstance(refs, str) else "")
+                    findings.append({
+                        "template_id": str(obj.get("template-id") or ""),
+                        "name": str(info.get("name") or obj.get("template-id") or "Nuclei Finding"),
+                        "severity": sev,
+                        "tier": tier,
+                        "matched_at": str(obj.get("matched-at") or url),
+                        "description": str(info.get("description") or "")[:240],
+                        "reference": ref_url,
+                    })
+                    if len(findings) >= 80:
+                        break
 
-    return {
-        "ok": True,
-        "urls": urls_to_scan,
-        "scanned_at": scanned_at,
-        "count": len(findings),
-        "tier_counts": tier_counts,
-        "targets": st["targets"],
-        "findings": findings,
-    }
+            scanned_at = datetime.now().strftime("%Y/%m/%d %H:%M")
+            tier_counts = _count_tiers_from_list(findings)
+            latest_st = _load_json_state("dast_state.json", {"targets": st.get("targets") or []})
+            latest_st["last_scanned_at"] = scanned_at
+            latest_st["last_scanned_count"] = len(urls_to_scan)
+            latest_st["findings"] = findings
+            latest_st["tier_counts"] = tier_counts
+            _save_json_state("dast_state.json", latest_st)
+            with _DAST_JOB_LOCK:
+                _DAST_JOB["completed"] = len(urls_to_scan)
+                _DAST_JOB["error"] = last_err
+            return {
+                "ok": True,
+                "urls": urls_to_scan,
+                "scanned_at": scanned_at,
+                "count": len(findings),
+                "tier_counts": tier_counts,
+                "targets": latest_st.get("targets") or [],
+                "findings": findings,
+            }
+        finally:
+            with _DAST_JOB_LOCK:
+                _DAST_JOB["running"] = False
+
+    if async_mode:
+        with _DAST_JOB_LOCK:
+            _DAST_JOB.update({
+                "running": True,
+                "started_at": time.time(),
+                "total": len(urls_to_scan),
+                "completed": 0,
+                "current_target": urls_to_scan[0],
+                "stage": "Nuclei 非破壊プローブを開始しています…",
+                "est_per_item": 45,
+                "error": "",
+            })
+        threading.Thread(target=_execute, daemon=True, name="repoaudt-dast-scan").start()
+        return {
+            "ok": True,
+            "started": True,
+            "targets": st.get("targets") or [],
+            "job": _snapshot_bg_job(_DAST_JOB, _DAST_JOB_LOCK),
+        }
+    return _execute()
 
 
-def run_codeql_deep_scan(diagram_id: str = "", *, priority_only: bool = False) -> Dict[str, Any]:
-    """On-demand CodeQL cross-file dataflow SAST scan (single repo or priority P0/P1 repos)."""
+def run_codeql_deep_scan(
+    diagram_id: str = "",
+    *,
+    diagram_ids: Optional[List[str]] = None,
+    priority_only: bool = False,
+    async_mode: bool = False,
+) -> Dict[str, Any]:
+    """On-demand CodeQL cross-file dataflow SAST scan (single, up to 5 selected, or priority P0/P1 repos)."""
     import tempfile
     from aspm_engine import compute_risk_score as _compute_risk_score
+
+    with _CODEQL_JOB_LOCK:
+        if _CODEQL_JOB.get("running"):
+            st_cur = get_codeql_state()
+            return {"ok": True, "already_running": True, "job": st_cur["job"]}
 
     env = os.environ.copy()
     extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
@@ -1296,119 +1439,172 @@ def run_codeql_deep_scan(diagram_id: str = "", *, priority_only: bool = False) -
         targets = [x[2] for x in scored[:5]]
         if not targets:
             return {"ok": False, "error": "P0/P1 指摘のある対象リポジトリが見つかりません。"}
+    elif diagram_ids:
+        wanted = [str(x).strip() for x in diagram_ids if str(x).strip()][:5]
+        by_id = {str(d.get("id") or ""): d for d in diagrams}
+        targets = [by_id[i] for i in wanted if i in by_id]
+        if not targets:
+            return {"ok": False, "error": "選択されたリポジトリが見つかりません。"}
     else:
         matched = next((d for d in diagrams if str(d.get("id") or "") == diagram_id), None)
         if not matched:
             return {"ok": False, "error": "指定されたリポジトリが見つかりません。"}
         targets = [matched]
 
-    all_findings: List[Dict[str, Any]] = []
-    scanned_repos: List[str] = []
-    last_err = ""
+    def _execute() -> Dict[str, Any]:
+        first_repo = str(targets[0].get("repo") or targets[0].get("id") or "Repository")
+        with _CODEQL_JOB_LOCK:
+            _CODEQL_JOB.update({
+                "running": True,
+                "started_at": time.time(),
+                "total": len(targets),
+                "completed": 0,
+                "current_target": first_repo,
+                "stage": "CodeQL DB 作成準備中…",
+                "est_per_item": 90,
+                "error": "",
+            })
+        all_findings: List[Dict[str, Any]] = []
+        scanned_repos: List[str] = []
+        last_err = ""
+        try:
+            for idx, target in enumerate(targets):
+                repo_name = str(target.get("repo") or target.get("id") or "Repository")
+                with _CODEQL_JOB_LOCK:
+                    _CODEQL_JOB["completed"] = idx
+                    _CODEQL_JOB["current_target"] = repo_name
+                    _CODEQL_JOB["stage"] = f"CodeQL DB 作成中 ({idx + 1}/{len(targets)})"
+                local_dir = str(target.get("local_path") or (target.get("source_revision") or {}).get("local_path") or "").strip()
+                if not local_dir or not Path(local_dir).is_dir():
+                    cand = Path.home() / "Git" / repo_name
+                    if cand.is_dir():
+                        local_dir = str(cand)
+                    else:
+                        last_err = f"`{repo_name}` のローカルリポジトリが見つかりません。"
+                        continue
 
-    for target in targets:
-        repo_name = str(target.get("repo") or target.get("id") or "Repository")
-        local_dir = str(target.get("local_path") or (target.get("source_revision") or {}).get("local_path") or "").strip()
-        if not local_dir or not Path(local_dir).is_dir():
-            cand = Path.home() / "Git" / repo_name
-            if cand.is_dir():
-                local_dir = str(cand)
-            else:
-                last_err = f"`{repo_name}` のローカルリポジトリが見つかりません。"
-                continue
-
-        repo_path = Path(local_dir)
-        if (repo_path / "package.json").exists():
-            lang = "javascript-typescript"
-        elif (repo_path / "requirements.txt").exists() or (repo_path / "pyproject.toml").exists():
-            lang = "python"
-        elif (repo_path / "go.mod").exists():
-            lang = "go"
-        else:
-            last_err = f"`{repo_name}` で CodeQL 対応言語（JS/TS, Python, Go）が検出されませんでした。"
-            continue
-
-        with tempfile.TemporaryDirectory(prefix="repoaudt-codeql-") as tmp:
-            db_dir = Path(tmp) / "db"
-            sarif_path = Path(tmp) / "results.sarif"
-            try:
-                c_proc = subprocess.run(
-                    [codeql_exe, "database", "create", str(db_dir), f"--language={lang}", f"--source-root={repo_path}", "--overwrite"],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    env=env,
-                )
-                if c_proc.returncode != 0:
-                    last_err = f"CodeQL DB 作成エラー ({repo_name}): {(c_proc.stderr or c_proc.stdout)[-200:]}"
+                repo_path = Path(local_dir)
+                if (repo_path / "package.json").exists():
+                    lang = "javascript-typescript"
+                elif (repo_path / "requirements.txt").exists() or (repo_path / "pyproject.toml").exists():
+                    lang = "python"
+                elif (repo_path / "go.mod").exists():
+                    lang = "go"
+                else:
+                    last_err = f"`{repo_name}` で CodeQL 対応言語（JS/TS, Python, Go）が検出されませんでした。"
                     continue
 
-                a_proc = subprocess.run(
-                    [codeql_exe, "database", "analyze", str(db_dir), "--format=sarif-latest", f"--output={sarif_path}"],
-                    capture_output=True,
-                    text=True,
-                    timeout=180,
-                    env=env,
-                )
-                if a_proc.returncode != 0 or not sarif_path.is_file():
-                    last_err = f"CodeQL 解析エラー ({repo_name}): {(a_proc.stderr or a_proc.stdout)[-200:]}"
-                    continue
+                with tempfile.TemporaryDirectory(prefix="repoaudt-codeql-") as tmp:
+                    db_dir = Path(tmp) / "db"
+                    sarif_path = Path(tmp) / "results.sarif"
+                    try:
+                        c_proc = subprocess.run(
+                            [codeql_exe, "database", "create", str(db_dir), f"--language={lang}", f"--source-root={repo_path}", "--overwrite"],
+                            capture_output=True,
+                            text=True,
+                            timeout=120,
+                            env=env,
+                        )
+                        if c_proc.returncode != 0:
+                            last_err = f"CodeQL DB 作成エラー ({repo_name}): {(c_proc.stderr or c_proc.stdout)[-200:]}"
+                            continue
 
-                sarif = json.loads(sarif_path.read_text(encoding="utf-8", errors="ignore"))
-                scanned_repos.append(repo_name)
-            except subprocess.TimeoutExpired:
-                last_err = f"CodeQL 解析がタイムアウトしました ({repo_name})"
-                continue
-            except Exception as exc:
-                last_err = f"CodeQL 実行エラー ({repo_name}): {exc}"
-                continue
+                        with _CODEQL_JOB_LOCK:
+                            _CODEQL_JOB["stage"] = f"ファイル横断データフロー解析中 ({idx + 1}/{len(targets)})"
+                        a_proc = subprocess.run(
+                            [codeql_exe, "database", "analyze", str(db_dir), "--format=sarif-latest", f"--output={sarif_path}"],
+                            capture_output=True,
+                            text=True,
+                            timeout=180,
+                            env=env,
+                        )
+                        if a_proc.returncode != 0 or not sarif_path.is_file():
+                            last_err = f"CodeQL 解析エラー ({repo_name}): {(a_proc.stderr or a_proc.stdout)[-200:]}"
+                            continue
 
-        for run in sarif.get("runs") or []:
-            for res in run.get("results") or []:
-                rule_id = str(res.get("ruleId") or "codeql")
-                msg = str((res.get("message") or {}).get("text") or rule_id)
-                level = str(res.get("level") or "warning").lower()
-                sev = "high" if level == "error" else ("medium" if level == "warning" else "low")
-                tier = "P1" if sev == "high" else ("P2" if sev == "medium" else "P3")
-                locs = res.get("locations") or []
-                file_uri = ""
-                line_no = 1
-                if locs and isinstance(locs[0], dict):
-                    phys = locs[0].get("physicalLocation") or {}
-                    file_uri = str((phys.get("artifactLocation") or {}).get("uri") or "")
-                    line_no = int((phys.get("region") or {}).get("startLine") or 1)
-                all_findings.append({
-                    "repo": repo_name,
-                    "rule_id": rule_id,
-                    "severity": sev,
-                    "tier": tier,
-                    "file": f"{file_uri}:{line_no}" if file_uri else "",
-                    "message": msg[:260],
-                })
-                if len(all_findings) >= 80:
-                    break
+                        sarif = json.loads(sarif_path.read_text(encoding="utf-8", errors="ignore"))
+                        scanned_repos.append(repo_name)
+                    except subprocess.TimeoutExpired:
+                        last_err = f"CodeQL 解析がタイムアウトしました ({repo_name})"
+                        continue
+                    except Exception as exc:
+                        last_err = f"CodeQL 実行エラー ({repo_name}): {exc}"
+                        continue
 
-    if not scanned_repos and last_err:
-        return {"ok": False, "error": last_err}
+                for run in sarif.get("runs") or []:
+                    for res in run.get("results") or []:
+                        rule_id = str(res.get("ruleId") or "codeql")
+                        msg = str((res.get("message") or {}).get("text") or rule_id)
+                        level = str(res.get("level") or "warning").lower()
+                        sev = "high" if level == "error" else ("medium" if level == "warning" else "low")
+                        tier = "P1" if sev == "high" else ("P2" if sev == "medium" else "P3")
+                        locs = res.get("locations") or []
+                        file_uri = ""
+                        line_no = 1
+                        if locs and isinstance(locs[0], dict):
+                            phys = locs[0].get("physicalLocation") or {}
+                            file_uri = str((phys.get("artifactLocation") or {}).get("uri") or "")
+                            line_no = int((phys.get("region") or {}).get("startLine") or 1)
+                        all_findings.append({
+                            "repo": repo_name,
+                            "rule_id": rule_id,
+                            "severity": sev,
+                            "tier": tier,
+                            "file": f"{file_uri}:{line_no}" if file_uri else "",
+                            "message": msg[:260],
+                        })
+                        if len(all_findings) >= 80:
+                            break
 
-    scanned_at = datetime.now().strftime("%Y/%m/%d %H:%M")
-    tier_counts = _count_tiers_from_list(all_findings)
-    codeql_st = {
-        "last_scanned_at": scanned_at,
-        "scanned_repos": scanned_repos,
-        "findings": all_findings,
-        "tier_counts": tier_counts,
-    }
-    _save_json_state("codeql_state.json", codeql_st)
+            if not scanned_repos and last_err:
+                with _CODEQL_JOB_LOCK:
+                    _CODEQL_JOB["error"] = last_err
+                return {"ok": False, "error": last_err}
 
-    return {
-        "ok": True,
-        "scanned_repos": scanned_repos,
-        "scanned_at": scanned_at,
-        "count": len(all_findings),
-        "tier_counts": tier_counts,
-        "findings": all_findings,
-    }
+            scanned_at = datetime.now().strftime("%Y/%m/%d %H:%M")
+            tier_counts = _count_tiers_from_list(all_findings)
+            codeql_st = {
+                "last_scanned_at": scanned_at,
+                "scanned_repos": scanned_repos,
+                "findings": all_findings,
+                "tier_counts": tier_counts,
+            }
+            _save_json_state("codeql_state.json", codeql_st)
+            with _CODEQL_JOB_LOCK:
+                _CODEQL_JOB["completed"] = len(targets)
+                _CODEQL_JOB["error"] = ""
+            return {
+                "ok": True,
+                "scanned_repos": scanned_repos,
+                "scanned_at": scanned_at,
+                "count": len(all_findings),
+                "tier_counts": tier_counts,
+                "findings": all_findings,
+            }
+        finally:
+            with _CODEQL_JOB_LOCK:
+                _CODEQL_JOB["running"] = False
+
+    if async_mode:
+        first_repo = str(targets[0].get("repo") or targets[0].get("id") or "Repository")
+        with _CODEQL_JOB_LOCK:
+            _CODEQL_JOB.update({
+                "running": True,
+                "started_at": time.time(),
+                "total": len(targets),
+                "completed": 0,
+                "current_target": first_repo,
+                "stage": "CodeQL DB 作成準備中…",
+                "est_per_item": 90,
+                "error": "",
+            })
+        threading.Thread(target=_execute, daemon=True, name="repoaudt-codeql-scan").start()
+        return {
+            "ok": True,
+            "started": True,
+            "job": _snapshot_bg_job(_CODEQL_JOB, _CODEQL_JOB_LOCK),
+        }
+    return _execute()
 
 
 class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
@@ -2064,6 +2260,8 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 res = update_dast_targets(
                     add_url=str(body.get("add_url") or ""),
                     remove_url=str(body.get("remove_url") or ""),
+                    old_url=str(body.get("old_url") or ""),
+                    new_url=str(body.get("new_url") or ""),
                     authorized=bool(body.get("authorized", False)),
                 )
                 self._send_json(200, res)
@@ -2077,7 +2275,8 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 target_url = str(body.get("url") or "").strip()
                 authorized = bool(body.get("authorized", False))
                 scan_all = bool(body.get("scan_all", False))
-                self._send_json(200, run_nuclei_dast_scan(target_url, authorized=authorized, scan_all=scan_all))
+                async_mode = bool(body.get("async", True))
+                self._send_json(200, run_nuclei_dast_scan(target_url, authorized=authorized, scan_all=scan_all, async_mode=async_mode))
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
             return
@@ -2086,8 +2285,11 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             try:
                 body = json.loads(body_raw) if body_raw else {}
                 did = str(body.get("diagram_id") or "").strip()
+                raw_ids = body.get("diagram_ids")
+                dids = [str(x).strip() for x in raw_ids if str(x).strip()] if isinstance(raw_ids, list) else None
                 priority_only = bool(body.get("priority_only", False))
-                self._send_json(200, run_codeql_deep_scan(did, priority_only=priority_only))
+                async_mode = bool(body.get("async", True))
+                self._send_json(200, run_codeql_deep_scan(did, diagram_ids=dids, priority_only=priority_only, async_mode=async_mode))
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
             return

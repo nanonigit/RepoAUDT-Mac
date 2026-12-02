@@ -204,13 +204,32 @@ struct MainContentView: View {
     @State private var dastScannedAt = ""
     @State private var dastTargets: [String] = []
     @State private var dastTargetCount = 0
+    @State private var dastScannedCount = 0
+    @State private var dastEditingUrl: String? = nil
+    @State private var dastEditDraft = ""
+    @State private var dastJobProgress: Double = 0
+    @State private var dastJobElapsed = 0
+    @State private var dastJobEta = 0
+    @State private var dastJobCompleted = 0
+    @State private var dastJobTotal = 0
+    @State private var dastJobTarget = ""
+    @State private var dastJobStage = ""
     @State private var dastResults: [[String: String]] = []
     @State private var showCodeqlSheet = false
     @State private var codeqlSelectedRepoId = ""
+    @State private var codeqlSelectedRepoIds: [String] = []
     @State private var codeqlScanning = false
     @State private var codeqlError = ""
     @State private var codeqlScannedAt = ""
+    @State private var codeqlScannedCount = 0
     @State private var codeqlScannedRepos: [String] = []
+    @State private var codeqlJobProgress: Double = 0
+    @State private var codeqlJobElapsed = 0
+    @State private var codeqlJobEta = 0
+    @State private var codeqlJobCompleted = 0
+    @State private var codeqlJobTotal = 0
+    @State private var codeqlJobTarget = ""
+    @State private var codeqlJobStage = ""
     @State private var codeqlResults: [[String: String]] = []
     @State private var engineAiSummary = ""
     @State private var engineYaraRuleCount = 5
@@ -1341,6 +1360,71 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $showCodeqlSheet) {
             codeqlScanSheet()
+        }
+        .overlay(alignment: .bottomTrailing) {
+            VStack(alignment: .trailing, spacing: 8) {
+                if dastScanning && !showDastSheet {
+                    Button {
+                        showDastSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(
+                                    english
+                                        ? "DAST Scanning (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · ~\(formatDurationShort(dastJobEta)) left"
+                                        : "外形診断 DAST 実行中 (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · 残り約 \(formatDurationShort(dastJobEta))"
+                                )
+                                .font(.caption.weight(.semibold))
+                                if !dastJobTarget.isEmpty {
+                                    Text(dastJobTarget)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.45), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if codeqlScanning && !showCodeqlSheet {
+                    Button {
+                        showCodeqlSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(
+                                    english
+                                        ? "CodeQL Deep Scan (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · ~\(formatDurationShort(codeqlJobEta)) left"
+                                        : "CodeQL 深掘り解析中 (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · 残り約 \(formatDurationShort(codeqlJobEta))"
+                                )
+                                .font(.caption.weight(.semibold))
+                                if !codeqlJobTarget.isEmpty {
+                                    Text(codeqlJobTarget)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.45), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
         }
         .sheet(isPresented: $showNotificationSettingsSheet) {
             notificationSettingsSheet()
@@ -5046,6 +5130,9 @@ struct MainContentView: View {
             var payload: [String: Any] = ["lang": english ? "en" : "ja"]
             if force || tierLabel != nil { payload["force"] = true }
             if let t = tierLabel { payload["tier"] = t }
+            if tierLabel == nil && dastTargetCount > 0 && !dastScanning {
+                Task { await runDastScan(scanAll: true, specificUrl: nil) }
+            }
             let syncResp = try await requestJSON("/api/sync", body: payload)
             let jobId = syncResp["job_id"] as? String ?? ""
             if !jobId.isEmpty {
@@ -6192,12 +6279,16 @@ struct MainContentView: View {
                 title: english ? "External Surface DAST (Nuclei)" : "外形診断 DAST（Nuclei）",
                 active: nucleiTools.active,
                 statusText: nucleiTools.active ? nucleiTools.text : (english ? "Not installed" : "未インストール"),
-                freshnessText: dastScannedAt.isEmpty
-                    ? (english ? "Saved URLs: \(dastTargetCount)" : "登録URL: \(dastTargetCount)件 · 非破壊プローブ")
-                    : (english ? "Saved URLs: \(dastTargetCount) · Last: \(dastScannedAt)" : "登録URL: \(dastTargetCount)件 · 最終: \(dastScannedAt)"),
+                freshnessText: dastScanning
+                    ? (english
+                        ? "Scanning (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · ~\(formatDurationShort(dastJobEta)) left"
+                        : "診断中 (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · 残り約 \(formatDurationShort(dastJobEta))")
+                    : (dastScannedAt.isEmpty
+                        ? (english ? "Saved URLs: \(dastTargetCount) · Not scanned yet" : "登録URL: \(dastTargetCount)件 · 未診断")
+                        : (english ? "Scanned: \(dastScannedCount)/\(max(dastScannedCount, dastTargetCount)) URL(s) · Last: \(dastScannedAt)" : "診断済: \(dastScannedCount)/\(max(dastScannedCount, dastTargetCount)) URL · 最終: \(dastScannedAt)")),
                 summary: english
                     ? "Probes saved authorized staging/production URLs for misconfigurations, exposed panels, SSL/TLS & security headers."
-                    : "登録済みの自社ステージング／本番 URL に対し、SSL・セキュリティヘッダ・設定ミス・露出パネルを安全に一括外形診断。",
+                    : "登録済みの自社ステージング／本番 URL に対し、SSL・セキュリティヘッダ・設定ミス・露出パネルを安全に一括外形診断（全リポジトリ解析時にも自動実行）。",
                 symbol: "globe.badge.chevron.backward",
                 tint: SemanticColors.role("infoText"),
                 tierCounts: engineFindingCounts["dast"],
@@ -6205,19 +6296,27 @@ struct MainContentView: View {
                     ? [
                         "Target: Saved authorized staging or production URLs (https://...) that you own.",
                         "Checks: Non-destructive Nuclei templates (misconfig, exposure, ssl, headers — rate-limited to 20 req/s).",
-                        "Complements static code audits by verifying what is actually reachable from the outside."
+                        "Also runs automatically in the background whenever you click 'Analyze All'."
                     ]
                     : [
                         "対象：登録した自社所有のステージング／本番 URL（https://...）※GitHub URL は対象外",
                         "検査内容：非破壊テンプレートのみ使用（misconfig / exposure / ssl / headers・秒間20リクエスト制限）",
-                        "静的コード監査では見えない「外部から実際に到達可能な設定不備」を一括確認できます。"
+                        "「全リポジトリを解析」を実行すると、登録済み URL も自動でバックグラウンド診断されます。"
                     ],
                 helpPrivacy: english
                     ? "Safety: Runs ONLY against explicitly authorized saved URLs; localhost, link-local IPs & github.com are blocked."
                     : "安全設計：所有確認済みの登録 URL にのみ実行（localhost・内部IP・github.com 等は自動ブロック）。",
                 actionLabel: english ? "Update Templates" : "テンプレート更新",
                 actionBusy: updatingAuditTarget == "nuclei" || updatingAuditTarget == "all",
-                customFooterLabel: dastScannedAt.isEmpty ? (english ? "Manage URLs & Scan →" : "URL を登録して診断 →") : nil,
+                customFooterLabel: dastScanning
+                    ? (english ? "Scanning (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · View Progress →" : "診断中 (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · 進捗を見る →")
+                    : (dastScannedAt.isEmpty ? (english ? "Register URLs & Scan →" : "URL を登録して診断 →") : nil),
+                cleanLabel: english
+                    ? "\(dastScannedCount) URL(s) scanned · 0 issues"
+                    : "\(dastScannedCount)件のURL診断済・異常なし",
+                rightFooterLabel: english
+                    ? "Manage URLs (\(dastTargetCount))"
+                    : "URL 登録・管理 (\(dastTargetCount)件)",
                 onOpen: {
                     dastError = ""
                     showDastSheet = true
@@ -6232,35 +6331,42 @@ struct MainContentView: View {
                 title: english ? "Deep Cross-File SAST (CodeQL)" : "ディープ SAST（CodeQL）",
                 active: codeqlTools.active,
                 statusText: codeqlTools.active ? codeqlTools.text : (english ? "Installing / Not installed" : "準備中 / 未インストール"),
-                freshnessText: codeqlScannedAt.isEmpty
-                    ? (english ? "Multi-file taint & dataflow" : "ファイル横断データフロー追跡")
-                    : (english ? "Last: \(codeqlScannedAt)" : "最終深掘り: \(codeqlScannedAt)"),
+                freshnessText: codeqlScanning
+                    ? (english
+                        ? "Analyzing (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · ~\(formatDurationShort(codeqlJobEta)) left"
+                        : "深掘り中 (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · 残り約 \(formatDurationShort(codeqlJobEta))")
+                    : (codeqlScannedAt.isEmpty
+                        ? (english ? "Multi-file taint & dataflow · Not run yet" : "ファイル横断データフロー追跡 · 未実行")
+                        : (english ? "Scanned: \(codeqlScannedCount) repo(s) · Last: \(codeqlScannedAt)" : "深掘り済: \(codeqlScannedCount)リポジトリ · 最終: \(codeqlScannedAt)")),
                 summary: english
-                    ? "Compiles selected or top P0/P1 repositories into CodeQL DBs to trace multi-file injection & auth bypass flows."
-                    : "選択リポジトリまたは P0/P1 重要リポジトリを CodeQL DB 化し、複数ファイル横断のデータフロー（SQLi・認証バイパス等）を深掘り解析。",
+                    ? "Compiles up to 5 selected or top P0/P1 repositories into CodeQL DBs to trace multi-file injection & auth bypass flows."
+                    : "最大5件の選択リポジトリまたは P0/P1 重要リポジトリを CodeQL DB 化し、複数ファイル横断のデータフロー（SQLi・認証バイパス等）を深掘り解析。",
                 symbol: "waveform.path.ecg.rectangle.fill",
                 tint: SemanticColors.role("infoText"),
                 tierCounts: engineFindingCounts["codeql"],
                 helpBullets: english
                     ? [
-                        "Targets: Selected JS/TS, Python, or Go repository — or batch scan top P0/P1 priority repos (up to 5).",
+                        "Targets: Pick up to 5 JS/TS, Python, or Go repositories — or batch scan top P0/P1 priority repos.",
                         "Checks: GitHub's official CodeQL semantic engine tracks untrusted inputs across files/functions from Source to Sink.",
                         "Works on private local repositories too — compiles locally with zero code upload."
                     ]
                     : [
-                        "対象：指定リポジトリ単体、または P0/P1 指摘のある重要リポジトリ最大5件を一括深掘り",
+                        "対象：最大5件までチェック選択したリポジトリ、または P0/P1 指摘のある重要リポジトリを一括深掘り",
                         "検査内容：GitHub 公式 CodeQL エンジンが、別ファイルの関数をまたぐ入力〜実行のデータフロー（Taint）を精密追跡",
                         "Private リポジトリでも完全ローカルで動作します（ソースコードの外部送信なし）。"
                     ],
                 helpPrivacy: english
                     ? "Privacy: Runs 100% locally on your Mac using temporary CodeQL databases (auto-deleted after scan)."
                     : "通信：Mac 内のローカル一時 DB で完全ローカル実行（解析完了後に一時 DB を自動削除）。",
-                customFooterLabel: codeqlScannedAt.isEmpty ? (english ? "Run Deep Scan →" : "リポジトリを深掘り →") : nil,
+                customFooterLabel: codeqlScanning
+                    ? (english ? "Analyzing (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · View Progress →" : "解析中 (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · 進捗を見る →")
+                    : (codeqlScannedAt.isEmpty ? (english ? "Select Repos & Deep Scan →" : "リポジトリを選んで深掘り →") : nil),
+                cleanLabel: english
+                    ? "\(codeqlScannedCount) repo(s) deep-scanned · 0 issues"
+                    : "\(codeqlScannedCount)件深掘り済・異常なし",
+                rightFooterLabel: english ? "Select Repos (up to 5)" : "対象を選択・実行",
                 onOpen: {
                     codeqlError = ""
-                    if codeqlSelectedRepoId.isEmpty, let first = repositories.first {
-                        codeqlSelectedRepoId = first.id
-                    }
                     showCodeqlSheet = true
                     Task { await loadCodeqlState() }
                 }
@@ -6283,6 +6389,8 @@ struct MainContentView: View {
         actionLabel: String? = nil,
         actionBusy: Bool = false,
         customFooterLabel: String? = nil,
+        cleanLabel: String? = nil,
+        rightFooterLabel: String? = nil,
         onOpen: (() -> Void)? = nil,
         action: (() -> Void)? = nil
     ) -> some View {
@@ -6406,7 +6514,7 @@ struct MainContentView: View {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
                         } else if totalFound == 0 {
-                            Label(english ? "0 findings (Clean)" : "0件（クリーン）", systemImage: "checkmark.circle.fill")
+                            Label(cleanLabel ?? (english ? "0 findings (Clean)" : "0件（クリーン）"), systemImage: "checkmark.circle.fill")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(SemanticColors.role("successText"))
                         } else {
@@ -6423,7 +6531,18 @@ struct MainContentView: View {
                             }
                         }
                         Spacer()
-                        if onOpen != nil && customFooterLabel == nil {
+                        if let rightLabel = rightFooterLabel, onOpen != nil {
+                            HStack(spacing: 3) {
+                                Text(rightLabel)
+                                    .font(.caption2.weight(.semibold))
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        } else if onOpen != nil && customFooterLabel == nil {
                             HStack(spacing: 2) {
                                 Text(english ? "Inspect" : "内訳を見る")
                                     .font(.caption2)
@@ -6446,6 +6565,16 @@ struct MainContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.45)))
     }
 
+    private func formatDurationShort(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s >= 60 {
+            let m = s / 60
+            let rem = s % 60
+            return english ? "\(m)m \(rem)s" : "\(m)分\(rem)秒"
+        }
+        return english ? "\(s)s" : "\(s)秒"
+    }
+
     @ViewBuilder
     private func dastScanSheet() -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -6456,13 +6585,22 @@ struct MainContentView: View {
                 )
                 .font(.headline)
                 Spacer()
+                if dastScanning {
+                    Button {
+                        showDastSheet = false
+                    } label: {
+                        Label(english ? "Run in Background" : "バックグラウンドで続行", systemImage: "arrow.down.right.and.arrow.up.left")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
                 Button(english ? "Close" : "閉じる") { showDastSheet = false }
                     .keyboardShortcut(.cancelAction)
             }
             Text(
                 english
-                    ? "Save your authorized staging/production URLs (not github.com) and run safe, non-destructive Nuclei probes (misconfig, exposure, SSL/TLS, security headers) at 20 req/s."
-                    : "自社所有・診断許可済みの公開 Web URL（GitHub URL ではなくデプロイ先 URL）を登録し、非破壊テンプレート（misconfig / exposure / SSL / headers・秒間20リクエスト制限）で安全に一括診断します。"
+                    ? "Save your authorized staging/production URLs (not github.com), edit or delete them anytime, and run safe non-destructive Nuclei probes (20 req/s) in the background."
+                    : "自社所有・診断許可済みの公開 Web URL（GitHub URL ではなくデプロイ先 URL）を登録・編集・削除でき、バックグラウンドで安全に外形診断します（1 URL あたり約 30〜60 秒）。"
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -6473,22 +6611,15 @@ struct MainContentView: View {
                 Button {
                     Task { await addDastTarget() }
                 } label: {
-                    Label(english ? "Add URL" : "URL を追加", systemImage: "plus")
+                    Label(english ? "Register URL" : "URL を登録", systemImage: "plus")
                 }
                 .buttonStyle(.bordered)
-                .disabled(dastScanning || !dastAuthorized || dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!dastAuthorized || dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button {
-                    Task { await runDastScan(scanAll: false) }
+                    Task { await runDastScan(scanAll: false, specificUrl: dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 } label: {
-                    if dastScanning {
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.small)
-                            Text(english ? "Scanning…" : "診断中…")
-                        }
-                    } else {
-                        Label(english ? "Scan URL" : "このURLを診断", systemImage: "play.fill")
-                    }
+                    Label(english ? "Scan Now" : "すぐ診断", systemImage: "play.fill")
                 }
                 .buttonStyle(.bordered)
                 .disabled(dastScanning || !dastAuthorized || dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -6502,7 +6633,43 @@ struct MainContentView: View {
             )
             .font(.caption)
 
-            // Saved authorized URLs list + batch scan button
+            if dastScanning {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(dastJobStage.isEmpty ? (english ? "Running Nuclei probes…" : "Nuclei 非破壊プローブ実行中…") : dastJobStage)
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Text(
+                            english
+                                ? "Elapsed \(formatDurationShort(dastJobElapsed)) · ~\(formatDurationShort(dastJobEta)) left"
+                                : "経過 \(formatDurationShort(dastJobElapsed)) · 残り約 \(formatDurationShort(dastJobEta))"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: max(0.05, min(0.98, dastJobProgress)))
+                        .progressViewStyle(.linear)
+                    if !dastJobTarget.isEmpty {
+                        HStack {
+                            Text(dastJobTarget)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Text(english ? "You can close this window and keep working." : "この画面を閉じても裏で診断が続きます")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.3), lineWidth: 1))
+            }
+
+            // Saved authorized URLs list + inline edit / scan / delete + batch scan button
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(english ? "Saved Authorized URLs (\(dastTargets.count))" : "登録済みの診断対象 URL（\(dastTargets.count)件）")
@@ -6510,12 +6677,12 @@ struct MainContentView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
-                        Task { await runDastScan(scanAll: true) }
+                        Task { await runDastScan(scanAll: true, specificUrl: nil) }
                     } label: {
                         if dastScanning {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.small)
-                                Text(english ? "Batch Scanning…" : "一括診断中…")
+                                Text(english ? "Scanning…" : "診断中…")
                             }
                         } else {
                             Label(
@@ -6530,41 +6697,82 @@ struct MainContentView: View {
                 }
 
                 if dastTargets.isEmpty {
-                    Text(english ? "No URLs saved yet. Add a staging/production URL above." : "まだ URL が登録されていません。上の入力欄から公開 Web サイトの URL を追加してください。")
+                    Text(english ? "No URLs saved yet. Register a staging/production URL above." : "まだ URL が登録されていません。上の入力欄から公開 Web サイトの URL を登録してください。")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 4)
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 5) {
                             ForEach(dastTargets, id: \.self) { target in
                                 HStack(spacing: 8) {
                                     Image(systemName: "globe")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
-                                    Text(target)
-                                        .font(.caption.monospaced())
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer()
-                                    Button {
-                                        Task { await removeDastTarget(target) }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                    if dastEditingUrl == target {
+                                        TextField("https://...", text: $dastEditDraft)
+                                            .textFieldStyle(.roundedBorder)
+                                            .font(.caption.monospaced())
+                                        Button(english ? "Save" : "保存") {
+                                            Task { await saveEditedDastTarget(oldUrl: target, newUrl: dastEditDraft) }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.mini)
+                                        .disabled(dastEditDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                        Button(english ? "Cancel" : "取消") {
+                                            dastEditingUrl = nil
+                                            dastEditDraft = ""
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    } else {
+                                        Text(target)
+                                            .font(.caption.monospaced())
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        Button {
+                                            Task { await runDastScan(scanAll: false, specificUrl: target, alreadyAuthorized: true) }
+                                        } label: {
+                                            Label(english ? "Scan" : "診断", systemImage: "play.fill")
+                                                .font(.caption2.weight(.semibold))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .disabled(dastScanning)
+                                        .help(english ? "Scan this URL now" : "この URL をすぐ診断")
+
+                                        Button {
+                                            dastEditingUrl = target
+                                            dastEditDraft = target
+                                        } label: {
+                                            Image(systemName: "pencil")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(dastScanning)
+                                        .help(english ? "Edit URL" : "URL を変更")
+
+                                        Button {
+                                            Task { await removeDastTarget(target) }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(dastScanning)
+                                        .help(english ? "Delete URL" : "URL を削除")
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(dastScanning)
-                                    .help(english ? "Remove URL" : "URL を削除")
                                 }
                                 .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .padding(.vertical, 5)
                                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                             }
                         }
                     }
-                    .frame(maxHeight: 96)
+                    .frame(maxHeight: 120)
                 }
             }
 
@@ -6576,7 +6784,7 @@ struct MainContentView: View {
 
             Divider()
 
-            if dastResults.isEmpty && !dastScannedAt.isEmpty && dastError.isEmpty {
+            if dastResults.isEmpty && !dastScannedAt.isEmpty && dastError.isEmpty && !dastScanning {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.shield.fill")
                         .foregroundStyle(SemanticColors.role("successText"))
@@ -6618,7 +6826,7 @@ struct MainContentView: View {
             Spacer(minLength: 0)
         }
         .padding(18)
-        .frame(width: 720, height: 540)
+        .frame(width: 740, height: 580)
     }
 
     private func parseDastFindings(_ raw: [[String: Any]]) -> [[String: String]] {
@@ -6635,6 +6843,22 @@ struct MainContentView: View {
         }
     }
 
+    private func applyDastJob(_ job: [String: Any]?) {
+        guard let job else { return }
+        let running = (job["running"] as? Bool) ?? false
+        dastScanning = running
+        dastJobProgress = (job["progress"] as? Double) ?? 0
+        dastJobElapsed = (job["elapsed_seconds"] as? Int) ?? 0
+        dastJobEta = (job["eta_seconds"] as? Int) ?? 0
+        dastJobCompleted = (job["completed"] as? Int) ?? 0
+        dastJobTotal = (job["total"] as? Int) ?? 0
+        dastJobTarget = (job["current_target"] as? String) ?? ""
+        dastJobStage = (job["stage"] as? String) ?? ""
+        if !running, let err = job["error"] as? String, !err.isEmpty {
+            dastError = err
+        }
+    }
+
     private func loadDastState() async {
         guard backend.isReady else { return }
         do {
@@ -6643,19 +6867,54 @@ struct MainContentView: View {
             let scanned = (json["last_scanned_at"] as? String) ?? ""
             let raw = (json["findings"] as? [[String: Any]]) ?? []
             let parsed = parseDastFindings(raw)
+            let job = json["job"] as? [String: Any]
+            let isRunning = (job?["running"] as? Bool) ?? false
             await MainActor.run {
                 dastTargets = targets
                 dastTargetCount = targets.count
                 dastScannedAt = scanned
                 dastResults = parsed
+                applyDastJob(job)
+            }
+            if isRunning {
+                Task { await pollDastJob() }
             }
         } catch {
             // non-fatal
         }
     }
 
+    private func pollDastJob() async {
+        while backend.isReady {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            do {
+                let json = try await requestJSON("/api/dast/state")
+                let targets = (json["targets"] as? [String]) ?? []
+                let scanned = (json["last_scanned_at"] as? String) ?? ""
+                let raw = (json["findings"] as? [[String: Any]]) ?? []
+                let parsed = parseDastFindings(raw)
+                let job = json["job"] as? [String: Any]
+                let running = (job?["running"] as? Bool) ?? false
+                await MainActor.run {
+                    dastTargets = targets
+                    dastTargetCount = targets.count
+                    dastScannedAt = scanned
+                    dastResults = parsed
+                    applyDastJob(job)
+                }
+                if !running {
+                    await refreshEngineStatus(force: false)
+                    break
+                }
+            } catch {
+                await MainActor.run { dastScanning = false }
+                break
+            }
+        }
+    }
+
     private func addDastTarget() async {
-        guard backend.isReady, !dastScanning else { return }
+        guard backend.isReady else { return }
         let trimmed = dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         await MainActor.run { dastError = "" }
@@ -6681,6 +6940,35 @@ struct MainContentView: View {
         }
     }
 
+    private func saveEditedDastTarget(oldUrl: String, newUrl: String) async {
+        guard backend.isReady else { return }
+        let trimmed = newUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        await MainActor.run { dastError = "" }
+        do {
+            let json = try await requestJSON("/api/dast/targets", body: [
+                "old_url": oldUrl,
+                "new_url": trimmed,
+                "authorized": true,
+            ])
+            let ok = (json["ok"] as? Bool) ?? false
+            let targets = (json["targets"] as? [String]) ?? dastTargets
+            await MainActor.run {
+                dastTargets = targets
+                dastTargetCount = targets.count
+                if ok {
+                    dastEditingUrl = nil
+                    dastEditDraft = ""
+                } else {
+                    dastError = (json["error"] as? String) ?? "URL の変更に失敗しました。"
+                }
+            }
+            await refreshEngineStatus(force: false)
+        } catch {
+            await MainActor.run { dastError = error.localizedDescription }
+        }
+    }
+
     private func removeDastTarget(_ url: String) async {
         guard backend.isReady, !dastScanning else { return }
         await MainActor.run { dastError = "" }
@@ -6690,6 +6978,10 @@ struct MainContentView: View {
             await MainActor.run {
                 dastTargets = targets
                 dastTargetCount = targets.count
+                if dastEditingUrl == url {
+                    dastEditingUrl = nil
+                    dastEditDraft = ""
+                }
             }
             await refreshEngineStatus(force: false)
         } catch {
@@ -6697,21 +6989,19 @@ struct MainContentView: View {
         }
     }
 
-    private func runDastScan(scanAll: Bool) async {
+    private func runDastScan(scanAll: Bool, specificUrl: String?, alreadyAuthorized: Bool = false) async {
         guard backend.isReady, !dastScanning else { return }
         await MainActor.run {
-            dastScanning = true
             dastError = ""
-            dastResults = []
         }
-        defer { Task { @MainActor in dastScanning = false } }
         do {
             let body: [String: Any] = scanAll
-                ? ["scan_all": true, "authorized": true]
+                ? ["scan_all": true, "authorized": true, "async": true]
                 : [
-                    "url": dastUrlInput.trimmingCharacters(in: .whitespacesAndNewlines),
-                    "authorized": dastAuthorized,
+                    "url": (specificUrl ?? dastUrlInput).trimmingCharacters(in: .whitespacesAndNewlines),
+                    "authorized": alreadyAuthorized || dastAuthorized,
                     "scan_all": false,
+                    "async": true,
                 ]
             let json = try await requestJSON("/api/dast/scan", body: body)
             let ok = (json["ok"] as? Bool) ?? false
@@ -6719,19 +7009,20 @@ struct MainContentView: View {
                 await MainActor.run { dastError = (json["error"] as? String) ?? "DAST scan failed." }
                 return
             }
-            let raw = (json["findings"] as? [[String: Any]]) ?? []
-            let parsed = parseDastFindings(raw)
-            let scanned = (json["scanned_at"] as? String) ?? ""
             let targets = (json["targets"] as? [String]) ?? dastTargets
+            let job = json["job"] as? [String: Any]
             await MainActor.run {
-                dastResults = parsed
-                dastScannedAt = scanned
                 dastTargets = targets
                 dastTargetCount = targets.count
+                dastScanning = true
+                applyDastJob(job)
             }
-            await refreshEngineStatus(force: false)
+            Task { await pollDastJob() }
         } catch {
-            await MainActor.run { dastError = error.localizedDescription }
+            await MainActor.run {
+                dastScanning = false
+                dastError = error.localizedDescription
+            }
         }
     }
 
@@ -6745,16 +7036,61 @@ struct MainContentView: View {
                 )
                 .font(.headline)
                 Spacer()
+                if codeqlScanning {
+                    Button {
+                        showCodeqlSheet = false
+                    } label: {
+                        Label(english ? "Run in Background" : "バックグラウンドで続行", systemImage: "arrow.down.right.and.arrow.up.left")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
                 Button(english ? "Close" : "閉じる") { showCodeqlSheet = false }
                     .keyboardShortcut(.cancelAction)
             }
             Text(
                 english
-                    ? "Creates temporary local CodeQL databases to trace cross-file dataflows (SQLi, auth bypass, etc.). Works 100% locally on private repositories."
-                    : "ローカル一時 CodeQL DB を生成し、複数ファイルにまたがるデータフロー（SQLi・認証バイパス等）を深掘り解析します。Private リポジトリも完全ローカルで解析可能です。"
+                    ? "Creates temporary local CodeQL databases to trace cross-file dataflows (SQLi, auth bypass, etc.). Works 100% locally in the background (~1–2 min/repo)."
+                    : "ローカル一時 CodeQL DB を生成し、複数ファイルにまたがるデータフロー（SQLi・認証バイパス等）を深掘り解析します。Private リポジトリも完全ローカル・バックグラウンドで実行できます（1リポジトリ約1〜2分）。"
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+
+            if codeqlScanning {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(codeqlJobStage.isEmpty ? (english ? "Analyzing with CodeQL…" : "CodeQL 深掘り解析中…") : codeqlJobStage)
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Text(
+                            english
+                                ? "Elapsed \(formatDurationShort(codeqlJobElapsed)) · ~\(formatDurationShort(codeqlJobEta)) left"
+                                : "経過 \(formatDurationShort(codeqlJobElapsed)) · 残り約 \(formatDurationShort(codeqlJobEta))"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: max(0.05, min(0.98, codeqlJobProgress)))
+                        .progressViewStyle(.linear)
+                    if !codeqlJobTarget.isEmpty {
+                        HStack {
+                            Text(codeqlJobTarget)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Text(english ? "You can close this window and keep working." : "この画面を閉じても裏で解析が続きます")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.3), lineWidth: 1))
+            }
 
             // Batch priority P0/P1 scan bar
             HStack(spacing: 10) {
@@ -6788,22 +7124,74 @@ struct MainContentView: View {
                 }
             }
 
-            // Single repository picker
-            HStack(spacing: 10) {
-                Picker(english ? "Single repo:" : "個別リポジトリ:", selection: $codeqlSelectedRepoId) {
-                    ForEach(repositories) { r in
-                        Text(r.name).tag(r.id)
+            // Multi-select repository checklist (up to 5 repos)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(
+                        english
+                            ? "Select Repositories (up to 5): \(codeqlSelectedRepoIds.count) / 5 selected"
+                            : "深掘り対象リポジトリを選択（最大5件）：\(codeqlSelectedRepoIds.count) / 5 件選択中"
+                    )
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    if !codeqlSelectedRepoIds.isEmpty {
+                        Button(english ? "Clear" : "選択クリア") {
+                            codeqlSelectedRepoIds = []
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .disabled(codeqlScanning)
+                    }
+                    Button {
+                        Task { await runCodeqlScan(priorityOnly: false) }
+                    } label: {
+                        Label(
+                            english ? "Deep Scan Selected (\(codeqlSelectedRepoIds.count))" : "選択した \(codeqlSelectedRepoIds.count) 件を深掘り",
+                            systemImage: "play.fill"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(codeqlScanning || codeqlSelectedRepoIds.isEmpty)
+                }
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(repositories) { r in
+                            let isSelected = codeqlSelectedRepoIds.contains(r.id)
+                            let atLimit = !isSelected && codeqlSelectedRepoIds.count >= 5
+                            Button {
+                                if isSelected {
+                                    codeqlSelectedRepoIds.removeAll { $0 == r.id }
+                                } else if codeqlSelectedRepoIds.count < 5 {
+                                    codeqlSelectedRepoIds.append(r.id)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                        .font(.caption)
+                                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                    Text(r.name)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(atLimit ? .tertiary : .primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor),
+                                    in: RoundedRectangle(cornerRadius: 6)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(codeqlScanning || atLimit)
+                        }
                     }
                 }
-                .frame(maxWidth: 380)
-
-                Button {
-                    Task { await runCodeqlScan(priorityOnly: false) }
-                } label: {
-                    Label(english ? "Scan Selected" : "選択リポジトリを深掘り", systemImage: "play.fill")
-                }
-                .buttonStyle(.bordered)
-                .disabled(codeqlScanning || codeqlSelectedRepoId.isEmpty)
+                .frame(maxHeight: 148)
             }
 
             if !codeqlError.isEmpty {
@@ -6814,7 +7202,7 @@ struct MainContentView: View {
 
             Divider()
 
-            if codeqlResults.isEmpty && !codeqlScannedAt.isEmpty && codeqlError.isEmpty {
+            if codeqlResults.isEmpty && !codeqlScannedAt.isEmpty && codeqlError.isEmpty && !codeqlScanning {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.shield.fill")
                         .foregroundStyle(SemanticColors.role("successText"))
@@ -6858,7 +7246,7 @@ struct MainContentView: View {
             Spacer(minLength: 0)
         }
         .padding(18)
-        .frame(width: 720, height: 520)
+        .frame(width: 740, height: 560)
     }
 
     private func parseCodeqlFindings(_ raw: [[String: Any]]) -> [[String: String]] {
@@ -6876,6 +7264,22 @@ struct MainContentView: View {
         }
     }
 
+    private func applyCodeqlJob(_ job: [String: Any]?) {
+        guard let job else { return }
+        let running = (job["running"] as? Bool) ?? false
+        codeqlScanning = running
+        codeqlJobProgress = (job["progress"] as? Double) ?? 0
+        codeqlJobElapsed = (job["elapsed_seconds"] as? Int) ?? 0
+        codeqlJobEta = (job["eta_seconds"] as? Int) ?? 0
+        codeqlJobCompleted = (job["completed"] as? Int) ?? 0
+        codeqlJobTotal = (job["total"] as? Int) ?? 0
+        codeqlJobTarget = (job["current_target"] as? String) ?? ""
+        codeqlJobStage = (job["stage"] as? String) ?? ""
+        if !running, let err = job["error"] as? String, !err.isEmpty {
+            codeqlError = err
+        }
+    }
+
     private func loadCodeqlState() async {
         guard backend.isReady else { return }
         do {
@@ -6884,57 +7288,77 @@ struct MainContentView: View {
             let repos = (json["scanned_repos"] as? [String]) ?? []
             let raw = (json["findings"] as? [[String: Any]]) ?? []
             let parsed = parseCodeqlFindings(raw)
+            let job = json["job"] as? [String: Any]
+            let isRunning = (job?["running"] as? Bool) ?? false
             await MainActor.run {
                 codeqlScannedAt = scanned
                 codeqlScannedRepos = repos
                 codeqlResults = parsed
+                applyCodeqlJob(job)
+            }
+            if isRunning {
+                Task { await pollCodeqlJob() }
             }
         } catch {
             // non-fatal
         }
     }
 
+    private func pollCodeqlJob() async {
+        while backend.isReady {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            do {
+                let json = try await requestJSON("/api/codeql/state")
+                let scanned = (json["last_scanned_at"] as? String) ?? ""
+                let repos = (json["scanned_repos"] as? [String]) ?? []
+                let raw = (json["findings"] as? [[String: Any]]) ?? []
+                let parsed = parseCodeqlFindings(raw)
+                let job = json["job"] as? [String: Any]
+                let running = (job?["running"] as? Bool) ?? false
+                await MainActor.run {
+                    codeqlScannedAt = scanned
+                    codeqlScannedRepos = repos
+                    codeqlResults = parsed
+                    applyCodeqlJob(job)
+                }
+                if !running {
+                    await refreshEngineStatus(force: false)
+                    break
+                }
+            } catch {
+                await MainActor.run { codeqlScanning = false }
+                break
+            }
+        }
+    }
+
     private func runCodeqlScan(priorityOnly: Bool) async {
         guard backend.isReady, !codeqlScanning else { return }
-        if !priorityOnly && codeqlSelectedRepoId.isEmpty { return }
+        if !priorityOnly && codeqlSelectedRepoIds.isEmpty { return }
         await MainActor.run {
-            codeqlScanning = true
             codeqlError = ""
-            codeqlResults = []
         }
-        defer { Task { @MainActor in codeqlScanning = false } }
         do {
-            guard let url = URL(string: "http://127.0.0.1:\(backend.port)/api/codeql/scan") else { return }
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.timeoutInterval = 600
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             let payload: [String: Any] = priorityOnly
-                ? ["priority_only": true]
-                : ["diagram_id": codeqlSelectedRepoId, "priority_only": false]
-            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, _) = try await URLSession.shared.data(for: req)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                await MainActor.run { codeqlError = "Invalid response from CodeQL scan." }
-                return
-            }
+                ? ["priority_only": true, "async": true]
+                : ["diagram_ids": Array(codeqlSelectedRepoIds.prefix(5)), "priority_only": false, "async": true]
+            let json = try await requestJSON("/api/codeql/scan", body: payload)
             let ok = (json["ok"] as? Bool) ?? false
             if !ok {
                 await MainActor.run { codeqlError = (json["error"] as? String) ?? "CodeQL scan failed." }
                 return
             }
-            let raw = (json["findings"] as? [[String: Any]]) ?? []
-            let parsed = parseCodeqlFindings(raw)
-            let scanned = (json["scanned_at"] as? String) ?? ""
-            let repos = (json["scanned_repos"] as? [String]) ?? []
+            let job = json["job"] as? [String: Any]
             await MainActor.run {
-                codeqlResults = parsed
-                codeqlScannedAt = scanned
-                codeqlScannedRepos = repos
+                codeqlScanning = true
+                applyCodeqlJob(job)
             }
-            await refreshEngineStatus(force: false)
+            Task { await pollCodeqlJob() }
         } catch {
-            await MainActor.run { codeqlError = error.localizedDescription }
+            await MainActor.run {
+                codeqlScanning = false
+                codeqlError = error.localizedDescription
+            }
         }
     }
 
@@ -6970,7 +7394,9 @@ struct MainContentView: View {
             let fCounts = (json["finding_counts"] as? [String: [String: Int]]) ?? [:]
             let dastAt = (json["dast_scanned_at"] as? String) ?? ""
             let dastCnt = (json["dast_target_count"] as? Int) ?? 0
+            let dastScanned = (json["dast_scanned_count"] as? Int) ?? 0
             let codeqlAt = (json["codeql_scanned_at"] as? String) ?? ""
+            let codeqlScanned = (json["codeql_scanned_count"] as? Int) ?? 0
             await MainActor.run {
                 engineToolVersions = versions
                 engineFindingCounts = fCounts
@@ -6980,7 +7406,9 @@ struct MainContentView: View {
                 engineYaraUpdatedAt = yaraAt
                 dastScannedAt = dastAt
                 dastTargetCount = dastCnt
+                dastScannedCount = dastScanned
                 codeqlScannedAt = codeqlAt
+                codeqlScannedCount = codeqlScanned
                 if !trivyAt.isEmpty {
                     vulnDbTrivyAt = trivyAt
                 }
