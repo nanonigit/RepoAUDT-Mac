@@ -221,7 +221,12 @@ def run_zizmor(files, match_component):
         return None, "tool_error"
 
 
-def parse_actionlint(raw: bytes, staged: Dict[str, int], match_component: Any) -> List[Dict[str, Any]]:
+def parse_actionlint(
+    raw: bytes,
+    staged: Dict[str, int],
+    match_component: Any,
+    staged_lines: Optional[Dict[str, List[str]]] = None,
+) -> List[Dict[str, Any]]:
     """Parse actionlint JSON output into normalized workflow findings."""
     text = raw.decode("utf-8", errors="ignore").strip()
     if not text:
@@ -240,11 +245,21 @@ def parse_actionlint(raw: bytes, staged: Dict[str, int], match_component: Any) -
         message = str(item.get("message") or "").strip()
         if path not in staged or type(line) is not int or not 1 <= line <= staged[path]:
             continue
+        # Skip custom self-hosted runner labels (e.g., `runs-on: [self-hosted, light]`),
+        # which are org-defined labels rather than security issues.
+        if kind == "runner-label":
+            low_msg = message.lower()
+            ctx = ""
+            if staged_lines and path in staged_lines:
+                lines = staged_lines[path]
+                ctx = "\n".join(lines[max(0, line - 4) : min(len(lines), line + 4)]).lower()
+            if "self-hosted" in ctx or "custom label for self-hosted runner" in low_msg:
+                continue
         key = (kind, path, line)
         if key in seen:
             continue
         seen.add(key)
-        severity = "medium" if kind in ("credentials", "runner-label", "shellcheck") else "low"
+        severity = "medium" if kind in ("credentials", "shellcheck") else "low"
         component = match_component(path)
         findings.append({
             "severity": severity,
@@ -275,13 +290,16 @@ def run_actionlint(files: List[Path], match_component: Any) -> Tuple[Optional[Li
             directory = Path(tmp)
             (directory / WORKFLOWS).mkdir(parents=True)
             staged: Dict[str, int] = {}
+            staged_lines: Dict[str, List[str]] = {}
             for path in files:
                 content = read_small_file(path)
                 if content is None:
                     return None, "input_limit"
                 relative = (WORKFLOWS / path.name).as_posix()
                 (directory / relative).write_bytes(content)
-                staged[relative] = len(content.splitlines())
+                lines = content.decode("utf-8", errors="ignore").splitlines()
+                staged[relative] = len(lines)
+                staged_lines[relative] = lines
             with tempfile.TemporaryFile() as report:
                 result = subprocess.run(
                     [binary, "-format", "{{json .}}", *staged],
@@ -299,7 +317,7 @@ def run_actionlint(files: List[Path], match_component: Any) -> Tuple[Optional[Li
                 raw = report.read(MAX_REPORT_BYTES + 1)
                 if len(raw) > MAX_REPORT_BYTES:
                     return None, "output_limit"
-            return parse_actionlint(raw, staged, match_component), "complete"
+            return parse_actionlint(raw, staged, match_component, staged_lines=staged_lines), "complete"
     except subprocess.TimeoutExpired:
         return None, "timeout"
     except (OSError, ValueError, KeyError, IndexError, TypeError):
