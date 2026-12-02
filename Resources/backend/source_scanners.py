@@ -395,6 +395,170 @@ def scan_source(repo, match_component, *, include_quality=True):
 _SEMGREP_SEVERITY = {"ERROR": "high", "WARNING": "medium", "INFO": "low"}
 _TRIVY_SEVERITY = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
 
+_DANGEROUS_HTML_EXPR_RE = re.compile(
+    r"dangerouslySetInnerHTML\s*=\s*\{\{\s*__html\s*:\s*([^}]+)\}\}",
+    re.DOTALL,
+)
+_STATIC_UI_PROP_NAMES = {
+    "title", "subtitle", "heading", "subheading", "label", "caption",
+    "note", "colorsnote", "title_order", "titleorder", "eyebrow", "kicker",
+    "tagline", "badge", "footer", "copyright", "disclaimer", "summary",
+}
+_DYNAMIC_HTML_NAME_TOKENS = (
+    "html", "blog", "article", "interview", "post", "email", "mail",
+    "campaign", "markdown", "markup", "body", "rich", "cms", "editor",
+)
+_EXTERNAL_OR_EDITOR_FILE_TOKENS = (
+    "marked(", "remark", "rehype", "showdown", "markdownit", "markdown-it",
+    "emaileditor", "richeditor", "tiptap", "ckeditor", "quill", "tinymce",
+    "textarea", "req.body", "searchparams", "useparams", "getserversideprops",
+    "getstaticprops",
+)
+
+
+def _classify_react_dangerous_html(
+    relative: str,
+    src_lines: List[str],
+    line: int,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Deterministic, zero-AI classifier for React `dangerouslySetInnerHTML`.
+
+    Returns `(norm_sev, desc_text)` or `(None, None)` to skip already-safe usages:
+    - `None`: Already sanitized with DOMPurify/sanitizeHtml/xss, or escaped JSON-LD.
+    - `"low"` (P3): Unescaped JSON-LD `<script type="application/ld+json">`.
+    - `"medium"` (P2): Static / i18n (`locales`, `t(...)`) or presentational UI text props
+      (`title`, `title_order`, `overview.colorsNote`, `step3Content.text` backed by `locales`, etc.).
+    - `"high"` (P1): Confirmed dynamic / untrusted HTML (editor/user input, CMS/API/DB blog or
+      article body, Markdown-to-HTML output).
+    """
+    full_text = "\n".join(src_lines)
+    low_full = full_text.lower()
+    ctx_window = "\n".join(src_lines[max(0, line - 6) : min(len(src_lines), line + 4)])
+    low_ctx = ctx_window.lower()
+
+    # 1. Already sanitized inline
+    if any(tok in low_ctx for tok in ("dompurify.sanitize", "sanitizehtml(", "sanitize_html(", "xss(")):
+        return None, None
+
+    # 2. JSON-LD <script type="application/ld+json">
+    if "json.stringify(" in low_ctx and (
+        "application/ld+json" in low_ctx or "jsonld" in low_ctx or "schema" in low_ctx
+    ):
+        if "\\u003c" in low_ctx or ".replace(/</" in low_ctx:
+            return None, None
+        return (
+            "low",
+            'JSON-LD (`<script type="application/ld+json">`) で `JSON.stringify()` を直接出力しています。'
+            "データに `</script>` が含まれるとタグ抜けの原因になるため、`.replace(/</g, '\\\\u003c')` の追加を推奨します。",
+        )
+
+    # 3. Extract the exact expression passed to `__html: <expr>`
+    expr = ""
+    m = _DANGEROUS_HTML_EXPR_RE.search(ctx_window)
+    if m:
+        expr = m.group(1).strip()
+    low_expr = expr.lower()
+    root_var = re.split(r"[.\[\(?\s]", expr, maxsplit=1)[0].strip() if expr else ""
+    leaf_prop = expr.rsplit(".", 1)[-1].strip().lower() if "." in expr else low_expr
+    low_root = root_var.lower()
+
+    # Check if the root variable itself was sanitized earlier in the file
+    if root_var and re.search(
+        rf"\b{re.escape(root_var)}\b\s*=\s*[^\n]*(?:dompurify\.sanitize|sanitizehtml|sanitize_html|xss)\s*\(",
+        low_full,
+    ):
+        return None, None
+
+    # 4. Direct i18n / locales in local window or expression
+    if any(tok in low_ctx for tok in ("locales?.", "locales.", "t(", "i18n", "translations")):
+        return (
+            "medium",
+            "翻訳・固定文言（`locales` 等）を `dangerouslySetInnerHTML` で描画しています。"
+            "外部入力ではないため直ちに緊急ではありませんが、将来の CMS 化等に備え `DOMPurify.sanitize()` または通常 JSX への置換を推奨します。",
+        )
+
+    # 5. File-level trace: check if `root_var` is initialized from `locales` / `i18n` / static config
+    if root_var:
+        decl_re = re.compile(
+            rf"(?:const|let|var)\s+(?:\[\s*)?{re.escape(root_var)}\b[\s\S]{{0,320}}",
+            re.IGNORECASE,
+        )
+        for dm in decl_re.finditer(full_text):
+            snippet = dm.group(0).lower()
+            if any(tok in snippet for tok in ("locales?.", "locales.", "i18n", "translations", "usetranslations")):
+                return (
+                    "medium",
+                    f"`{expr}` はファイル内で `locales`（翻訳・固定文言）から初期化されています。"
+                    "外部入力ではないため緊急度 P2 として分類しました（JSX 化または `DOMPurify.sanitize()` を推奨）。",
+                )
+
+    # 6. Positive evidence of REAL dynamic / untrusted HTML -> P1 (high)
+    low_rel = relative.lower()
+    has_editor_setter = False
+    if root_var:
+        setter_name = f"set{root_var[0].upper()}{root_var[1:]}"
+        if setter_name in full_text and any(
+            tok in low_full for tok in ("onchange", "editor", "textarea", "<input")
+        ):
+            has_editor_setter = True
+
+    expr_looks_dynamic_html = any(tok in low_expr for tok in _DYNAMIC_HTML_NAME_TOKENS)
+    path_is_article_or_editor = any(
+        tok in low_rel
+        for tok in ("blog", "article", "interview", "media/[slug]", "campaign", "email", "editor", "cms", "post")
+    )
+    file_has_dynamic_source = any(tok in low_full for tok in _EXTERNAL_OR_EDITOR_FILE_TOKENS)
+
+    if has_editor_setter:
+        return (
+            "high",
+            f"エディタ／ユーザー入力に連動する `{expr}` をサニタイズ無しで `dangerouslySetInnerHTML` 描画しています。"
+            "Stored / Self-XSS の実リスクがあるため、`isomorphic-dompurify`（`DOMPurify.sanitize()`）の導入が必要です。",
+        )
+
+    if (expr_looks_dynamic_html and (path_is_article_or_editor or file_has_dynamic_source)) or (
+        low_expr == "content" and path_is_article_or_editor
+    ):
+        return (
+            "high",
+            f"CMS・API・Markdown 等の動的 HTML 本文（`{expr}`）をサニタイズ無しで `dangerouslySetInnerHTML` 描画しています。"
+            "XSS リスクがあるため、`isomorphic-dompurify`（`DOMPurify.sanitize()`）を通してから描画してください。",
+        )
+
+    # 7. Presentational UI heading / label / config prop (no external/editor source) -> P2 (medium)
+    if (
+        leaf_prop in _STATIC_UI_PROP_NAMES
+        or low_root in _STATIC_UI_PROP_NAMES
+        or leaf_prop.endswith(("title", "label", "note", "heading", "caption"))
+        or "config" in low_full
+        or "locales" in low_full
+    ):
+        return (
+            "medium",
+            f"UI 見出し・固定文言用の props（`{expr or 'prop'}`）を `dangerouslySetInnerHTML` で描画しています。"
+            "外部入力の直接証拠はないため P2（予防的改善）としました。可能であれば通常の React JSX に置き換えてください。",
+        )
+
+    if file_has_dynamic_source or path_is_article_or_editor:
+        return "high", None
+    return (
+        "medium",
+        f"非定数 `{expr or 'variable'}` を `dangerouslySetInnerHTML` で描画しています。"
+        "データ元が外部入力・CMS の場合は `DOMPurify.sanitize()` を適用してください。",
+    )
+
+
+def _is_jsx_babel_script_false_positive(src_lines: List[str], line: int) -> bool:
+    """Detect Semgrep `var-in-script-tag` false positives on JSX `style={{...}}` inside `<script type="text/babel">`."""
+    if not src_lines or line < 1 or line > len(src_lines):
+        return False
+    target_line = src_lines[line - 1]
+    if "style={{" in target_line or "={{" in target_line:
+        prefix_text = "\n".join(src_lines[max(0, line - 40) : line]).lower()
+        if 'type="text/babel"' in prefix_text or "type='text/babel'" in prefix_text or 'type="text/jsx"' in prefix_text:
+            return True
+    return False
+
 
 def parse_semgrep(raw, directory, files, match_component):
     """Parse Semgrep JSON output into normalized SAST findings."""
@@ -432,34 +596,28 @@ def parse_semgrep(raw, directory, files, match_component):
         norm_sev = _SEMGREP_SEVERITY.get(sev_raw, "medium")
         desc_text = message or f"Semgrep rule `{check_id}` flagged this code pattern."
 
-        # Context-aware refinement for React dangerouslySetInnerHTML:
-        # separate real dynamic-HTML XSS (P1/high) from JSON-LD (P3/low) & static i18n locales (P2/medium),
-        # and skip lines already sanitized with DOMPurify / escaped JSON-LD.
-        if "dangerouslysetinnerhtml" in check_id.lower():
+        # Context-aware refinement (deterministic, zero-AI):
+        # 1) Filter JSX `style={{...}}` inside `<script type="text/babel">` false positives for `var-in-script-tag`.
+        # 2) Separate real dynamic-HTML XSS (P1/high) from static/i18n/UI-prop (P2/medium) & JSON-LD (P3/low).
+        low_check_id = check_id.lower()
+        if "var-in-script-tag" in low_check_id:
             try:
                 src_lines = (directory / relative).read_text(encoding="utf-8", errors="ignore").splitlines()
-                ctx_window = "\n".join(src_lines[max(0, line - 5) : min(len(src_lines), line + 3)])
             except OSError:
-                ctx_window = ""
-            low_ctx = ctx_window.lower()
-            if any(tok in low_ctx for tok in ("dompurify.sanitize", "sanitizehtml(", "sanitize_html(", "xss(")):
+                src_lines = []
+            if _is_jsx_babel_script_false_positive(src_lines, line):
                 continue
-            if "json.stringify(" in low_ctx and ("application/ld+json" in low_ctx or "jsonld" in low_ctx or "schema" in low_ctx):
-                if "\\u003c" in low_ctx or ".replace(/</" in low_ctx:
-                    continue
-                norm_sev = "low"
-                desc_text = (
-                    "JSON-LD (`<script type=\"application/ld+json\">`) で `JSON.stringify()` を直接出力しています。"
-                    "データに `</script>` が含まれるとタグ抜けの原因になるため、`.replace(/</g, '\\\\u003c')` の追加を推奨します。"
-                )
-            elif any(tok in low_ctx for tok in ("locales?.", "locales.", "t(", "i18n", "translations")):
-                norm_sev = "medium"
-                desc_text = (
-                    "翻訳・固定文言（`locales` 等）を `dangerouslySetInnerHTML` で描画しています。"
-                    "外部入力ではないため直ちに緊急ではありませんが、将来の CMS 化等に備え `DOMPurify.sanitize()` または通常 JSX への置換を推奨します。"
-                )
-            else:
-                norm_sev = "high"
+        elif "dangerouslysetinnerhtml" in low_check_id:
+            try:
+                src_lines = (directory / relative).read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                src_lines = []
+            classified_sev, classified_desc = _classify_react_dangerous_html(relative, src_lines, line)
+            if classified_sev is None:
+                continue
+            norm_sev = classified_sev
+            if classified_desc:
+                desc_text = classified_desc
 
         findings.append({
             "severity": norm_sev,
