@@ -9092,7 +9092,6 @@ def build_portal_html(data, is_shareable=False):
                 </button>
               </div>
               <div style="display:flex;align-items:center;gap:8px;font-size:0.74rem;color:var(--workspace-muted);padding-bottom:6px;">
-                ${noiseReducedPct > 0 ? `<span>${en ? `Noise -${noiseReducedPct}%` : `ノイズ ${noiseReducedPct}% 削減`}</span>` : ''}
                 ${newCnt > 0 ? `<span style="color:#60a5fa;font-weight:700;">${en ? `New +${newCnt}` : `新規 +${newCnt}件`}</span>` : ''}
               </div>
             </div>

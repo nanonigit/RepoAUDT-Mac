@@ -256,6 +256,17 @@ struct MainContentView: View {
     @State private var remediationTrackerTab = "pending"
     @State private var remediationTrackerTierFilter = "ALL"
     @State private var drilldownSubTierFilter = "ALL"
+    // Native SwiftUI single-repository audit view state
+    @State private var repoAuditItems: [DrilldownFindingItem] = []
+    @State private var repoAuditLoadedId: String = ""
+    @State private var repoAuditLoading = false
+    @State private var repoAuditTierFilter = "ALL"
+    @State private var repoAuditRequestFilter = "all"
+    @State private var repoAuditGrouped = true
+    @State private var repoAuditSearch = ""
+    @State private var repoAuditRescanning = false
+    @State private var expandedRepoAuditGroups: Set<String> = []
+    @State private var expandedRepoAuditItemIDs: Set<String> = []
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
     @State private var monitorCheckCurrent = 0
@@ -343,8 +354,15 @@ struct MainContentView: View {
     private var hasSelectedRepository: Bool {
         selection.contains(where: { $0.hasPrefix("repo:") })
     }
+    private var selectedRepositoryID: String? {
+        selection.first(where: { $0.hasPrefix("repo:") }).map { String($0.dropFirst(5)) }
+    }
+    private var selectedRepository: WorkspaceRepository? {
+        guard let id = selectedRepositoryID else { return nil }
+        return coordinator.repositories.first(where: { $0.id == id })
+    }
     private var nativePage: Bool {
-        [.dashboard, .ai, .mcp, .system].contains(page) || (page == .audit && !hasSelectedRepository)
+        [.dashboard, .audit, .ai, .mcp, .system].contains(page)
     }
     private var english: Bool { language == "en" }
     private var page: WorkspacePage { coordinator.page }
@@ -639,8 +657,12 @@ struct MainContentView: View {
                     loadingView
                 } else if page == .dashboard {
                     dashboard
-                } else if page == .audit && !hasSelectedRepository {
-                    auditListView
+                } else if page == .audit {
+                    if let repo = selectedRepository {
+                        nativeRepositoryAuditView(repo)
+                    } else {
+                        auditListView
+                    }
                 } else if page == .ai {
                     AIConnectionView(english: english, port: backend.port)
                 } else if page == .mcp {
@@ -3558,12 +3580,747 @@ struct MainContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func nativeRepositoryAuditView(_ repo: WorkspaceRepository) -> some View {
+        let aspm = aspmRepos.first(where: { $0.id == repo.id || $0.repo == repo.name })
+        let p0Count = repoAuditItems.filter { $0.tier == "P0" }.count
+        let p1Count = repoAuditItems.filter { $0.tier == "P1" }.count
+        let p2Count = repoAuditItems.filter { $0.tier == "P2" }.count
+        let p3Count = repoAuditItems.filter { $0.tier == "P3" }.count
+
+        let tierScoped: [DrilldownFindingItem] = repoAuditTierFilter == "ALL"
+            ? repoAuditItems
+            : repoAuditItems.filter { $0.tier == repoAuditTierFilter }
+
+        let statusScoped: [DrilldownFindingItem] = {
+            switch repoAuditRequestFilter {
+            case "unrequested":
+                return tierScoped.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
+            case "requested":
+                return tierScoped.filter { remediationRequests[$0.fingerprint]?.status == "requested" }
+            default:
+                return tierScoped
+            }
+        }()
+
+        let searchQ = repoAuditSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filteredItems: [DrilldownFindingItem] = searchQ.isEmpty ? statusScoped : statusScoped.filter {
+            $0.title.lowercased().contains(searchQ)
+                || $0.file.lowercased().contains(searchQ)
+                || $0.reason.lowercased().contains(searchQ)
+                || $0.description.lowercased().contains(searchQ)
+        }
+        let groups = groupedDrilldownItems(filteredItems)
+        let unrequestedItems = tierScoped.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
+        let unrequestedGroups = groupedDrilldownItems(unrequestedItems)
+
+        let resolvedRecords: [RemediationRequestRecord] = remediationRequests.values
+            .filter { rec in
+                rec.status == "resolved"
+                    && rec.repo == repo.name
+                    && (repoAuditTierFilter == "ALL" || rec.tier.uppercased() == repoAuditTierFilter)
+            }
+            .sorted { ($0.resolvedAt ?? "") > ($1.resolvedAt ?? "") }
+        let isResolvedTab = repoAuditRequestFilter == "resolved"
+
+        VStack(alignment: .leading, spacing: 14) {
+            // Header row (matching Dashboard native typography)
+            HStack(alignment: .center, spacing: 12) {
+                if let aspm {
+                    let gateTint: Color = {
+                        switch aspm.releaseGate {
+                        case "BLOCK": return SemanticColors.tierColor("P0")
+                        case "WARN": return SemanticColors.tierColor("P1")
+                        default: return SemanticColors.role("successText")
+                        }
+                    }()
+                    Text(aspm.releaseGate)
+                        .font(.caption.monospaced().bold())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(gateTint.opacity(0.18), in: Capsule())
+                        .foregroundStyle(gateTint)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(repo.name)
+                        .font(.title2.bold())
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        if !repo.commit.isEmpty {
+                            Text(String(repo.commit.prefix(10)))
+                        }
+                        if let analyzedLabel = formattedAnalysisDate(repo.analyzedAt) {
+                            Text("·")
+                            Text(english ? "Analyzed: \(analyzedLabel)" : "解析日時: \(analyzedLabel)")
+                        }
+                    }
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 10)
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await rescanSingleRepository(repo) }
+                    } label: {
+                        if repoAuditRescanning {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.small)
+                                Text(english ? "Scanning…" : "再スキャン中…")
+                            }
+                        } else {
+                            Label(english ? "Re-scan" : "再スキャン", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(repoAuditRescanning || !backend.isReady)
+
+                    if let ghURL = URL(string: "https://github.com/\(repo.name)"), repo.name.contains("/") {
+                        Button {
+                            NSWorkspace.shared.open(ghURL)
+                        } label: {
+                            Label("GitHub ↗", systemImage: "arrow.up.right.square")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            // 4 clickable P0-P3 KPI cards (same native look as Dashboard)
+            HStack(spacing: 10) {
+                ForEach([
+                    ("P0", english ? "Critical" : "緊急対応", p0Count, english ? "Secrets / Malware" : "シークレット漏洩 / マルウェア"),
+                    ("P1", english ? "High" : "最優先", p1Count, english ? "KEV / RCE / Auth" : "KEV / RCE / 認証バイパス"),
+                    ("P2", english ? "Medium" : "計画対応", p2Count, english ? "CI/CD / IaC / EOL" : "CI/CD / IaC / EOL"),
+                    ("P3", english ? "Low" : "低優先", p3Count, english ? "Dev Tools / Info" : "開発ツール / 情報"),
+                ], id: \.0) { tier, label, count, sub in
+                    let isSelected = repoAuditTierFilter == tier
+                    let tint = SemanticColors.tierColor(tier)
+                    Button {
+                        repoAuditTierFilter = isSelected ? "ALL" : tier
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(tier)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(tint)
+                                Text(label)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(tint)
+                                }
+                            }
+                            Text("\(count)")
+                                .font(.title2.bold().monospacedDigit())
+                                .foregroundStyle(count > 0 ? tint : .secondary)
+                            Text(sub)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? tint.opacity(0.12) : Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(isSelected ? tint : Color.secondary.opacity(0.22), lineWidth: isSelected ? 1.5 : 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Control bar: status filter, grouped/list switcher, search, batch copy menu
+            HStack(spacing: 10) {
+                Picker("", selection: $repoAuditRequestFilter) {
+                    Text(english ? "All" : "すべて").tag("all")
+                    Text(english ? "Unrequested" : "未依頼").tag("unrequested")
+                    Text(english ? "Requested" : "依頼済").tag("requested")
+                    Text(english ? "Resolved (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 290)
+
+                if !isResolvedTab {
+                    Picker("", selection: $repoAuditGrouped) {
+                        Text(english ? "Grouped (\(groups.count))" : "グループ (\(groups.count))").tag(true)
+                        Text(english ? "List" : "一覧").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 185)
+                }
+
+                TextField(english ? "Filter by title, file, CVE…" : "タイトル・ファイル・CVE で絞り込み…", text: $repoAuditSearch)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(minWidth: 150, maxWidth: 260)
+
+                Spacer(minLength: 6)
+
+                if isResolvedTab {
+                    Button {
+                        copyResolvedForAIVerification(records: resolvedRecords, tierLabel: repoAuditTierFilter)
+                    } label: {
+                        Label(
+                            english ? "Copy for AI (\(resolvedRecords.count))" : "AI 確認用コピー (\(resolvedRecords.count)件)",
+                            systemImage: "sparkles"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(resolvedRecords.isEmpty)
+                } else {
+                    Menu {
+                        Button {
+                            copyDrilldownFixPrompt(for: unrequestedGroups)
+                        } label: {
+                            Label(
+                                english ? "Copy Unrequested Only (\(unrequestedItems.count))" : "未依頼のみ一括コピー (\(unrequestedItems.count)件)",
+                                systemImage: "doc.on.doc"
+                            )
+                        }
+                        .disabled(unrequestedItems.isEmpty)
+
+                        Button {
+                            copyDrilldownFixPrompt(for: unrequestedGroups)
+                            Task { await toggleRemediationRequest(items: unrequestedItems, requested: true) }
+                        } label: {
+                            Label(
+                                english ? "Copy Unrequested & Mark Requested (\(unrequestedItems.count))" : "未依頼をコピー＋依頼済みにする (\(unrequestedItems.count)件)",
+                                systemImage: "paperplane.fill"
+                            )
+                        }
+                        .disabled(unrequestedItems.isEmpty)
+
+                        Divider()
+
+                        Button {
+                            copyDrilldownFixPrompt(for: groups)
+                        } label: {
+                            Label(
+                                english ? "Copy All Visible (\(filteredItems.count))" : "表示中のすべてをコピー (\(filteredItems.count)件)",
+                                systemImage: "doc.on.doc.fill"
+                            )
+                        }
+                        .disabled(groups.isEmpty)
+                    } label: {
+                        Label(
+                            unrequestedItems.isEmpty
+                                ? (english ? "Copy Fix Requests" : "修正依頼コピー")
+                                : (english ? "Copy Unrequested (\(unrequestedItems.count))" : "未依頼コピー (\(unrequestedItems.count))"),
+                            systemImage: "doc.on.doc"
+                        )
+                    } primaryAction: {
+                        if !unrequestedItems.isEmpty {
+                            copyDrilldownFixPrompt(for: unrequestedGroups)
+                        } else {
+                            copyDrilldownFixPrompt(for: groups)
+                        }
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .disabled(groups.isEmpty && unrequestedItems.isEmpty)
+                }
+            }
+
+            Divider()
+
+            // Findings list (native SwiftUI ScrollView — never jumps to top on background scan)
+            if repoAuditLoading && repoAuditItems.isEmpty {
+                ProgressView(english ? "Loading audit findings…" : "監査結果を読み込み中…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isResolvedTab {
+                if resolvedRecords.isEmpty {
+                    ContentUnavailableView(
+                        english ? "No resolved findings yet" : "修正確認済みの指摘はまだありません",
+                        systemImage: "checkmark.seal"
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(resolvedRecords) { rec in
+                                let badge = rec.indexCode.isEmpty ? rec.tier : rec.indexCode
+                                HStack(alignment: .top, spacing: 10) {
+                                    Text(badge)
+                                        .font(.caption2.monospaced().bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(SemanticColors.role("successText").opacity(0.18), in: Capsule())
+                                        .foregroundStyle(SemanticColors.role("successText"))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(localizedFindingTitle(rec.title))
+                                            .font(.subheadline.weight(.semibold))
+                                            .lineLimit(2)
+                                        Text(rec.file)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        copyResolvedForAIVerification(records: [rec], tierLabel: rec.tier)
+                                    } label: {
+                                        Label(english ? "Copy for AI" : "AI確認コピー", systemImage: "sparkles")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .padding(10)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+                            }
+                        }
+                        .padding(.bottom, 20)
+                    }
+                }
+            } else if filteredItems.isEmpty {
+                ContentUnavailableView(
+                    english ? "No matching findings" : "該当する指摘はありません",
+                    systemImage: "checkmark.shield"
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if repoAuditGrouped {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(groups) { group in
+                            let isExpanded = expandedRepoAuditGroups.contains(group.id)
+                            let reqMatches = group.items.compactMap { remediationRequests[$0.fingerprint] }.filter { $0.status == "requested" }
+                            let allRequested = !group.items.isEmpty && reqMatches.count == group.items.count
+                            let maxElapsed = reqMatches.map(\.elapsedDays).max() ?? 0
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        if isExpanded {
+                                            expandedRepoAuditGroups.remove(group.id)
+                                        } else {
+                                            expandedRepoAuditGroups.insert(group.id)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 12)
+                                            Text(group.tier)
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(group.tierColor.opacity(0.18), in: Capsule())
+                                                .foregroundStyle(group.tierColor)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        riskGuideGroupID = (riskGuideGroupID == group.id) ? nil : group.id
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Text(localizedFindingTitle(group.title))
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                            Image(systemName: "info.circle")
+                                                .font(.caption)
+                                                .foregroundStyle(SemanticColors.role("infoText"))
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .popover(
+                                        isPresented: Binding(
+                                            get: { riskGuideGroupID == group.id },
+                                            set: { if !$0 && riskGuideGroupID == group.id { riskGuideGroupID = nil } }
+                                        ),
+                                        arrowEdge: .bottom
+                                    ) {
+                                        if let rep = group.items.first {
+                                            riskGuidePopoverView(for: rep, itemCount: group.items.count, repoCount: 1)
+                                        }
+                                    }
+
+                                    Spacer()
+
+                                    if !reqMatches.isEmpty {
+                                        let badgeColor: Color = maxElapsed >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
+                                        let badgeText = allRequested
+                                            ? (maxElapsed >= 1 ? (english ? "Requested (\(maxElapsed)d)" : "依頼済 (\(maxElapsed)日)") : (english ? "Requested" : "依頼済"))
+                                            : (english ? "\(reqMatches.count)/\(group.items.count) req" : "\(reqMatches.count)/\(group.items.count) 依頼済")
+                                        Text(badgeText)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(badgeColor.opacity(0.18), in: Capsule())
+                                            .foregroundStyle(badgeColor)
+                                    }
+                                    Text(english ? "\(group.items.count) items" : "\(group.items.count)件")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+
+                                    Button {
+                                        if allRequested {
+                                            pendingUnmarkItems = group.items
+                                        } else {
+                                            Task { await toggleRemediationRequest(items: group.items, requested: true) }
+                                        }
+                                    } label: {
+                                        Label(
+                                            allRequested ? (english ? "Unmark" : "依頼解除") : (english ? "Mark Requested" : "依頼済みにする"),
+                                            systemImage: allRequested ? "checkmark.circle.fill" : "paperplane"
+                                        )
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    if repo.name.contains("/") {
+                                        Button {
+                                            Task { await createGitHubIssue(for: group, repo: repo.name) }
+                                        } label: {
+                                            if creatingIssueGroupID == group.id {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                Label(english ? "Issue" : "Issue起票", systemImage: "exclamationmark.circle")
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(creatingIssueGroupID != nil)
+                                    }
+
+                                    Button {
+                                        copyDrilldownFixPrompt(for: [group])
+                                    } label: {
+                                        Label(english ? "Copy Fix Request" : "一括修正依頼をコピー", systemImage: "doc.on.doc")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Color(nsColor: .controlBackgroundColor))
+
+                                if isExpanded {
+                                    Divider()
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        ForEach(group.items) { item in
+                                            nativeRepoAuditItemRow(item)
+                                            if item.id != group.items.last?.id {
+                                                Divider().padding(.leading, 14)
+                                            }
+                                        }
+                                    }
+                                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.45))
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+                        }
+                    }
+                    .padding(.bottom, 20)
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(filteredItems) { item in
+                            nativeRepoAuditItemRow(item, showTitle: true)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+                        }
+                    }
+                    .padding(.bottom, 20)
+                }
+            }
+        }
+        .padding(.top, 16)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .overlay(alignment: .bottom) {
+            if let notice = drilldownCopyNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(SemanticColors.role("successText"))
+                    Text(notice)
+                        .font(.caption.weight(.medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(.separator.opacity(0.5)))
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                .padding(.bottom, 14)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .task(id: repo.id) {
+            await loadNativeRepoAudit(diagramId: repo.id, force: false)
+        }
+    }
+
+    @ViewBuilder
+    private func nativeRepoAuditItemRow(_ item: DrilldownFindingItem, showTitle: Bool = false) -> some View {
+        let rec = remediationRequests[item.fingerprint]
+        let isReq = rec?.status == "requested"
+        let isDetailOpen = expandedRepoAuditItemIDs.contains(item.id)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(item.indexCode.isEmpty ? item.tier : item.indexCode)
+                            .font(.caption2.monospaced().bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(item.tierColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(item.tierColor)
+                        if showTitle {
+                            Text(localizedFindingTitle(item.title))
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(2)
+                        }
+                        if let rec, isReq {
+                            let col: Color = rec.elapsedDays >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
+                            Text(rec.elapsedDays >= 1
+                                ? (english ? "Requested \(rec.elapsedDays)d ago" : "依頼済 \(rec.elapsedDays)日経過")
+                                : (english ? "Requested" : "依頼済"))
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(col.opacity(0.16), in: Capsule())
+                                .foregroundStyle(col)
+                        }
+                    }
+                    Text(item.file.isEmpty ? item.title : item.file)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if !item.reason.isEmpty {
+                        Text(localizedPriorityReason(item.reason))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Button {
+                        if isReq {
+                            pendingUnmarkItems = [item]
+                        } else {
+                            Task { await toggleRemediationRequest(items: [item], requested: true) }
+                        }
+                    } label: {
+                        Image(systemName: isReq ? "checkmark.circle.fill" : "paperplane")
+                            .foregroundStyle(isReq ? SemanticColors.role("infoText") : .secondary)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(isReq ? (english ? "Unmark requested" : "依頼済みを解除") : (english ? "Mark as requested" : "依頼済みにする"))
+
+                    Button {
+                        let singleGroup = groupedDrilldownItems([item])
+                        copyDrilldownFixPrompt(for: singleGroup)
+                    } label: {
+                        Label(english ? "Copy" : "依頼コピー", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        runCrossCheck(for: item)
+                    } label: {
+                        Label(english ? "Verify" : "AI検証", systemImage: "checkmark.seal")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        if isDetailOpen {
+                            expandedRepoAuditItemIDs.remove(item.id)
+                        } else {
+                            expandedRepoAuditItemIDs.insert(item.id)
+                        }
+                    } label: {
+                        Text(isDetailOpen ? (english ? "Hide" : "閉じる") : (english ? "Details" : "詳細"))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            if isDetailOpen {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !item.description.isEmpty {
+                        Text(item.description)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    if !item.fixCommand.isEmpty {
+                        HStack(spacing: 8) {
+                            Text(item.fixCommand)
+                                .font(.caption.monospaced())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                                .textSelection(.enabled)
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(item.fixCommand, forType: .string)
+                                drilldownCopyNotice = english ? "Copied command" : "コマンドをコピーしました"
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { drilldownCopyNotice = nil }
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+                .padding(.top, 4)
+                .padding(.leading, 4)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    private func loadNativeRepoAudit(diagramId: String, force: Bool) async {
+        let switchingRepo = repoAuditLoadedId != diagramId
+        if !force && !switchingRepo && !repoAuditItems.isEmpty { return }
+        await MainActor.run {
+            repoAuditLoading = true
+            if switchingRepo {
+                repoAuditLoadedId = diagramId
+                repoAuditTierFilter = "ALL"
+                repoAuditRequestFilter = "all"
+                repoAuditSearch = ""
+                expandedRepoAuditGroups = []
+                expandedRepoAuditItemIDs = []
+                repoAuditItems = []
+            }
+        }
+        defer { Task { @MainActor in repoAuditLoading = false } }
+        guard let state = try? await requestJSON("/api/state"),
+              let diagrams = state["diagrams"] as? [[String: Any]] else { return }
+        var collected: [(item: DrilldownFindingItem, kevRank: Int, confRank: Int, sevRank: Int, epss: Double)] = []
+        for d in diagrams {
+            if (d["is_root"] as? Bool) == true { continue }
+            let did = (d["id"] as? String) ?? ""
+            if did != diagramId { continue }
+            let repoName = (d["repo"] as? String) ?? (d["github_url"] as? String) ?? "Repository"
+            let cr = d["coderabbit"] as? [String: Any]
+            let actions = cr?["action_items"] as? [[String: Any]] ?? []
+            var seen = Set<String>()
+            for it in actions {
+                if (it["suppressed"] as? Bool) == true { continue }
+                let t = ((it["priority_tier"] as? String) ?? "P2").uppercased()
+                let titleStr = (it["title"] as? String) ?? ""
+                let fileStr = ((it["file"] as? String) ?? "").components(separatedBy: " (Target:").first ?? ""
+                let key = "\(did)|\(titleStr)|\(fileStr)"
+                if seen.contains(key) { continue }
+                seen.insert(key)
+                let kRank = (it["in_cisa_kev"] as? Bool) == true ? 0 : 1
+                let cRank: Int = {
+                    switch ((it["confidence"] as? String) ?? "medium").lowercased() {
+                    case "high": return 0
+                    case "medium": return 1
+                    default: return 2
+                    }
+                }()
+                let sRank: Int = {
+                    switch ((it["severity"] as? String) ?? "medium").lowercased() {
+                    case "critical": return 0
+                    case "high": return 1
+                    case "medium": return 2
+                    default: return 3
+                    }
+                }()
+                let epssVal = (it["epss_score"] as? Double) ?? 0.0
+                let finding = DrilldownFindingItem(
+                    id: key,
+                    diagramId: did,
+                    repoName: repoName,
+                    tier: t,
+                    title: titleStr,
+                    file: fileStr,
+                    reason: (it["priority_reason"] as? String) ?? "",
+                    fingerprint: (it["fingerprint"] as? String) ?? "",
+                    description: (it["desc"] as? String) ?? (it["description"] as? String) ?? "",
+                    fixCommand: (it["fix_cmd"] as? String) ?? (it["fix_command"] as? String) ?? ""
+                )
+                collected.append((finding, kRank, cRank, sRank, epssVal))
+            }
+        }
+        let rank: (String) -> Int = { t in
+            switch t {
+            case "P0": return 0
+            case "P1": return 1
+            case "P2": return 2
+            default: return 3
+            }
+        }
+        collected.sort {
+            (rank($0.item.tier), $0.kevRank, $0.confRank, $0.sevRank, -$0.epss, "\($0.item.file)|\($0.item.title)")
+                < (rank($1.item.tier), $1.kevRank, $1.confRank, $1.sevRank, -$1.epss, "\($1.item.file)|\($1.item.title)")
+        }
+        var tierCounters: [String: Int] = [:]
+        let indexed: [DrilldownFindingItem] = collected.map { entry in
+            let nextIdx = (tierCounters[entry.item.tier] ?? 0) + 1
+            tierCounters[entry.item.tier] = nextIdx
+            return DrilldownFindingItem(
+                id: entry.item.id,
+                diagramId: entry.item.diagramId,
+                repoName: entry.item.repoName,
+                tier: entry.item.tier,
+                title: entry.item.title,
+                file: entry.item.file,
+                reason: entry.item.reason,
+                fingerprint: entry.item.fingerprint,
+                indexCode: String(format: "%@-%02d", entry.item.tier, nextIdx),
+                description: entry.item.description,
+                fixCommand: entry.item.fixCommand
+            )
+        }
+        await MainActor.run {
+            repoAuditItems = indexed
+            if switchingRepo {
+                let initialGroups = groupedDrilldownItems(indexed)
+                expandedRepoAuditGroups = Set(initialGroups.prefix(3).map(\.id))
+            }
+        }
+    }
+
+    private func rescanSingleRepository(_ repo: WorkspaceRepository) async {
+        guard !repoAuditRescanning, backend.isReady,
+              let url = URL(string: "http://127.0.0.1:\(backend.port)/api/analyze") else { return }
+        await MainActor.run { repoAuditRescanning = true }
+        defer { Task { @MainActor in repoAuditRescanning = false } }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: [String: Any] = ["repo": repo.name, "force": true]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        _ = try? await URLSession.shared.data(for: req)
+        await refreshAspmPortfolio()
+        await refreshRemediationRequests()
+        await loadNativeRepoAudit(diagramId: repo.id, force: true)
+    }
+
     private func repositoryRow(_ repo: WorkspaceRepository, showCoverage: Bool = false) -> some View {
         let aspm = aspmRepos.first(where: { $0.id == repo.id || $0.repo == repo.name })
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 Button {
-                    openDrilldown(tier: nil, diagramId: repo.id, title: repo.name)
+                    selection = ["repo:" + repo.id]
+                    coordinator.page = .audit
                 } label: {
                     HStack(spacing: 12) {
                         if let aspm {
@@ -3635,7 +4392,8 @@ struct MainContentView: View {
                 }
 
                 Button {
-                    openDrilldown(tier: nil, diagramId: repo.id, title: repo.name)
+                    selection = ["repo:" + repo.id]
+                    coordinator.page = .audit
                 } label: {
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
