@@ -160,7 +160,9 @@ struct MainContentView: View {
     @State private var loadingDrilldown = false
     @State private var drilldownGrouped = true
     @State private var drilldownRequestFilter = "all"
+    @State private var drilldownSortNewest = false
     @State private var expandedDrilldownGroups: Set<String> = []
+    @State private var expandedDrilldownItemIDs: Set<String> = []
     @State private var drilldownCopyNotice: String?
     @State private var remediationRequests: [String: RemediationRequestRecord] = [:]
     @State private var pendingUnmarkItems: [DrilldownFindingItem] = []
@@ -789,8 +791,26 @@ struct MainContentView: View {
             let tierScopedItems = (filter.tier == nil && drilldownSubTierFilter != "ALL")
                 ? drilldownItems.filter { $0.tier.uppercased() == drilldownSubTierFilter }
                 : drilldownItems
-            let filteredItems = filteredDrilldownItems(tierScopedItems)
-            let groups = groupedDrilldownItems(filteredItems)
+            let rawFilteredItems = filteredDrilldownItems(tierScopedItems)
+            let filteredItems: [DrilldownFindingItem] = drilldownSortNewest
+                ? rawFilteredItems.sorted { lhs, rhs in
+                    if lhs.isNew != rhs.isNew { return lhs.isNew }
+                    if lhs.detectedAt != rhs.detectedAt { return lhs.detectedAt > rhs.detectedAt }
+                    return lhs.indexCode < rhs.indexCode
+                }
+                : rawFilteredItems
+            let rawGroups = groupedDrilldownItems(filteredItems)
+            let groups: [DrilldownFindingGroup] = drilldownSortNewest
+                ? rawGroups.sorted { lhs, rhs in
+                    let lNew = lhs.items.contains(where: \.isNew)
+                    let rNew = rhs.items.contains(where: \.isNew)
+                    if lNew != rNew { return lNew }
+                    let lMax = lhs.items.map(\.detectedAt).max() ?? ""
+                    let rMax = rhs.items.map(\.detectedAt).max() ?? ""
+                    if lMax != rMax { return lMax > rMax }
+                    return lhs.items.count > rhs.items.count
+                }
+                : rawGroups
             let resolvedRecords: [RemediationRequestRecord] = remediationRequests.values
                 .filter { rec in
                     guard rec.status == "resolved" else { return false }
@@ -868,6 +888,14 @@ struct MainContentView: View {
                             Picker("", selection: $drilldownGrouped) {
                                 Text(english ? "Grouped (\(groups.count))" : "グループ (\(groups.count))").tag(true)
                                 Text(english ? "List" : "一覧").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+
+                            Picker("", selection: $drilldownSortNewest) {
+                                Text(english ? "Priority" : "優先度順").tag(false)
+                                Text(english ? "Newest" : "新しい順").tag(true)
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
@@ -1214,6 +1242,8 @@ struct MainContentView: View {
                                             ForEach(group.items) { item in
                                                 let rec = remediationRequests[item.fingerprint]
                                                 let isReq = rec?.status == "requested"
+                                                let isDetailOpen = expandedDrilldownItemIDs.contains(item.id)
+                                                VStack(alignment: .leading, spacing: 6) {
                                                 HStack(alignment: .top, spacing: 10) {
                                                     VStack(alignment: .leading, spacing: 3) {
                                                         HStack(spacing: 6) {
@@ -1282,11 +1312,26 @@ struct MainContentView: View {
                                                     .buttonStyle(.bordered)
                                                     .controlSize(.small)
                                                     .help(english ? "Cross-check real-code exploitability with Primary & Second-Opinion AI" : "メイン AI＋セカンドオピニオン AI で実コード到達可能性をクロスチェック")
+                                                    Button {
+                                                        if isDetailOpen {
+                                                            expandedDrilldownItemIDs.remove(item.id)
+                                                        } else {
+                                                            expandedDrilldownItemIDs.insert(item.id)
+                                                        }
+                                                    } label: {
+                                                        Text(isDetailOpen ? (english ? "Hide" : "閉じる") : (english ? "Details" : "詳細"))
+                                                    }
+                                                    .buttonStyle(.bordered)
+                                                    .controlSize(.small)
                                                     Button(english ? "Open" : "開く") {
                                                         openDrilldownFinding(item)
                                                     }
                                                     .buttonStyle(.bordered)
                                                     .controlSize(.small)
+                                                }
+                                                if isDetailOpen {
+                                                    inlineFindingDetailBlock(item)
+                                                }
                                                 }
                                                 .padding(.horizontal, 14)
                                                 .padding(.vertical, 8)
@@ -1308,6 +1353,8 @@ struct MainContentView: View {
                     List(filteredItems) { item in
                         let rec = remediationRequests[item.fingerprint]
                         let isReq = rec?.status == "requested"
+                        let isDetailOpen = expandedDrilldownItemIDs.contains(item.id)
+                        VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .top, spacing: 10) {
                             Text(item.indexCode.isEmpty ? item.tier : item.indexCode)
                                 .font(.caption2.monospaced().bold())
@@ -1374,11 +1421,26 @@ struct MainContentView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            Button {
+                                if isDetailOpen {
+                                    expandedDrilldownItemIDs.remove(item.id)
+                                } else {
+                                    expandedDrilldownItemIDs.insert(item.id)
+                                }
+                            } label: {
+                                Text(isDetailOpen ? (english ? "Hide" : "閉じる") : (english ? "Details" : "詳細"))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                             Button(english ? "Open" : "開く") {
                                 openDrilldownFinding(item)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                        }
+                        if isDetailOpen {
+                            inlineFindingDetailBlock(item)
+                        }
                         }
                         .padding(.vertical, 4)
                     }
@@ -4310,40 +4372,49 @@ struct MainContentView: View {
                 }
             }
             if isDetailOpen {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !item.description.isEmpty {
-                        Text(item.description)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                    if !item.fixCommand.isEmpty {
-                        HStack(spacing: 8) {
-                            Text(item.fixCommand)
-                                .font(.caption.monospaced())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                                .textSelection(.enabled)
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(item.fixCommand, forType: .string)
-                                drilldownCopyNotice = english ? "Copied command" : "コマンドをコピーしました"
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { drilldownCopyNotice = nil }
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-                    }
-                }
-                .padding(.top, 4)
-                .padding(.leading, 4)
+                inlineFindingDetailBlock(item)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+    }
+
+    @ViewBuilder
+    private func inlineFindingDetailBlock(_ item: DrilldownFindingItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !item.description.isEmpty {
+                Text(item.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            } else {
+                Text(english ? "No additional details recorded." : "追加の詳細情報は記録されていません。")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            if !item.fixCommand.isEmpty {
+                HStack(spacing: 8) {
+                    Text(item.fixCommand)
+                        .font(.caption.monospaced())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                        .textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(item.fixCommand, forType: .string)
+                        drilldownCopyNotice = english ? "Copied command" : "コマンドをコピーしました"
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { drilldownCopyNotice = nil }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+        }
+        .padding(.top, 4)
+        .padding(.leading, 4)
     }
 
     private func loadNativeRepoAudit(diagramId: String, force: Bool) async {
@@ -4440,7 +4511,9 @@ struct MainContentView: View {
                 fingerprint: entry.item.fingerprint,
                 indexCode: String(format: "%@-%02d", entry.item.tier, nextIdx),
                 description: entry.item.description,
-                fixCommand: entry.item.fixCommand
+                fixCommand: entry.item.fixCommand,
+                detectedAt: entry.item.detectedAt,
+                isNew: entry.item.isNew
             )
         }
         await MainActor.run {
@@ -6711,6 +6784,7 @@ struct MainContentView: View {
 
     private func openDrilldown(tier: String?, diagramId: String? = nil, engineGroup: String? = nil, title: String) {
         drilldownSubTierFilter = "ALL"
+        expandedDrilldownItemIDs = []
         drilldownFilter = DashboardDrilldownFilter(tier: tier, title: title)
         loadingDrilldown = true
         drilldownItems = []
@@ -6760,6 +6834,9 @@ struct MainContentView: View {
                         }
                     }()
                     let epssVal = (it["epss_score"] as? Double) ?? 0.0
+                    let repoTimestamp = (d["analyzed_at"] as? String) ?? (d["updatedAt"] as? String) ?? ""
+                    let detAt = (it["detected_at"] as? String) ?? (it["first_seen"] as? String) ?? repoTimestamp
+                    let isNewFlag = (it["is_new"] as? Bool) ?? false
                     let finding = DrilldownFindingItem(
                         id: key,
                         diagramId: did,
@@ -6770,7 +6847,9 @@ struct MainContentView: View {
                         reason: (it["priority_reason"] as? String) ?? "",
                         fingerprint: (it["fingerprint"] as? String) ?? "",
                         description: (it["desc"] as? String) ?? (it["description"] as? String) ?? "",
-                        fixCommand: (it["fix_cmd"] as? String) ?? (it["fix_command"] as? String) ?? ""
+                        fixCommand: (it["fix_cmd"] as? String) ?? (it["fix_command"] as? String) ?? "",
+                        detectedAt: detAt,
+                        isNew: isNewFlag
                     )
                     collected.append((finding, kRank, cRank, sRank, epssVal))
                 }
@@ -7139,6 +7218,13 @@ struct MainContentView: View {
                         engineGroup: "sca",
                         title: english ? "Dependencies & Supply Chain Findings (OSV + Trivy + EOL)" : "依存関係・EOL・サプライチェーン検出一覧"
                     )
+                },
+                onOpenTier: { tier in
+                    openDrilldown(
+                        tier: tier,
+                        engineGroup: "sca",
+                        title: english ? "Dependencies & Supply Chain — \(tier)" : "依存関係・EOL・サプライチェーン — \(tier)"
+                    )
                 }
             ) {
                 Task { await updateAuditEngine(target: "trivy") }
@@ -7180,6 +7266,13 @@ struct MainContentView: View {
                         engineGroup: "malware",
                         title: english ? "Local Malware & AI Backdoor Findings (YARA)" : "ローカルマルウェア・AI バックドア検出一覧（YARA）"
                     )
+                },
+                onOpenTier: { tier in
+                    openDrilldown(
+                        tier: tier,
+                        engineGroup: "malware",
+                        title: english ? "Local Malware & AI Backdoor — \(tier)" : "ローカルマルウェア・AI バックドア — \(tier)"
+                    )
                 }
             ) {
                 Task { await updateAuditEngine(target: "yara") }
@@ -7219,6 +7312,13 @@ struct MainContentView: View {
                         engineGroup: "secrets",
                         title: english ? "Secrets & Git History Findings (Gitleaks + TruffleHog)" : "シークレット・Git 履歴検出一覧（Gitleaks / TruffleHog）"
                     )
+                },
+                onOpenTier: { tier in
+                    openDrilldown(
+                        tier: tier,
+                        engineGroup: "secrets",
+                        title: english ? "Secrets & Git History — \(tier)" : "シークレット・Git 履歴 — \(tier)"
+                    )
                 }
             ) {
                 Task { await updateAuditEngine(target: "secrets") }
@@ -7257,6 +7357,13 @@ struct MainContentView: View {
                         tier: nil,
                         engineGroup: "sast",
                         title: english ? "SAST, IaC (Checkov) & GitHub Actions Findings" : "コード・IaC (Checkov)・Actions 検出一覧"
+                    )
+                },
+                onOpenTier: { tier in
+                    openDrilldown(
+                        tier: tier,
+                        engineGroup: "sast",
+                        title: english ? "SAST, IaC & Actions — \(tier)" : "コード・IaC・Actions 監査 — \(tier)"
                     )
                 }
             ) {
@@ -7381,6 +7488,7 @@ struct MainContentView: View {
         cleanLabel: String? = nil,
         rightFooterLabel: String? = nil,
         onOpen: (() -> Void)? = nil,
+        onOpenTier: ((String) -> Void)? = nil,
         action: (() -> Void)? = nil
     ) -> some View {
         let p0c = tierCounts?["P0"] ?? 0
@@ -7496,57 +7604,82 @@ struct MainContentView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-
-                    HStack(spacing: 6) {
-                        if let footer = customFooterLabel {
-                            Text(footer)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                        } else if totalFound == 0 {
-                            Label(cleanLabel ?? (english ? "0 findings (Clean)" : "0件（クリーン）"), systemImage: "checkmark.circle.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(SemanticColors.role("successText"))
-                        } else {
-                            ForEach([("P0", p0c), ("P1", p1c), ("P2", p2c), ("P3", p3c)], id: \.0) { tier, cnt in
-                                if cnt > 0 {
-                                    let col = SemanticColors.tierColor(tier)
-                                    Text("\(tier): \(cnt)")
-                                        .font(.caption2.monospacedDigit().bold())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(col.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(col)
-                                }
-                            }
-                        }
-                        Spacer()
-                        if let rightLabel = rightFooterLabel, onOpen != nil {
-                            HStack(spacing: 3) {
-                                Text(rightLabel)
-                                    .font(.caption2.weight(.semibold))
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                        } else if onOpen != nil && customFooterLabel == nil {
-                            HStack(spacing: 2) {
-                                Text(english ? "Inspect" : "内訳を見る")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                    .padding(.top, 2)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            HStack(spacing: 6) {
+                if let footer = customFooterLabel {
+                    Button {
+                        onOpen?()
+                    } label: {
+                        Text(footer)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                } else if totalFound == 0 {
+                    Label(cleanLabel ?? (english ? "0 findings (Clean)" : "0件（クリーン）"), systemImage: "checkmark.circle.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(SemanticColors.role("successText"))
+                } else {
+                    ForEach([("P0", p0c), ("P1", p1c), ("P2", p2c), ("P3", p3c)], id: \.0) { tier, cnt in
+                        if cnt > 0 {
+                            let col = SemanticColors.tierColor(tier)
+                            Button {
+                                if let openTier = onOpenTier {
+                                    openTier(tier)
+                                } else {
+                                    onOpen?()
+                                }
+                            } label: {
+                                Text("\(tier): \(cnt)")
+                                    .font(.caption2.monospacedDigit().bold())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(col.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(col)
+                            }
+                            .buttonStyle(.plain)
+                            .help(english ? "Show only \(tier) findings from this engine" : "このエンジンの \(tier) 指摘のみ表示")
+                        }
+                    }
+                }
+                Spacer()
+                if let rightLabel = rightFooterLabel, onOpen != nil {
+                    Button {
+                        onOpen?()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(rightLabel)
+                                .font(.caption2.weight(.semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if onOpen != nil && customFooterLabel == nil {
+                    Button {
+                        onOpen?()
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(english ? "Inspect" : "内訳を見る")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 2)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -10450,6 +10583,8 @@ private struct DrilldownFindingItem: Identifiable {
     var indexCode: String = ""
     var description: String = ""
     var fixCommand: String = ""
+    var detectedAt: String = ""
+    var isNew: Bool = false
 
     var tierColor: Color {
         switch tier {
