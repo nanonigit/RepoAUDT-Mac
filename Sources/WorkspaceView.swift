@@ -8721,12 +8721,26 @@ struct MainContentView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
                                         let tierColor = SemanticColors.tierColor(item.priorityTier)
-                                        Text(item.priorityTier)
-                                            .font(.caption2.monospaced().bold())
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(tierColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                                            .foregroundStyle(tierColor)
+                                        let hasRegisteredFinding = item.matchedRepos.contains { !$0.findingRefs.isEmpty }
+                                        if hasRegisteredFinding {
+                                            Text(item.priorityTier)
+                                                .font(.caption2.monospaced().bold())
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(tierColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                                                .foregroundStyle(tierColor)
+                                                .help(english ? "Registered in the \(item.priorityTier) findings list" : "\(item.priorityTier) 一覧に登録済みの指摘です")
+                                        } else {
+                                            Text(english ? "\(item.priorityTier)-equiv." : "参考 \(item.priorityTier)相当")
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(tierColor.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                                                .foregroundStyle(tierColor.opacity(0.85))
+                                                .help(english
+                                                    ? "Severity-based reference only. No finding is registered in the \(item.priorityTier) list because the repository audit has not flagged it."
+                                                    : "公開脅威の重大度による参考表示です。リポジトリの監査で検出されていないため、\(item.priorityTier) 一覧には登録されていません。")
+                                        }
                                         Text(item.source)
                                             .font(.caption2.bold())
                                             .foregroundStyle(item.source == "CISA KEV" ? SemanticColors.role("dangerText") : SemanticColors.role("infoText"))

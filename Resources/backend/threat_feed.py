@@ -20,16 +20,26 @@ CACHE_TTL_SECONDS = 6 * 3600
 
 # Canonical stack key -> keywords to match in threat titles/products/vendors
 STACK_KEYWORDS: Dict[str, Tuple[str, ...]] = {
-    "php": ("php", "php-fpm", "php-cgi", "laravel", "symfony", "wordpress"),
+    # Language runtimes / servers (matched against the runtime actually declared by the repo)
+    "php": ("php", "php-fpm", "php-cgi"),
     "nginx": ("nginx", "ingress-nginx", "openresty"),
     "apache": ("apache http", "httpd", "apache tomcat", "tomcat"),
-    "nextjs": ("next.js", "nextjs"),
     "nodejs": ("node.js", "nodejs"),
+    "python": ("python", "cpython"),
+    "golang": ("golang", "go standard library"),
+    # Frameworks / libraries: each must be detected from the repo's own dependency
+    # manifests. They must NOT collapse into the generic runtime key, otherwise a
+    # Django/Laravel CVE would match every repository that merely uses Python/PHP.
+    "django": ("django",),
+    "flask": ("flask",),
+    "fastapi": ("fastapi",),
+    "laravel": ("laravel",),
+    "symfony": ("symfony",),
+    "wordpress": ("wordpress",),
+    "nextjs": ("next.js", "nextjs"),
     "react": ("react", "react-server-dom"),
     "nestjs": ("nestjs", "@nestjs"),
     "express": ("express.js", "expressjs"),
-    "python": ("python", "django", "flask", "fastapi"),
-    "golang": ("golang", "go standard library"),
     "postgresql": ("postgresql", "postgres"),
     "mysql": ("mysql", "mariadb"),
     "redis": ("redis", "valkey"),
@@ -42,6 +52,19 @@ STACK_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "axios": ("axios",),
     "ckeditor": ("ckeditor",),
 }
+
+# Dependency manifest names (lower-case) -> framework stack keys they prove the repo uses.
+_FRAMEWORK_PACKAGE_STACKS: Dict[str, str] = {
+    "django": "django",
+    "flask": "flask",
+    "fastapi": "fastapi",
+    "laravel/framework": "laravel",
+    "symfony/symfony": "symfony",
+    "symfony/framework-bundle": "symfony",
+    "johnpbloch/wordpress": "wordpress",
+}
+_PY_FRAMEWORK_LINE_RE = re.compile(r"(?im)^[\s\"']*(django|flask|fastapi)[\"']?\s*(?:[=<>~!;,\[]|$)")
+_PY_FRAMEWORK_TOML_RE = re.compile(r"(?i)[\"'](django|flask|fastapi)\s*(?:[=<>~!;,\[\"']|$)")
 
 _DOCKER_FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?([^\s@]+)", re.IGNORECASE)
 _IMAGE_STACK_MAP: Tuple[Tuple[str, str], ...] = (
@@ -256,6 +279,8 @@ def extract_repo_inventory(diagram: Dict[str, Any]) -> Tuple[Dict[str, List[str]
             _add("mysql", f"package.json ({name})")
         elif name in ("redis", "ioredis", "bullmq"):
             _add("redis", f"package.json ({name})")
+        elif name in _FRAMEWORK_PACKAGE_STACKS:
+            _add(_FRAMEWORK_PACKAGE_STACKS[name], f"dependency ({name} {ver})".strip())
 
     for db in deps.get("databases") or []:
         if not isinstance(db, dict):
@@ -339,14 +364,29 @@ def extract_repo_inventory(diagram: Dict[str, Any]) -> Tuple[Dict[str, List[str]
                     _add("nginx", rel)
                 elif low == "composer.json" or low.endswith(".php"):
                     _add("php", rel)
+                    if low == "composer.json":
+                        try:
+                            composer_txt = full.read_text(encoding="utf-8", errors="ignore").lower()
+                        except OSError:
+                            composer_txt = ""
+                        for pkg_name, fw_key in _FRAMEWORK_PACKAGE_STACKS.items():
+                            if "/" in pkg_name and f'"{pkg_name}"' in composer_txt:
+                                _add(fw_key, f"{rel} ({pkg_name})")
                 elif low.endswith(".tf"):
                     _add("terraform", rel)
                 elif low.startswith("next.config."):
                     _add("nextjs", rel)
                 elif low == "package.json":
                     _add("nodejs", rel)
-                elif low in ("requirements.txt", "pyproject.toml"):
+                elif low in ("requirements.txt", "pyproject.toml") or (low.startswith("requirements") and low.endswith(".txt")):
                     _add("python", rel)
+                    try:
+                        py_txt = full.read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        py_txt = ""
+                    py_re = _PY_FRAMEWORK_TOML_RE if low == "pyproject.toml" else _PY_FRAMEWORK_LINE_RE
+                    for fw_match in py_re.finditer(py_txt):
+                        _add(fw_match.group(1).lower(), f"{rel} ({fw_match.group(1).lower()})")
                 elif low == "go.mod":
                     _add("golang", rel)
                 elif low.endswith((".yaml", ".yml")) and ("k8s" in rel.lower() or "kube" in rel.lower() or "ingress" in low):
