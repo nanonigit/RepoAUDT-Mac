@@ -289,12 +289,19 @@ final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate
         }
         if message.name == "workspace",
            let dict = message.body as? [String: Any],
-           (dict["action"] as? String) == "export-pdf" {
+           ["export-pdf", "export-client-pdf"].contains(dict["action"] as? String ?? "") {
             let repoName = dict["repo"] as? String ?? ""
+            let reportID = dict["report_id"] as? String ?? ""
+            let isFinal = dict["final"] as? Bool ?? false
             NotificationCenter.default.post(
                 name: .repoAudtExportPdf,
                 object: nil,
-                userInfo: ["repo": repoName]
+                userInfo: [
+                    "repo": repoName,
+                    "client": (dict["action"] as? String) == "export-client-pdf",
+                    "report_id": reportID,
+                    "final": isFinal,
+                ]
             )
             return
         }

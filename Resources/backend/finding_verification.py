@@ -1,0 +1,1431 @@
+"""Deterministic finding verification, lockfile resolution, secret redaction,
+and unified aggregation/export for RepoAUDT Mac.
+
+Separates scanner priority (`original_priority`) from static verification status
+(`verification_status`), evidence (`verification_evidence`), reachability
+(`reachability_status`), and next human verification step (`next_verification_step`).
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+
+# ---------------------------------------------------------------------------
+# 1. Secret Redaction Guard (never leak raw secret values to UI/logs/CSV/JSON/AI)
+# ---------------------------------------------------------------------------
+
+_SECRET_VALUE_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ),
+        "-----BEGIN PRIVATE KEY [REDACTED]-----",
+    ),
+    (re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{25,}\b"), "[REDACTED_GOOGLE_KEY]"),
+    (re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{16,}\b"), "[REDACTED_SLACK_TOKEN]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_JWT]"),
+    (
+        re.compile(
+            r"(?i)(\b(?:password|passwd|secret|secret_?key|api_?key|access_?token|auth_?token|private_?key|hashSecretKey)\b\s*[:=]\s*['\"])([^'\"]{6,})(['\"])"
+        ),
+        r"\1[REDACTED]\3",
+    ),
+    (
+        re.compile(r"(?i)([a-z]+://[^:\s/]+:)([^@\s/]{4,})(@)"),
+        r"\1[REDACTED]\3",
+    ),
+)
+
+
+def redact_secret_values(text: Any) -> str:
+    """Deterministically scrub potential secret literals from any output string."""
+    s = str(text or "")
+    if not s:
+        return ""
+    for pat, repl in _SECRET_VALUE_PATTERNS:
+        s = pat.sub(repl, s)
+    return s
+
+
+# ---------------------------------------------------------------------------
+# 2. P0 Secret Classification
+# ---------------------------------------------------------------------------
+
+_TEST_PATH_SEGMENTS = (
+    "/__test__/",
+    "/__tests__/",
+    "/tests/",
+    "/test/",
+    "/fixtures/",
+    "/__fixtures__/",
+    "/mocks/",
+    "/__mocks__/",
+    "/seeds/",
+    "/stories/",
+)
+
+_EXAMPLE_FILE_SUFFIXES = (".example", ".example.txt", ".sample", ".template")
+
+
+def is_test_fixture_path(file_path: str) -> bool:
+    """Return True if path points to a test, fixture, mock, or example file."""
+    clean = str(file_path or "").split(" (Target:", 1)[0].split(":", 1)[0].strip().lower().replace("\\", "/")
+    if not clean:
+        return False
+    base = clean.rsplit("/", 1)[-1]
+    padded = f"/{clean}"
+    if any(seg in padded for seg in _TEST_PATH_SEGMENTS):
+        return True
+    if ".test." in base or ".spec." in base or base.startswith("test_"):
+        return True
+    if base.startswith((".env.example", "env.example", "env.e2e.example")) or base.endswith(_EXAMPLE_FILE_SUFFIXES):
+        return True
+    return False
+
+
+def classify_secret_finding(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Classify a secret finding into active/history/test-fixture/private-key/tracked-env
+    and attach verification metadata without exposing raw values or auto-revoking."""
+    file_raw = str(item.get("file") or "")
+    file_path = file_raw.split(" (Target:", 1)[0].split(":", 1)[0].strip()
+    low_path = file_path.lower().replace("\\", "/")
+    base_name = low_path.rsplit("/", 1)[-1]
+    title = str(item.get("title") or "")
+    desc = str(item.get("desc") or item.get("description") or "")
+    low_blob = f"{title} {desc}".lower()
+    scanner = str(item.get("scanner") or "").strip().lower()
+
+    original_priority = str(item.get("original_priority") or item.get("priority_tier") or "P0").upper()
+    if original_priority not in ("P0", "P1", "P2", "P3"):
+        original_priority = "P0"
+
+    sec_ver = item.get("secret_verification") if isinstance(item.get("secret_verification"), dict) else {}
+    revoked = str(sec_ver.get("status") or "").lower() in ("revoked", "invalid", "inactive")
+
+    evidence: List[str] = []
+    if file_path:
+        evidence.append(f"location:{file_path}")
+    if scanner:
+        evidence.append(f"scanner:{scanner}")
+
+    # Determine secret category
+    is_history_only = (
+        scanner == "gitleaks-git"
+        or bool(item.get("git_history_only"))
+        or item.get("in_head") is False
+        or "git履歴のみ" in low_blob
+        or "履歴のみ" in low_blob
+        or "git history" in low_blob
+    )
+    is_fixture = is_test_fixture_path(file_path)
+    is_private_key = (
+        base_name.endswith((".pem", ".key", ".p12", ".pfx"))
+        or "private-key" in low_blob
+        or "private cryptographic key" in low_blob
+    )
+    is_tracked_env = (
+        base_name == ".env"
+        or (base_name.startswith(".env.") and not is_fixture)
+        or "環境設定ファイルコミット" in title
+    )
+
+    if is_fixture:
+        v_status = "test_fixture_candidate"
+        queue = "test_fixture"
+        reach = "dev_or_test_only"
+        evidence.append("path_scope:test_or_fixture")
+        next_step = (
+            "テスト用ダミー値か実キーかを目視確認（本番キーでなければテストフィクスチャとして管理し、"
+            "実キー混入時のみ権限者が失効・ローテーションを実施）"
+        )
+    elif revoked:
+        v_status = "revoked_confirmed"
+        queue = "security_p0_secret"
+        reach = "mitigated"
+        evidence.append("revocation:confirmed_revoked")
+        next_step = "失効確認済み。コード・Git履歴からの除去と再利用防止（pre-commit/secret scanning）を確認"
+    elif is_history_only:
+        v_status = "git_history_only_candidate"
+        queue = "security_p0_secret"
+        reach = "history_only_revocation_unverified"
+        evidence.append("presence:git_history_only")
+        evidence.append("revocation:unverified")
+        next_step = (
+            "現行HEADには不在。権限者が該当キーの失効・ローテーションと利用ログを確認"
+            "（履歴書き換えやforce-pushはAIで自動実行せず権限者判断で実施）"
+        )
+    elif is_private_key:
+        v_status = "private_key_candidate"
+        queue = "security_p0_secret"
+        reach = "active_code_revocation_unverified"
+        evidence.append("presence:active_head")
+        evidence.append("artifact:private_key_file")
+        evidence.append("revocation:unverified")
+        next_step = (
+            "鍵ファイルの実利用有無と紐づく証明書/サービスを権限者が確認し、"
+            "有効であれば失効・再発行・シークレットマネージャ移行を実施（値の転載禁止）"
+        )
+    elif is_tracked_env:
+        v_status = "tracked_env_candidate"
+        queue = "security_p0_secret"
+        reach = "active_code_revocation_unverified"
+        evidence.append("presence:active_head")
+        evidence.append("artifact:tracked_env_file")
+        evidence.append("revocation:unverified")
+        next_step = (
+            "追跡されている環境設定ファイル内の実キー有無を権限者が確認し、"
+            "失効・ローテーションと .gitignore / 環境変数管理への移行を実施"
+        )
+    else:
+        v_status = "active_code_candidate"
+        queue = "security_p0_secret"
+        reach = "active_code_revocation_unverified"
+        evidence.append("presence:active_head")
+        evidence.append("revocation:unverified")
+        next_step = (
+            "現行コードに残存する認証情報候補。権限者が有効性確認・失効/ローテーション・"
+            "依存システム・利用ログを確認し、設定移行を実施（自動失効・値転載は行わない）"
+        )
+
+    return {
+        "original_priority": original_priority,
+        "verification_status": v_status,
+        "verification_evidence": evidence,
+        "next_verification_step": next_step,
+        "reachability_status": reach,
+        "remediation_queue": queue,
+        "revocation_status": "revoked_confirmed" if revoked else "revocation_unverified",
+        "is_test_fixture_candidate": is_fixture,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. P1 XSS Context Classifier (React dangerouslySetInnerHTML)
+# ---------------------------------------------------------------------------
+
+_DANGEROUS_HTML_EXPR_RE = re.compile(
+    r"dangerouslySetInnerHTML\s*=\s*\{\{\s*__html\s*:\s*([^}]+)\}\}",
+    re.DOTALL,
+)
+
+_SANITIZER_TOKENS = (
+    "dompurify.sanitize",
+    "sanitizehtml(",
+    "sanitize_html(",
+    "xss(",
+    "purify.sanitize",
+)
+
+_DYNAMIC_API_DB_TOKENS = (
+    "fetch(",
+    "axios",
+    "usequery",
+    "useswr",
+    "getserversideprops",
+    "prisma",
+    "supabase",
+    "trpc",
+    "graphql",
+    "contentful",
+    "microcms",
+    "sanity",
+    "strapi",
+    "wordpress",
+    "wp-json",
+    "/api/",
+    "res.json(",
+    "response.json(",
+    "apiclient",
+    "fetchblog",
+    "fetcharticle",
+    "fetchinterview",
+    "getarticle",
+    "getblog",
+)
+
+_EDITOR_OR_PREVIEW_TOKENS = (
+    "onchange",
+    "textarea",
+    "contenteditable",
+    "ckeditor",
+    "tiptap",
+    "quill",
+    "tinymce",
+    "react-quill",
+    "campaign",
+    "preview",
+    "draft",
+    "bodyhtml",
+    "htmlcontent",
+    "emailbody",
+)
+
+_STATIC_REPO_CONTENT_TOKENS = (
+    "fs.readfilesync",
+    "readfilesync(",
+    "fs.promises",
+    "gray-matter",
+    "getstaticprops",
+    "getstaticpaths",
+    "process.cwd()",
+    "path.join(",
+    "content/blog",
+    "content/media",
+    "src/data/",
+    "data/blog",
+    "data/media",
+    "articlesdata",
+    "mediadata",
+    "blogposts",
+)
+
+_DYNAMIC_HTML_NAME_TOKENS = (
+    "html",
+    "body",
+    "article",
+    "blog",
+    "post",
+    "content",
+    "markup",
+    "markdown",
+    "template",
+    "preview",
+    "campaign",
+    "email",
+    "editor",
+    "richtext",
+    "description",
+)
+
+_STATIC_UI_PROP_NAMES = {
+    "title",
+    "subtitle",
+    "heading",
+    "label",
+    "caption",
+    "note",
+    "colorsnote",
+    "title_order",
+    "text",
+    "placeholder",
+    "helpertext",
+    "badge",
+    "tagline",
+}
+
+
+def classify_react_xss_context(
+    relative: str,
+    src_lines: List[str],
+    line: int,
+) -> Dict[str, Any]:
+    """Classify React `dangerouslySetInnerHTML` by input source and sanitization.
+
+    Returns a dict with:
+      - `severity`: None (already safe) | "low" (P3) | "medium" (P2) | "high" (P1)
+      - `priority_tier`: None | "P3" | "P2" | "P1"
+      - `original_priority`: "P1"
+      - `desc`: human-readable Japanese description
+      - `verification_status`: machine-readable classification
+      - `verification_evidence`: list of factual strings
+      - `next_verification_step`: concise verification instruction
+      - `reachability_status`: reachability label
+      - `remediation_queue`: queue bucket
+    """
+    full_text = "\n".join(src_lines)
+    low_full = full_text.lower()
+    ctx_window = "\n".join(src_lines[max(0, line - 6) : min(len(src_lines), line + 4)])
+    low_ctx = ctx_window.lower()
+    low_rel = str(relative or "").lower().replace("\\", "/")
+
+    # Extract expression passed to __html
+    expr = ""
+    m = _DANGEROUS_HTML_EXPR_RE.search(ctx_window)
+    if m:
+        expr = m.group(1).strip()
+    low_expr = expr.lower()
+    root_var = re.split(r"[.\[\(?\s]", expr, maxsplit=1)[0].strip() if expr else ""
+    leaf_prop = expr.rsplit(".", 1)[-1].strip().lower() if "." in expr else low_expr
+    low_root = root_var.lower()
+
+    # 1. Already sanitized inline or at variable declaration
+    if any(tok in low_ctx for tok in _SANITIZER_TOKENS):
+        return {
+            "severity": None,
+            "priority_tier": None,
+            "original_priority": "P1",
+            "desc": None,
+            "verification_status": "sanitized_upstream",
+            "verification_evidence": [f"location:{relative}:{line}", "sanitizer:inline_detected"],
+            "next_verification_step": "サニタイザー設定（許可タグ・属性）が過剰でないかを確認",
+            "reachability_status": "mitigated",
+            "remediation_queue": "mitigated",
+        }
+    if root_var and re.search(
+        rf"\b{re.escape(root_var)}\b\s*=\s*[^\n]*(?:dompurify\.sanitize|sanitizehtml|sanitize_html|xss|purify\.sanitize)\s*\(",
+        low_full,
+    ):
+        return {
+            "severity": None,
+            "priority_tier": None,
+            "original_priority": "P1",
+            "desc": None,
+            "verification_status": "sanitized_upstream",
+            "verification_evidence": [f"location:{relative}:{line}", f"sanitizer:variable_{root_var}_sanitized"],
+            "next_verification_step": "サニタイザー設定（許可タグ・属性）が過剰でないかを確認",
+            "reachability_status": "mitigated",
+            "remediation_queue": "mitigated",
+        }
+
+    # 2. JSON-LD <script type="application/ld+json">
+    if "json.stringify(" in low_ctx and (
+        "application/ld+json" in low_ctx or "jsonld" in low_ctx or "schema" in low_ctx
+    ):
+        if "\\u003c" in low_ctx or ".replace(/</" in low_ctx:
+            return {
+                "severity": None,
+                "priority_tier": None,
+                "original_priority": "P3",
+                "desc": None,
+                "verification_status": "jsonld_escaped",
+                "verification_evidence": [f"location:{relative}:{line}", "context:jsonld", "escape:lt_escaped"],
+                "next_verification_step": "既存のSEO構造化データ出力が維持されていることを確認",
+                "reachability_status": "mitigated",
+                "remediation_queue": "mitigated",
+            }
+        return {
+            "severity": "low",
+            "priority_tier": "P3",
+            "original_priority": "P3",
+            "desc": (
+                'JSON-LD (`<script type="application/ld+json">`) で `JSON.stringify()` を直接出力しています。'
+                "本文HTMLのXSSとは別枠ですが、値に `</script>` が含まれるとタグ抜けの原因になるため、"
+                "`.replace(/</g, '\\\\u003c')` の適用を推奨します。"
+            ),
+            "verification_status": "jsonld_script_context",
+            "verification_evidence": [
+                f"location:{relative}:{line}",
+                "context:jsonld_script_tag",
+                "escape:missing_lt_escape",
+            ],
+            "next_verification_step": "JSON-LD専用のシリアライズ（< の \\u003c エスケープ）と既存SEO出力への影響を確認",
+            "reachability_status": "conditional_input_dependent",
+            "remediation_queue": "security_p3_jsonld",
+        }
+
+    # 3. Direct i18n / locales (use word-boundary for `t(...)` so `saveDraft(` or `BlogClient(` never false-match!)
+    if any(tok in low_ctx for tok in ("locales?.", "locales.", "i18n", "translations")) or re.search(
+        r"(?<![a-z0-9_$.])\bt\s*\(", low_ctx
+    ):
+        return {
+            "severity": "medium",
+            "priority_tier": "P2",
+            "original_priority": "P1",
+            "desc": (
+                "翻訳・固定文言（`locales` 等）を `dangerouslySetInnerHTML` で描画しています。"
+                "外部入力ではないため P2 としました（JSX 化または `DOMPurify.sanitize()` を推奨）。"
+            ),
+            "verification_status": "static_i18n_or_ui_prop",
+            "verification_evidence": [f"location:{relative}:{line}", "input_source:i18n_locales"],
+            "next_verification_step": "翻訳辞書の編集権限と将来のCMS連携有無を確認",
+            "reachability_status": "static_content_only",
+            "remediation_queue": "security_p2_prod",
+        }
+
+    if root_var:
+        decl_re = re.compile(
+            rf"(?:const|let|var)\s+(?:\[\s*)?{re.escape(root_var)}\b[\s\S]{{0,320}}",
+            re.IGNORECASE,
+        )
+        for dm in decl_re.finditer(full_text):
+            snippet = dm.group(0).lower()
+            if any(tok in snippet for tok in ("locales?.", "locales.", "i18n", "translations", "usetranslations")):
+                return {
+                    "severity": "medium",
+                    "priority_tier": "P2",
+                    "original_priority": "P1",
+                    "desc": (
+                        f"`{expr}` はファイル内で `locales`（翻訳・固定文言）から初期化されています。"
+                        "外部入力ではないため P2 として分類しました（JSX 化または `DOMPurify.sanitize()` を推奨）。"
+                    ),
+                    "verification_status": "static_i18n_or_ui_prop",
+                    "verification_evidence": [f"location:{relative}:{line}", f"expr:{expr}", "input_source:i18n_locales"],
+                    "next_verification_step": "翻訳辞書の編集権限と将来のCMS連携有無を確認",
+                    "reachability_status": "static_content_only",
+                    "remediation_queue": "security_p2_prod",
+                }
+
+    # 4. Inspect input source signals
+    has_editor_setter = False
+    if root_var:
+        setter_name = f"set{root_var[0].upper()}{root_var[1:]}"
+        if setter_name in full_text and any(tok in low_full for tok in ("onchange", "editor", "textarea", "<input")):
+            has_editor_setter = True
+    has_preview_or_editor = has_editor_setter or (
+        any(tok in low_full for tok in ("onchange", "textarea", "editor", "ckeditor", "quill", "tiptap"))
+        and any(tok in low_rel or tok in low_full for tok in ("preview", "campaign", "draft", "form"))
+    )
+    has_api_or_db = any(tok in low_full for tok in _DYNAMIC_API_DB_TOKENS)
+    has_static_repo_source = any(tok in low_full for tok in _STATIC_REPO_CONTENT_TOKENS)
+    expr_looks_dynamic_html = any(tok in low_expr for tok in _DYNAMIC_HTML_NAME_TOKENS)
+    path_is_article = any(
+        tok in low_rel
+        for tok in ("blog", "article", "interview", "media/[slug]", "campaign", "email", "editor", "cms", "post")
+    )
+
+    # 4a. Stored preview / editor input -> P1 (highest XSS priority)
+    if has_editor_setter or (has_preview_or_editor and expr_looks_dynamic_html):
+        ev = [
+            f"location:{relative}:{line}",
+            f"expr:{expr or 'unknown'}",
+            "input_source:editor_or_stored_preview",
+            "sanitizer:none_detected_in_component",
+        ]
+        if has_api_or_db:
+            ev.append("data_flow:api_db_save_and_preview")
+        return {
+            "severity": "high",
+            "priority_tier": "P1",
+            "original_priority": "P1",
+            "desc": (
+                f"エディタ／保存済み下書きプレビューに連動する `{expr or 'html'}` をサニタイズ無しで `dangerouslySetInnerHTML` 描画しています。"
+                "Stored / Self-XSS の実リスクがあるため、`isomorphic-dompurify`（`DOMPurify.sanitize()`）の適用と保存側バリデーションが必要です。"
+            ),
+            "verification_status": "stored_preview_traced",
+            "verification_evidence": ev,
+            "next_verification_step": "保存API側の上流サニタイズ有無・編集権限（誰がHTMLを保存できるか）およびプレビュー表示の回帰を確認",
+            "reachability_status": "prod_path_traced_upstream_unverified",
+            "remediation_queue": "security_p1_xss",
+        }
+
+    # 4b. Static repo-local HTML/Markdown (no API/DB fetch, no editor) -> P2 (weaker static scope)
+    if has_static_repo_source and not has_api_or_db and not has_preview_or_editor:
+        return {
+            "severity": "medium",
+            "priority_tier": "P2",
+            "original_priority": "P1",
+            "desc": (
+                f"リポジトリ内の静的HTML/Markdown（`{expr or 'content'}`）を `dangerouslySetInnerHTML` で描画しています。"
+                "外部API/DBやユーザー入力経路は静的確認で見つからないため P2（静的本文）へ分離しました。"
+                "将来のCMS化に備え `DOMPurify.sanitize()` の導入を推奨します。"
+            ),
+            "verification_status": "static_repo_content",
+            "verification_evidence": [
+                f"location:{relative}:{line}",
+                f"expr:{expr or 'unknown'}",
+                "input_source:repo_static_markdown_or_html",
+                "external_input_path:not_found_statically",
+            ],
+            "next_verification_step": "コンテンツ格納元の書き込み権限（Git PRレビュー制か外部CMSか）を確認",
+            "reachability_status": "static_content_only",
+            "remediation_queue": "security_p2_prod",
+        }
+
+    # 4c. Dynamic API/DB HTML body -> P1
+    if has_api_or_db and (expr_looks_dynamic_html or path_is_article):
+        return {
+            "severity": "high",
+            "priority_tier": "P1",
+            "original_priority": "P1",
+            "desc": (
+                f"API/DB・CMS 由来の動的 HTML 本文（`{expr or 'content'}`）をサニタイズ無しで `dangerouslySetInnerHTML` 描画しています。"
+                "XSS リスクがあるため、`isomorphic-dompurify`（`DOMPurify.sanitize()`）を通してから描画してください。"
+            ),
+            "verification_status": "dynamic_html_unsanitized",
+            "verification_evidence": [
+                f"location:{relative}:{line}",
+                f"expr:{expr or 'unknown'}",
+                "input_source:api_or_db_dynamic_html",
+                "sanitizer:none_detected_in_component",
+            ],
+            "next_verification_step": "上流API/CMSでのサニタイズ有無と記事作成・編集権限（信頼境界）を確認",
+            "reachability_status": "prod_path_traced_upstream_unverified",
+            "remediation_queue": "security_p1_xss",
+        }
+
+    # 4d. Article/blog component receiving props without explicit fs/static source -> check if API-backed component (e.g. ArticleContent / BlogClient)
+    if (expr_looks_dynamic_html and path_is_article) or (low_expr == "content" and path_is_article):
+        return {
+            "severity": "high",
+            "priority_tier": "P1",
+            "original_priority": "P1",
+            "desc": (
+                f"記事・ブログ本文等（`{expr or 'content'}`）をサニタイズ無しで `dangerouslySetInnerHTML` 描画しています。"
+                "上流のデータ元が API/DB/CMS の場合は Stored XSS となるため、`DOMPurify.sanitize()` の適用が必要です。"
+            ),
+            "verification_status": "dynamic_html_unsanitized",
+            "verification_evidence": [
+                f"location:{relative}:{line}",
+                f"expr:{expr or 'unknown'}",
+                "input_source:article_component_prop_unverified_upstream",
+                "sanitizer:none_detected_in_component",
+            ],
+            "next_verification_step": "呼び出し元のデータ取得経路（API/DBか静的ファイルか）、上流サニタイズ、書き込み権限を確認",
+            "reachability_status": "upstream_source_unverified",
+            "remediation_queue": "security_p1_xss",
+        }
+
+    # 5. Presentational UI heading / label / config prop -> P2
+    if (
+        leaf_prop in _STATIC_UI_PROP_NAMES
+        or low_root in _STATIC_UI_PROP_NAMES
+        or leaf_prop.endswith(("title", "label", "note", "heading", "caption"))
+        or "config" in low_full
+        or "locales" in low_full
+    ):
+        return {
+            "severity": "medium",
+            "priority_tier": "P2",
+            "original_priority": "P1",
+            "desc": (
+                f"UI 見出し・固定文言用の props（`{expr or 'prop'}`）を `dangerouslySetInnerHTML` で描画しています。"
+                "外部入力の直接証拠はないため P2（予防的改善）としました。可能であれば通常の React JSX に置き換えてください。"
+            ),
+            "verification_status": "static_i18n_or_ui_prop",
+            "verification_evidence": [f"location:{relative}:{line}", f"expr:{expr or 'prop'}", "input_source:ui_prop"],
+            "next_verification_step": "呼び出し元が固定文言のみか（外部入力が渡らないか）を確認",
+            "reachability_status": "static_content_only",
+            "remediation_queue": "security_p2_prod",
+        }
+
+    return {
+        "severity": "medium",
+        "priority_tier": "P2",
+        "original_priority": "P1",
+        "desc": (
+            f"非定数 `{expr or 'variable'}` を `dangerouslySetInnerHTML` で描画しています。"
+            "データ元が外部入力・CMS の場合は `DOMPurify.sanitize()` を適用してください。"
+        ),
+        "verification_status": "unverified_html_prop",
+        "verification_evidence": [f"location:{relative}:{line}", f"expr:{expr or 'variable'}", "input_source:unverified"],
+        "next_verification_step": "データ供給元（API/DBか固定値か）、上流サニタイズ、書き込み権限を確認",
+        "reachability_status": "upstream_source_unverified",
+        "remediation_queue": "security_p2_prod",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. P1 Dependency Lockfile Resolution & Advisory Verification
+# ---------------------------------------------------------------------------
+
+_SEMVER_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def parse_semver_tuple(ver: str) -> Optional[Tuple[int, int, int]]:
+    m = _SEMVER_RE.search(str(ver or ""))
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def is_version_at_least(resolved: str, fixed: str) -> Optional[bool]:
+    """Compare resolved version against advisory fixed version within same major/semver."""
+    rv = parse_semver_tuple(resolved)
+    fv = parse_semver_tuple(fixed)
+    if rv is None or fv is None:
+        return None
+    return rv >= fv
+
+
+def parse_package_lock_versions(lock_path: Path) -> Dict[str, List[str]]:
+    """Parse ALL resolved package versions from package-lock.json (v1/v2/v3)."""
+    resolved: Dict[str, List[str]] = {}
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return resolved
+    if not isinstance(data, dict):
+        return resolved
+
+    packages_obj = data.get("packages")
+    if isinstance(packages_obj, dict) and packages_obj:
+        for pkg_path, meta in packages_obj.items():
+            if not pkg_path or not isinstance(meta, dict):
+                continue
+            ver = str(meta.get("version") or "").strip()
+            if not ver:
+                continue
+            name = pkg_path.split("node_modules/")[-1] if "node_modules/" in pkg_path else pkg_path
+            name = name.strip()
+            if name:
+                lst = resolved.setdefault(name, [])
+                if ver not in lst:
+                    lst.append(ver)
+    else:
+        # Lockfile v1 fallback
+        def _walk_deps(deps_map: Dict[str, Any]) -> None:
+            for name, meta in deps_map.items():
+                if not isinstance(meta, dict):
+                    continue
+                ver = str(meta.get("version") or "").strip()
+                if ver:
+                    lst = resolved.setdefault(name, [])
+                    if ver not in lst:
+                        lst.append(ver)
+                if isinstance(meta.get("dependencies"), dict):
+                    _walk_deps(meta["dependencies"])
+
+        if isinstance(data.get("dependencies"), dict):
+            _walk_deps(data["dependencies"])
+    return resolved
+
+
+def parse_yarn_lock_versions(lock_path: Path) -> Dict[str, List[str]]:
+    """Parse resolved package versions from yarn.lock (v1 classic and v2+/Berry)."""
+    resolved: Dict[str, List[str]] = {}
+    try:
+        text = lock_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return resolved
+
+    current_names: List[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")) and line.endswith(":"):
+            current_names = []
+            header = line[:-1]
+            for part in header.split(","):
+                spec = part.strip().strip('"').strip("'")
+                if not spec:
+                    continue
+                # Extract package name before @version or @npm:
+                if spec.startswith("@"):
+                    idx = spec.find("@", 1)
+                else:
+                    idx = spec.find("@")
+                name = spec[:idx].strip() if idx > 0 else spec
+                if name and name not in current_names:
+                    current_names.append(name)
+        elif current_names:
+            m = re.match(r'^\s+version(?:\s+|:\s*)"?([^"\s]+)"?', line)
+            if m:
+                ver = m.group(1).strip()
+                if ver and parse_semver_tuple(ver):
+                    for name in current_names:
+                        lst = resolved.setdefault(name, [])
+                        if ver not in lst:
+                            lst.append(ver)
+                current_names = []
+    return resolved
+
+
+def parse_pnpm_lock_versions(lock_path: Path) -> Dict[str, List[str]]:
+    """Parse resolved package versions from pnpm-lock.yaml (v6 and v9)."""
+    resolved: Dict[str, List[str]] = {}
+    try:
+        text = lock_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return resolved
+
+    # Match pnpm v6 (`/next@15.5.29:` or `/@sentry/nextjs@10.40.0:`) and v9 (`next@15.5.29:` or `'@scope/pkg@1.2.3':`)
+    pkg_key_re = re.compile(r"^\s{2,4}['\"]?/?(@?[A-Za-z0-9_.\-/]+)@([0-9]+\.[0-9]+\.[0-9A-Za-z.\-]+)(?:\([^)]*\))?['\"]?\s*:")
+    in_packages_or_snapshots = False
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not raw_line.startswith((" ", "\t")) and stripped.endswith(":"):
+            section = stripped[:-1]
+            in_packages_or_snapshots = section in ("packages", "snapshots")
+            continue
+        if not in_packages_or_snapshots:
+            continue
+        m = pkg_key_re.match(raw_line)
+        if m:
+            name = m.group(1).strip()
+            ver = m.group(2).strip().split("_", 1)[0]
+            if name and ver:
+                lst = resolved.setdefault(name, [])
+                if ver not in lst:
+                    lst.append(ver)
+    return resolved
+
+
+def resolve_repo_npm_lockfiles(repo_dir: Path) -> Dict[str, Any]:
+    """Resolve npm lockfile versions and manifest specs for a repository directory.
+
+    Returns:
+      {
+        "lockfile_path": "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml" | "",
+        "lock_versions": {pkg_name: [ver, ...]},
+        "manifest_specs": {pkg_name: {"spec": "^15.3.6", "dep_scope": "prod"|"dev"}},
+      }
+    """
+    manifest_specs: Dict[str, Dict[str, str]] = {}
+    pkg_json = repo_dir / "package.json"
+    if pkg_json.is_file():
+        try:
+            pdata = json.loads(pkg_json.read_text(encoding="utf-8", errors="ignore"))
+            for scope_key, scope_label in (("dependencies", "prod"), ("devDependencies", "dev")):
+                for k, v in (pdata.get(scope_key) or {}).items():
+                    if k not in manifest_specs:
+                        manifest_specs[k] = {"spec": str(v), "dep_scope": scope_label}
+        except Exception:
+            pass
+
+    lockfile_path = ""
+    lock_versions: Dict[str, List[str]] = {}
+    for fname, parser in (
+        ("pnpm-lock.yaml", parse_pnpm_lock_versions),
+        ("yarn.lock", parse_yarn_lock_versions),
+        ("package-lock.json", parse_package_lock_versions),
+    ):
+        cand = repo_dir / fname
+        if cand.is_file():
+            parsed = parser(cand)
+            if parsed:
+                lockfile_path = fname
+                lock_versions = parsed
+                break
+
+    return {
+        "lockfile_path": lockfile_path,
+        "lock_versions": lock_versions,
+        "manifest_specs": manifest_specs,
+    }
+
+
+_CONDITIONAL_REACHABILITY_HINTS: Dict[str, Tuple[str, str]] = {
+    "GHSA-4c35-wcg5-mm9h": (
+        "conditional_feature_unconfirmed",
+        "next-intl の experimental.messages.precompile 有効化有無と本番設定を確認",
+    ),
+    "GHSA-jrqm-vmqc-gm93": (
+        "conditional_feature_unconfirmed",
+        "CKEditor 5 の General HTML Support 使用有無と設定を確認",
+    ),
+    "GHSA-2464-fhr4-w9xw": (
+        "conditional_feature_unconfirmed",
+        "Next.js Image Optimization と sharp の実導入版および本番デプロイ成果物を確認",
+    ),
+}
+
+
+def verify_dependency_finding(
+    item: Dict[str, Any],
+    *,
+    audit_commit_sha: str = "",
+    lockfile_path: str = "",
+    lock_versions: Optional[List[str]] = None,
+    manifest_spec: str = "",
+) -> Dict[str, Any]:
+    """Bind a dependency finding to audit SHA, lockfile path, actual resolved version(s),
+    and official advisory fixed version, keeping reachability separate from version match."""
+    pkg = str(item.get("package_name") or item.get("pkg") or "").strip()
+    reported_ver = str(item.get("installed") or item.get("installed_version") or "").strip()
+    if not reported_ver:
+        m_ver = re.search(r"\bv([0-9]+\.[0-9]+(?:\.[0-9A-Za-z.\-]+)?)", str(item.get("title") or ""))
+        if m_ver:
+            reported_ver = m_ver.group(1)
+
+    fixed_ver = str(item.get("fixed_version") or item.get("safe_version") or "").strip()
+    advisory_ids = re.findall(r"(?:GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}|CVE-\d{4}-\d{4,7})", f"{item.get('cve', '')} {item.get('title', '')}", re.IGNORECASE)
+    advisory_ids = list(dict.fromkeys(a.upper() if a.upper().startswith("CVE-") else a for a in advisory_ids))
+
+    orig_tier = str(item.get("original_priority") or item.get("priority_tier") or "P2").upper()
+    if orig_tier not in ("P0", "P1", "P2", "P3"):
+        orig_tier = "P2"
+
+    resolved_list = [str(v).strip() for v in (lock_versions or []) if str(v).strip()]
+    evidence: List[str] = []
+    if audit_commit_sha:
+        evidence.append(f"audit_sha:{audit_commit_sha[:12]}")
+    if lockfile_path:
+        evidence.append(f"lockfile:{lockfile_path}")
+    if manifest_spec:
+        evidence.append(f"manifest_spec:{manifest_spec}")
+    if reported_ver:
+        evidence.append(f"scanner_reported_version:{reported_ver}")
+    if resolved_list:
+        evidence.append(f"lock_resolved_versions:{','.join(resolved_list)}")
+    if fixed_ver:
+        evidence.append(f"advisory_fixed_version:{fixed_ver}")
+    if advisory_ids:
+        evidence.append(f"advisories:{','.join(advisory_ids[:4])}")
+
+    # Conditional reachability hint if advisory is known
+    reach_status = "not_verified_static_only"
+    cond_next_step = ""
+    for aid in advisory_ids:
+        for k, (r_label, step_txt) in _CONDITIONAL_REACHABILITY_HINTS.items():
+            if aid.lower() == k.lower():
+                reach_status = r_label
+                cond_next_step = step_txt
+                break
+
+    effective_tier = orig_tier
+    if not resolved_list:
+        v_status = "manifest_only_unverified"
+        next_step = (
+            cond_next_step
+            or "宣言版（manifest）のみ確認。監査時SHAのlockfileと本番デプロイ成果物の実解決版を確認"
+        )
+    elif reported_ver and reported_ver in resolved_list:
+        v_status = "lock_version_matched"
+        next_step = (
+            cond_next_step
+            or "lockfileの実解決版は一致したが、版の一致は悪用可能性を確定しない。対象機能の到達性と本番デプロイ成果物を確認"
+        )
+    else:
+        # Lockfile resolved version(s) differ from scanner-reported version!
+        all_fixed = bool(fixed_ver) and all(
+            (is_version_at_least(rv, fixed_ver) is True) for rv in resolved_list
+        )
+        if all_fixed:
+            v_status = "lock_version_differs_fixed"
+            reach_status = "fixed_in_audited_lockfile"
+            effective_tier = "P3"
+            evidence.append(f"version_diff:lock({','.join(resolved_list)})>=fixed({fixed_ver})")
+            next_step = (
+                f"監査時lockfile({lockfile_path or 'lock'})の実解決版({','.join(resolved_list)})は"
+                f"当該アドバイザリの修正版({fixed_ver})以上。本番デプロイ成果物・関連パッケージ（sharp等）・別アドバイザリを確認"
+            )
+        else:
+            v_status = "lock_version_differs_other"
+            evidence.append(f"version_diff:reported({reported_ver or '?'})!=lock({','.join(resolved_list)})")
+            next_step = (
+                f"スキャナ報告版({reported_ver or '不明'})と監査時lockfile実解決版({','.join(resolved_list)})に差異あり。"
+                "実解決版に対する公式アドバイザリ影響範囲と本番デプロイ成果物を確認"
+            )
+
+    dep_scope = str(item.get("dep_scope") or "").lower()
+    queue = "dev_or_sample" if dep_scope == "dev" else (
+        "security_p1_dep" if effective_tier == "P1" else "security_p2_prod"
+    )
+    if v_status == "lock_version_differs_fixed":
+        queue = "resolved_in_lockfile"
+
+    return {
+        "original_priority": orig_tier,
+        "priority_tier": effective_tier,
+        "verification_status": v_status,
+        "verification_evidence": evidence,
+        "next_verification_step": next_step,
+        "reachability_status": reach_status,
+        "remediation_queue": queue,
+        "audit_commit_sha": audit_commit_sha,
+        "lockfile_path": lockfile_path,
+        "lock_versions": resolved_list,
+        "manifest_spec": manifest_spec,
+        "scanner_version": reported_ver,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. P1 CI/CD Workflow Evidence Extraction
+# ---------------------------------------------------------------------------
+
+_WF_UNTRUSTED_EXPR_RE = re.compile(
+    r"\$\{\{\s*(github\.(?:head_ref|event\.(?:issue|pull_request|comment|review|discussion|commits|head_commit|pages|workflow_run)\.[A-Za-z0-9_.\[\]]+))\s*\}\}",
+    re.IGNORECASE,
+)
+
+
+def extract_workflow_evidence(
+    yaml_text: str,
+    *,
+    file_path: str = "",
+    line: int = 1,
+    rule_id: str = "",
+    mitigated: bool = False,
+) -> Dict[str, Any]:
+    """Extract trigger, input trust boundary, runner, and permissions from GitHub Actions YAML."""
+    triggers: List[str] = []
+    runners: List[str] = []
+    permissions: List[str] = []
+    untrusted_inputs: List[str] = []
+
+    # Triggers (on: ...)
+    m_on_inline = re.search(r"(?m)^on:\s*\[([^\]]+)\]", yaml_text)
+    if m_on_inline:
+        triggers.extend(t.strip().strip("'\"") for t in m_on_inline.group(1).split(",") if t.strip())
+    else:
+        m_on_single = re.search(r"(?m)^on:\s*([A-Za-z0-9_\-]+)\s*$", yaml_text)
+        if m_on_single:
+            triggers.append(m_on_single.group(1).strip())
+        else:
+            m_on_block = re.search(r"(?ms)^on:\s*\n((?:[ \t]+.*\n?)*)", yaml_text)
+            if m_on_block:
+                for blk_ln in m_on_block.group(1).splitlines():
+                    km = re.match(r"^[ \t]{2}([A-Za-z0-9_\-]+)\s*:", blk_ln)
+                    if km and km.group(1) not in triggers:
+                        triggers.append(km.group(1))
+
+    # Runners (runs-on:)
+    for rm in re.finditer(r"(?m)^\s*runs-on:\s*(.+)$", yaml_text):
+        val = rm.group(1).strip().strip("'\"")
+        if val and val not in runners:
+            runners.append(val)
+
+    # Permissions
+    for pm in re.finditer(r"(?m)^\s*permissions:\s*(.*)$", yaml_text):
+        val = pm.group(1).strip()
+        if val:
+            if val not in permissions:
+                permissions.append(val)
+        else:
+            # Capture indented permission lines
+            start = pm.end()
+            sub_lines = yaml_text[start : start + 400].splitlines()[:8]
+            for sl in sub_lines:
+                if not sl.strip():
+                    continue
+                if not sl.startswith((" ", "\t")):
+                    break
+                p_entry = sl.strip()
+                if ":" in p_entry and p_entry not in permissions:
+                    permissions.append(p_entry)
+
+    # Untrusted expressions
+    for um in _WF_UNTRUSTED_EXPR_RE.finditer(yaml_text):
+        expr = um.group(1)
+        if expr not in untrusted_inputs:
+            untrusted_inputs.append(expr)
+
+    is_self_hosted = any("self-hosted" in r.lower() for r in runners)
+    has_pr_trigger = any(t in ("pull_request", "pull_request_target") for t in triggers)
+
+    evidence: List[str] = []
+    if file_path:
+        evidence.append(f"location:{file_path}:{line}")
+    if rule_id:
+        evidence.append(f"rule:{rule_id}")
+    evidence.append(f"triggers:{','.join(triggers) if triggers else 'unknown'}")
+    evidence.append(f"runners:{','.join(runners) if runners else 'unknown'}")
+    evidence.append(f"permissions:{','.join(permissions[:6]) if permissions else 'unspecified_default'}")
+    if untrusted_inputs:
+        evidence.append(f"untrusted_inputs:{','.join(untrusted_inputs[:4])}")
+    if is_self_hosted and has_pr_trigger:
+        evidence.append("trust_boundary:pr_code_on_self_hosted_runner")
+    elif untrusted_inputs:
+        evidence.append("trust_boundary:untrusted_event_input_in_workflow")
+
+    if mitigated:
+        v_status = "workflow_mitigated"
+        reach = "mitigated"
+        next_step = "緩和策（checkout SHA固定 / toJSON等）が全ジョブで維持されているかを確認"
+    else:
+        v_status = "workflow_pattern_matched_ops_unverified"
+        reach = "pattern_matched_ops_unverified"
+        next_step = (
+            "YAMLパターンを静的確認。本番運用条件（フォークPR承認設定、ジョブif条件、ブランチ保護、"
+            "self-hosted runnerの分離と実権限）はリポジトリ設定で要確認"
+        )
+
+    return {
+        "workflow_triggers": triggers,
+        "workflow_runners": runners,
+        "workflow_permissions": permissions or ["unspecified_default"],
+        "workflow_untrusted_inputs": untrusted_inputs,
+        "verification_status": v_status,
+        "verification_evidence": evidence,
+        "next_verification_step": next_step,
+        "reachability_status": reach,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6. P2 / P3 Scope Classification & Generic Enricher
+# ---------------------------------------------------------------------------
+
+_RUFF_LINT_CODES = ("f401", "f841", "e501", "w291", "w293", "i001")
+
+
+def enrich_finding_verification(
+    item: Dict[str, Any],
+    *,
+    audit_commit_sha: str = "",
+    repo_lock_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Ensure every finding carries original_priority, verification_status,
+    verification_evidence, next_verification_step, reachability_status, and remediation_queue."""
+    if not isinstance(item, dict):
+        return item
+
+    # Preserve scanner original priority once set
+    cur_tier = str(item.get("priority_tier") or "P2").upper()
+    if cur_tier not in ("P0", "P1", "P2", "P3"):
+        cur_tier = "P2"
+    if not item.get("original_priority"):
+        item["original_priority"] = cur_tier
+
+    # Skip re-overwriting if already explicitly verified with full metadata
+    stale_cicd_queue = (
+        item.get("remediation_queue") == "security_p1_cicd" and cur_tier != "P1"
+    )
+    if (
+        not stale_cicd_queue
+        and item.get("verification_status")
+        and item.get("verification_evidence")
+        and item.get("next_verification_step")
+        and item.get("remediation_queue")
+    ):
+        if audit_commit_sha and not item.get("audit_commit_sha"):
+            item["audit_commit_sha"] = audit_commit_sha
+        return item
+
+    title = str(item.get("title") or "")
+    low_title = title.lower()
+    cat = str(item.get("category") or "").strip().lower()
+    scanner = str(item.get("scanner") or "").strip().lower()
+    rule_id = str(item.get("rule_id") or "").strip().lower()
+    file_raw = str(item.get("file") or "")
+    file_path = file_raw.split(" (Target:", 1)[0].split(":", 1)[0].strip()
+    low_path = file_path.lower().replace("\\", "/")
+
+    # 1. Secrets (P0)
+    if (
+        cat == "secrets"
+        or scanner in ("gitleaks", "gitleaks-git", "trufflehog", "secret-scan")
+        or "シークレット" in title
+        or "exposed credential" in low_title
+        or "環境設定ファイルコミット" in title
+    ):
+        meta = classify_secret_finding(item)
+        item.update(meta)
+        # Scrub any raw secret value that might appear in desc/diff
+        if item.get("desc"):
+            item["desc"] = redact_secret_values(item["desc"])
+        if item.get("diff"):
+            item["diff"] = redact_secret_values(item["diff"])
+        if audit_commit_sha:
+            item["audit_commit_sha"] = audit_commit_sha
+        return item
+
+    # 2. Dependencies (SCA)
+    if (
+        cat == "sca"
+        or scanner in ("osv", "osv-deps", "trivy-vuln", "deps")
+        or "[osv" in low_title
+        or "依存関係脆弱性" in title
+        or item.get("package_name")
+        or item.get("cve")
+    ):
+        pkg = str(item.get("package_name") or item.get("pkg") or "").strip()
+        pkg_clean = re.sub(r"\s*\([^)]+\)\s*$", "", pkg).strip()
+        lock_path = str(item.get("lockfile_path") or "")
+        lock_vers = list(item.get("lock_versions") or [])
+        manifest_spec = str(item.get("manifest_spec") or "")
+        if repo_lock_info and pkg_clean:
+            if not lock_path:
+                lock_path = str(repo_lock_info.get("lockfile_path") or "")
+            if not lock_vers:
+                lock_vers = list((repo_lock_info.get("lock_versions") or {}).get(pkg_clean) or [])
+            if not manifest_spec:
+                ms = (repo_lock_info.get("manifest_specs") or {}).get(pkg_clean) or {}
+                manifest_spec = str(ms.get("spec") or "")
+                if ms.get("dep_scope") and not item.get("dep_scope"):
+                    item["dep_scope"] = ms["dep_scope"]
+        meta = verify_dependency_finding(
+            item,
+            audit_commit_sha=audit_commit_sha or str(item.get("audit_commit_sha") or ""),
+            lockfile_path=lock_path,
+            lock_versions=lock_vers,
+            manifest_spec=manifest_spec,
+        )
+        item.update(meta)
+        return item
+
+    # 3. CI/CD workflows
+    if cat == "cicd" or ".github/workflows" in low_path or scanner in ("zizmor", "actionlint"):
+        item.setdefault("verification_status", "workflow_pattern_matched_ops_unverified")
+        item.setdefault(
+            "verification_evidence",
+            [f"location:{file_path}", f"scanner:{scanner or 'workflow_audit'}", f"rule:{rule_id or 'workflow'}"],
+        )
+        item.setdefault(
+            "next_verification_step",
+            "YAMLパターン一致を静的確認。フォークPR承認設定・ジョブ実行条件・ランナー分離と実権限をリポジトリ設定で確認",
+        )
+        item.setdefault("reachability_status", "pattern_matched_ops_unverified")
+        item["remediation_queue"] = (
+            "security_p1_cicd" if cur_tier == "P1" else ("sample_or_disabled_scope" if "example" in low_path or "sample" in low_path else "security_p2_prod")
+        )
+        if audit_commit_sha:
+            item["audit_commit_sha"] = audit_commit_sha
+        return item
+
+    # 4. EOL
+    if cat == "eol" or scanner == "eol" or "[eol]" in low_title:
+        item.update({
+            "verification_status": "eol_migration_plan",
+            "verification_evidence": [f"location:{file_path or 'runtime'}", "source:endoflife.date"],
+            "next_verification_step": "本番稼働中のランタイム/フレームワーク版を確認し、計画的なアップグレード日程を設定",
+            "reachability_status": "lifecycle_maintenance",
+            "remediation_queue": "eol_plan",
+        })
+        if audit_commit_sha:
+            item["audit_commit_sha"] = audit_commit_sha
+        return item
+
+    # 5. Ruff / unused import & variable lint (code quality queue, not security)
+    if (
+        scanner == "ruff"
+        or "[ruff]" in low_title
+        or any(code in low_title or code == rule_id for code in _RUFF_LINT_CODES)
+    ):
+        item.update({
+            "verification_status": "code_quality_lint",
+            "verification_evidence": [f"location:{file_path}", f"scanner:{scanner or 'ruff'}", f"rule:{rule_id or 'lint'}"],
+            "next_verification_step": "コード品質改善キューとして対応（副作用のある import は自動削除せず動作確認を行う）",
+            "reachability_status": "code_quality_only",
+            "remediation_queue": "code_quality_lint",
+        })
+        if audit_commit_sha:
+            item["audit_commit_sha"] = audit_commit_sha
+        return item
+
+    # 6. JSON-LD (P3)
+    if "json-ld" in low_title or "jsonld" in low_title or "application/ld+json" in str(item.get("desc") or "").lower():
+        item.update({
+            "verification_status": "jsonld_script_context",
+            "verification_evidence": [f"location:{file_path}", "context:jsonld_script_tag"],
+            "next_verification_step": "JSON-LD専用の < エスケープ（\\u003c）と既存SEO構造化データ出力を確認",
+            "reachability_status": "conditional_input_dependent",
+            "remediation_queue": "security_p3_jsonld",
+        })
+        if audit_commit_sha:
+            item["audit_commit_sha"] = audit_commit_sha
+        return item
+
+    # 7. Dev-only / sample / test / disabled scope vs production-reachable P2/P3
+    is_dev_or_sample = (
+        str(item.get("dep_scope") or "").lower() == "dev"
+        or is_test_fixture_path(file_path)
+        or any(tok in low_path for tok in ("/examples/", "/example/", "/samples/", "/sample/", "/demo/", "/docs/"))
+    )
+    if is_dev_or_sample:
+        item.update({
+            "verification_status": "sample_or_disabled_scope" if any(tok in low_path for tok in ("example", "sample", "demo", "docs")) else "dev_only_scope",
+            "verification_evidence": [f"location:{file_path}", "scope:dev_or_sample"],
+            "next_verification_step": "本番デプロイ成果物に含まれないことを確認し、優先度を下げて計画対応",
+            "reachability_status": "dev_or_test_only",
+            "remediation_queue": "dev_or_sample",
+        })
+    else:
+        item.update({
+            "verification_status": "prod_reachable_candidate",
+            "verification_evidence": [f"location:{file_path or 'repo'}", f"scanner:{scanner or 'static'}"],
+            "next_verification_step": "本番到達経路と既存防御策を確認し、計画対応（P0/P1とは別PRで修正）",
+            "reachability_status": "not_verified_static_only",
+            "remediation_queue": "security_p2_prod" if cur_tier in ("P1", "P2") else "security_p3_hardening",
+        })
+    if audit_commit_sha:
+        item["audit_commit_sha"] = audit_commit_sha
+    return item
+
+
+# ---------------------------------------------------------------------------
+# 7. Unified Single-Source Aggregation & Masked CSV/JSON Export
+# ---------------------------------------------------------------------------
+
+def _dedup_key_for_finding(item: Dict[str, Any]) -> str:
+    file_short = str(item.get("file") or "").split(" (Target:", 1)[0].strip()
+    fp = str(item.get("fingerprint") or "").strip()
+    if fp:
+        return f"{fp}|{file_short}"
+    return f"{item.get('title', '')}|{file_short}|{item.get('cve', '')}"
+
+
+def build_unified_findings_snapshot(
+    diagrams: Iterable[Dict[str, Any]],
+    *,
+    include_suppressed: bool = False,
+) -> Dict[str, Any]:
+    """Single source of truth for UI counts, engine counts, and CSV/JSON exports.
+
+    Explicitly accounts for:
+      - org summary (`is_root`) rows excluded from repository totals
+      - suppressed/snoozed findings
+      - deduplicated duplicates
+      - test_fixture_candidate findings (kept visible & accounted for, never silently deleted)
+    """
+    org_summary_rows_excluded = 0
+    suppressed_count = 0
+    duplicate_excluded_count = 0
+    test_fixture_candidate_count = 0
+    repo_count = 0
+
+    tier_counts = {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+    original_tier_counts = {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+    queue_counts: Dict[str, int] = {}
+    verification_status_counts: Dict[str, int] = {}
+    normalized_findings: List[Dict[str, Any]] = []
+
+    for d in diagrams or []:
+        if not isinstance(d, dict):
+            continue
+        if d.get("is_root"):
+            org_summary_rows_excluded += 1
+            continue
+        repo_count += 1
+        repo_name = str(d.get("repo") or d.get("github_url") or d.get("name") or d.get("id") or "Repository").strip()
+        rev = d.get("source_revision") if isinstance(d.get("source_revision"), dict) else {}
+        audit_sha = str(rev.get("commit_sha") or d.get("commit_hash") or "").strip()
+        analyzed_at = str(d.get("analyzed_at") or d.get("updatedAt") or "").strip()
+
+        cr = d.get("coderabbit") if isinstance(d.get("coderabbit"), dict) else {}
+        raw_items: List[Dict[str, Any]] = []
+        if cr:
+            raw_items.extend(
+                it for it in (list(cr.get("action_items") or []) + list(cr.get("findings") or []))
+                if isinstance(it, dict)
+            )
+        if not raw_items:
+            deps = d.get("deps") if isinstance(d.get("deps"), dict) else {}
+            raw_items.extend(it for it in (deps.get("security_advisories") or []) if isinstance(it, dict))
+            raw_items.extend(it for it in (deps.get("sast_findings") or []) if isinstance(it, dict))
+
+        seen: set[str] = set()
+        for raw_it in raw_items:
+            is_supp = bool(raw_it.get("suppressed"))
+            key = _dedup_key_for_finding(raw_it)
+            if key in seen:
+                duplicate_excluded_count += 1
+                continue
+            seen.add(key)
+
+            if is_supp:
+                suppressed_count += 1
+                if not include_suppressed:
+                    continue
+
+            item = dict(raw_it)
+            enrich_finding_verification(item, audit_commit_sha=audit_sha)
+
+            eff_tier = str(item.get("priority_tier") or "P2").upper()
+            if eff_tier not in tier_counts:
+                eff_tier = "P2"
+            orig_tier = str(item.get("original_priority") or eff_tier).upper()
+            if orig_tier not in original_tier_counts:
+                orig_tier = eff_tier
+
+            v_status = str(item.get("verification_status") or "unverified")
+            queue = str(item.get("remediation_queue") or "security_p2_prod")
+
+            if not is_supp:
+                tier_counts[eff_tier] += 1
+                original_tier_counts[orig_tier] += 1
+                queue_counts[queue] = queue_counts.get(queue, 0) + 1
+                verification_status_counts[v_status] = verification_status_counts.get(v_status, 0) + 1
+                if v_status == "test_fixture_candidate":
+                    test_fixture_candidate_count += 1
+
+            file_clean = str(item.get("file") or "").split(" (Target:", 1)[0].strip()
+            ev_list = item.get("verification_evidence") or []
+            ev_clean = [redact_secret_values(e) for e in (ev_list if isinstance(ev_list, list) else [ev_list])]
+
+            normalized_findings.append({
+                "fingerprint": str(item.get("fingerprint") or ""),
+                "repo": repo_name,
+                "diagram_id": str(d.get("id") or ""),
+                "audit_commit_sha": audit_sha,
+                "analyzed_at": analyzed_at,
+                "priority_tier": eff_tier,
+                "original_priority": orig_tier,
+                "verification_status": v_status,
+                "reachability_status": str(item.get("reachability_status") or "not_verified_static_only"),
+                "remediation_queue": queue,
+                "verification_evidence": ev_clean,
+                "next_verification_step": redact_secret_values(item.get("next_verification_step") or ""),
+                "category": str(item.get("category") or ""),
+                "scanner": str(item.get("scanner") or ""),
+                "rule_id": str(item.get("rule_id") or ""),
+                "title": redact_secret_values(item.get("title") or ""),
+                "file": file_clean,
+                "package_name": str(item.get("package_name") or ""),
+                "scanner_version": str(item.get("scanner_version") or item.get("installed") or ""),
+                "lockfile_path": str(item.get("lockfile_path") or ""),
+                "lock_versions": list(item.get("lock_versions") or []),
+                "manifest_spec": str(item.get("manifest_spec") or ""),
+                "fixed_version": str(item.get("fixed_version") or item.get("safe_version") or ""),
+                "cve": str(item.get("cve") or ""),
+                "official_source": str(item.get("official_source") or ""),
+                "suppressed": is_supp,
+                "revocation_status": str(item.get("revocation_status") or ""),
+                "desc": redact_secret_values(item.get("desc") or item.get("description") or ""),
+            })
+
+    return {
+        "repository_count": repo_count,
+        "active_total": sum(tier_counts.values()),
+        "tier_counts": tier_counts,
+        "original_tier_counts": original_tier_counts,
+        "accounting": {
+            "active_total": sum(tier_counts.values()),
+            "suppressed_excluded": suppressed_count,
+            "duplicate_excluded": duplicate_excluded_count,
+            "test_fixture_candidates": test_fixture_candidate_count,
+            "org_summary_rows_excluded": org_summary_rows_excluded,
+            "explanation": (
+                f"有効指摘 {sum(tier_counts.values())}件"
+                f"（うちテストフィクスチャ候補 {test_fixture_candidate_count}件） / "
+                f"非表示(suppressed) {suppressed_count}件 / "
+                f"重複除外 {duplicate_excluded_count}件 / "
+                f"組織サマリー別枠除外 {org_summary_rows_excluded}件"
+            ),
+        },
+        "queue_counts": queue_counts,
+        "verification_status_counts": verification_status_counts,
+        "findings": normalized_findings,
+    }
+
+
+CSV_EXPORT_COLUMNS: Tuple[str, ...] = (
+    "repo",
+    "audit_commit_sha",
+    "priority_tier",
+    "original_priority",
+    "verification_status",
+    "reachability_status",
+    "remediation_queue",
+    "category",
+    "scanner",
+    "rule_id",
+    "title",
+    "file",
+    "package_name",
+    "scanner_version",
+    "lockfile_path",
+    "lock_versions",
+    "manifest_spec",
+    "fixed_version",
+    "cve",
+    "revocation_status",
+    "verification_evidence",
+    "next_verification_step",
+    "official_source",
+    "suppressed",
+    "fingerprint",
+)
+
+
+def export_masked_findings_csv(snapshot: Dict[str, Any]) -> str:
+    """Serialize unified findings snapshot to masked CSV (zero raw secret values)."""
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(CSV_EXPORT_COLUMNS), extrasaction="ignore")
+    writer.writeheader()
+    for row in snapshot.get("findings") or []:
+        flat = dict(row)
+        flat["lock_versions"] = ";".join(str(v) for v in (row.get("lock_versions") or []))
+        flat["verification_evidence"] = " | ".join(str(e) for e in (row.get("verification_evidence") or []))
+        for k, v in list(flat.items()):
+            if isinstance(v, str):
+                flat[k] = redact_secret_values(v)
+        writer.writerow(flat)
+    return buf.getvalue()
+
+
+def export_masked_findings_json(snapshot: Dict[str, Any]) -> str:
+    """Serialize unified findings snapshot to masked JSON (zero raw secret values)."""
+    return json.dumps(snapshot, ensure_ascii=False, indent=2)

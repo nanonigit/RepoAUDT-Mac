@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import SwiftUI
 import WebKit
 
@@ -776,7 +777,10 @@ struct MainContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .repoAudtExportPdf)) { notif in
             let targetRepo = notif.userInfo?["repo"] as? String ?? ""
-            Task { await exportAuditPdfReport(repo: targetRepo) }
+            let client = notif.userInfo?["client"] as? Bool ?? false
+            let reportID = notif.userInfo?["report_id"] as? String
+            let final = notif.userInfo?["final"] as? Bool ?? false
+            Task { await exportAuditPdfReport(repo: targetRepo, client: client, reportID: reportID, final: final) }
         }
         .onAppear {
             coordinator.language = language
@@ -6273,7 +6277,7 @@ struct MainContentView: View {
         }
     }
 
-    private func exportAuditPdfReport(repo: String = "") async {
+    private func exportAuditPdfReport(repo: String = "", client: Bool = false, reportID: String? = nil, final: Bool = false) async {
         guard !copyingHighRiskReport else { return }
         copyingHighRiskReport = true
         highRiskCopyStatus = nil
@@ -6281,19 +6285,30 @@ struct MainContentView: View {
 
         do {
             let langParam = english ? "en" : "ja"
-            let encodedRepo = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            let query = repo.isEmpty ? "lang=\(langParam)" : "lang=\(langParam)&repo=\(encodedRepo)"
-            let json = try await requestJSON("/api/report/pdf-html?\(query)")
-            guard let html = json["html"] as? String, !html.isEmpty else {
-                highRiskCopyStatus = english ? "Failed to build PDF HTML" : "PDF テンプレート生成に失敗しました"
+            let json: [String: Any]
+            if client, let reportID, !reportID.isEmpty {
+                json = try await requestJSON("/api/report/client-pdf-html", body: [
+                    "report_id": reportID,
+                    "lang": langParam,
+                    "final": final,
+                ])
+            } else {
+                var components = URLComponents()
+                components.path = client ? "/api/report/client-pdf-html" : "/api/report/pdf-html"
+                components.queryItems = [URLQueryItem(name: "lang", value: langParam)]
+                if !repo.isEmpty { components.queryItems?.append(URLQueryItem(name: "repo", value: repo)) }
+                json = try await requestJSON(components.string ?? "")
+            }
+            let pages = client ? (json["pages"] as? [String] ?? []) : [json["html"] as? String ?? ""]
+            guard !pages.isEmpty, pages.allSatisfy({ !$0.isEmpty }) else {
+                highRiskCopyStatus = json["error"] as? String ?? (english ? "Failed to build PDF HTML" : "PDF テンプレート生成に失敗しました")
                 return
             }
-
-            let pdfData: Data = try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.main.async {
-                    let helper = PdfWebViewRenderer()
-                    helper.render(html: html) { result in
-                        continuation.resume(with: result)
+            var rendered: [Data] = []
+            for html in pages {
+                let data: Data = try await withCheckedThrowingContinuation { continuation in
+                    DispatchQueue.main.async {
+                        PdfWebViewRenderer().render(html: html) { continuation.resume(with: $0) }
                     }
                 }
             }
@@ -6302,7 +6317,8 @@ struct MainContentView: View {
                 let panel = NSSavePanel()
                 panel.allowedContentTypes = [.pdf]
                 let safeSlug = repo.isEmpty ? "RepoAUDT-All" : repo.replacingOccurrences(of: "/", with: "-")
-                panel.nameFieldStringValue = "\(safeSlug)-Security-Audit-Report.pdf"
+                let suffix = client ? (final ? "Client-Security-Review" : "Client-Security-Review-Draft") : "Security-Audit-Report"
+                panel.nameFieldStringValue = "\(safeSlug)-\(suffix).pdf"
                 panel.canCreateDirectories = true
                 return panel.runModal() == .OK ? panel.url : nil
             }
@@ -6364,6 +6380,21 @@ struct MainContentView: View {
                 let findings = cr?["findings"] as? [[String: Any]] ?? []
 
                 var seenKeys = Set<String>()
+                rendered.append(data)
+            }
+            let pdfData: Data
+            if client {
+                let combined = PDFDocument()
+                for data in rendered {
+                    guard let doc = PDFDocument(data: data), doc.pageCount == 1, let page = doc.page(at: 0) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    combined.insert(page, at: combined.pageCount)
+                }
+                guard let data = combined.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
+                pdfData = data
+            } else {
+                pdfData = rendered[0]
                 var highItems: [[String: Any]] = []
                 for item in actionItems + findings {
                     if (item["suppressed"] as? Bool) == true { continue }

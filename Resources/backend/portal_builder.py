@@ -9014,6 +9014,7 @@ def build_portal_html(data, is_shareable=False):
                 </select>
                 <button type="button" id="copy-slack-digest-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? '💬 Copy Slack Summary' : '💬 Slack共有サマリー'}</button>
                 <button type="button" id="export-sbom-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? '📦 Export SBOM (CycloneDX)' : '📦 SBOM エクスポート'}</button>
+                <button type="button" id="export-client-pdf-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? 'Client report kit (01 + 02)' : '顧客向け報告書キット（01＋02）'}</button>
                 <button type="button" id="export-pdf-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? '📄 Export PDF Report' : '📄 監査報告書を PDF 出力'}</button>
               </div>
             </div>
@@ -9585,6 +9586,88 @@ def build_portal_html(data, is_shareable=False):
           }
         });
       }
+      const clientPdfBtn = view.querySelector('#export-client-pdf-btn');
+      if (clientPdfBtn) clientPdfBtn.addEventListener('click', async () => {
+        try { await openClientReportBuilder(repo); }
+        catch (error) { showToast(String(error.message || error), 'error'); }
+      });
+      const openClientReportBuilder = async (selectedRepo) => {
+        const en = currentLang === 'en';
+        const t = (ja, english) => en ? english : ja;
+        const repoKey = selectedRepo.id || selectedRepo.repo || selectedRepo.repo_slug || '';
+        const response = await fetch(`/api/report/client-draft?repo=${encodeURIComponent(repoKey)}`);
+        const responseData = await response.json();
+        if (!response.ok || !responseData.draft) throw new Error(responseData.error || t('報告書下書きを読み込めません。', 'Could not load report draft.'));
+        let draft = responseData.draft;
+        const overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.74);display:flex;align-items:center;justify-content:center;padding:18px;';
+        const modal = document.createElement('section');
+        modal.setAttribute('role','dialog'); modal.setAttribute('aria-modal','true');
+        modal.style.cssText = 'width:min(1040px,96vw);max-height:92vh;overflow:auto;border:1px solid var(--workspace-border);border-radius:14px;background:var(--workspace-surface);color:var(--workspace-text);box-shadow:0 24px 90px rgba(0,0,0,.35);padding:22px;font:14px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;';
+        overlay.append(modal);
+        const style = document.createElement('style');
+        style.textContent = '.cr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}.cr-field{display:flex;flex-direction:column;gap:5px}.cr-field input,.cr-field textarea,.cr-field select{background:#222831;color:#f1f4f7;border:1px solid #485361;border-radius:7px;padding:9px;font:inherit;min-width:0}.cr-field textarea{min-height:72px;resize:vertical}.cr-section{border-top:1px solid #39434f;padding-top:13px;margin-top:15px}.cr-note{color:#bac3ce;font-size:12px}.cr-counts{display:flex;flex-wrap:wrap;gap:7px;margin:9px 0}.cr-chip{border:1px solid #485361;border-radius:999px;padding:3px 9px;font-size:12px}.cr-card{border:1px solid #39434f;border-radius:9px;margin:8px 0;padding:10px}.cr-card summary{cursor:pointer;font-weight:650}.cr-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.cr-actions{position:sticky;bottom:-22px;background:#181c22;display:flex;justify-content:flex-end;gap:8px;padding:13px 0 2px;border-top:1px solid #39434f;margin-top:14px}.cr-actions button,.cr-close{background:#29323c;color:#f5f6f8;border:1px solid #596777;border-radius:8px;padding:8px 12px;cursor:pointer}.cr-actions button.primary{background:#315e64;border-color:#5d9297}.cr-actions button:disabled{opacity:.5;cursor:wait}@media(max-width:700px){.cr-grid,.cr-checks{grid-template-columns:1fr}}';
+        style.textContent += '.cr-field input,.cr-field textarea,.cr-field select{background:var(--workspace-background);color:var(--workspace-text);border-color:var(--workspace-border)}.cr-section,.cr-chip,.cr-card,.cr-actions{border-color:var(--workspace-border)}.cr-card{background:var(--workspace-background)}.cr-note{color:var(--workspace-muted)}.cr-actions{background:var(--workspace-surface)}.cr-actions button,.cr-close{background:var(--workspace-raised);color:var(--workspace-text);border-color:var(--workspace-border)}.cr-actions button.primary{background:var(--workspace-action);color:var(--workspace-on-action);border-color:var(--workspace-action)}';
+        modal.append(style);
+        const header = document.createElement('div'); header.style.cssText='display:flex;justify-content:space-between;gap:12px;align-items:flex-start';
+        const title = document.createElement('div');
+        const kicker = document.createElement('div'); kicker.style.cssText='color:#9abfc0;font-weight:700;font-size:11px;letter-spacing:.08em'; kicker.textContent='01 + 02 · '+t('初回レビュー','INITIAL REVIEW');
+        const h = document.createElement('h2'); h.style.margin='4px 0 0'; h.textContent=t('顧客向け監査報告書','Client security review'); title.append(kicker,h);
+        const close = document.createElement('button'); close.className='cr-close'; close.type='button'; close.textContent='×'; close.setAttribute('aria-label',t('閉じる','Close'));
+        header.append(title,close); modal.append(header);
+        const note = document.createElement('p'); note.className='cr-note'; note.textContent=t('SHAは固定されています。新しい下書きの候補は未評価で始まり、保存済みの判定は再開時に復元されます。内部優先度と顧客向け重要度は別々に確認してください。下書きはこのMacに保存され、外部送信しません。','The SHA is pinned. New drafts start with unreviewed candidates; saved decisions are restored. Review internal priority and customer severity separately. Drafts stay on this Mac and are not sent externally.'); modal.append(note);
+        const pinned = document.createElement('div'); pinned.className='cr-section'; const pinTitle=document.createElement('b'); pinTitle.textContent=t('対象コミット','Audited commit'); pinned.append(pinTitle);
+        const pinValue=document.createElement('p'); pinValue.style.cssText='margin:4px 0;overflow-wrap:anywhere'; pinValue.textContent=`${draft.repo} · ${draft.audit_sha}`; pinned.append(pinValue); modal.append(pinned);
+        const reportIdentity=document.createElement('p');reportIdentity.className='cr-note';reportIdentity.textContent=`${t('レポートID','Report ID')}: ${draft.id}`;pinned.append(reportIdentity);
+        const content=document.createElement('div'); modal.append(content);
+        const reportFieldLimits={client_name:160,document_id:80,version:24,recipient:160,handling_classification:80,review_period:80,author:100,reviewer:100,executive_conclusion:2400,scope:1600,methods:1000,limitations:1600};
+        const addField=(parent,label,key,value,multiline=false,options=null)=>{
+          const wrap=document.createElement('label'); wrap.className='cr-field'; const caption=document.createElement('span'); caption.textContent=label; wrap.append(caption);
+          let input;
+          if(options){input=document.createElement('select');for(const [v,l] of options){const o=document.createElement('option');o.value=v;o.textContent=l;input.append(o);}input.value=value||options[0][0];}
+          else if(multiline){input=document.createElement('textarea');input.value=value||'';}
+          else{input=document.createElement('input');input.value=value||'';}
+          input.dataset.reportField=key;if(!options)input.maxLength=reportFieldLimits[key]||2400;wrap.append(input);parent.append(wrap);return input;
+        };
+        const section=(label)=>{const box=document.createElement('div');box.className='cr-section';const h3=document.createElement('h3');h3.style.margin='0 0 9px';h3.textContent=label;box.append(h3);content.append(box);return box;};
+        const meta=section(t('文書情報・結論・範囲','Document details, conclusion, and scope'));const metaGrid=document.createElement('div');metaGrid.className='cr-grid';meta.append(metaGrid);
+        const metaFields=[
+          ['client_name',t('顧客名','Client name'),false],['document_id',t('文書ID','Document ID'),false],['version',t('版','Version'),false],['recipient',t('提出先・担当部門','Recipient / department'),false],
+          ['handling_classification',t('取扱区分','Handling classification'),false],['review_period',t('確認期間・作成日','Review period / date'),false],
+          ['author',t('作成者','Author'),false],['reviewer',t('確認者','Reviewer'),false],['executive_conclusion',t('結論と先に決めること','Conclusion and decisions'),true],
+          ['scope',t('対象範囲','Scope'),true],['methods',t('確認資料・方法','Materials / methods'),true],['limitations',t('対象外・制約','Out of scope / limitations'),true],
+        ];
+        for(const [key,label,multi] of metaFields)addField(metaGrid,label,key,draft[key],multi);
+        const findingSection=section(t('02 技術明細：候補の判定と対応計画','02 Technical findings: review and remediation plan'));
+        const countBar=document.createElement('div');countBar.className='cr-counts';findingSection.append(countBar);
+        const statusOptions=[['pending',t('未評価','Not reviewed')],['confirmed',t('確認済み','Verified')],['needs_review',t('要確認','Needs review')],['not_applicable',t('非該当','Not applicable')],['out_of_scope',t('対象外','Out of scope')]];
+        const severityOptions=[['unset',t('未設定','Not set')],['critical',t('重大','Critical')],['high',t('高','High')],['medium',t('中','Medium')],['low',t('低','Low')],['informational',t('情報','Informational')]];
+        for(const item of draft.findings||[]){
+          const card=document.createElement('details');card.className='cr-card';const summary=document.createElement('summary');summary.textContent=`${item.finding_id} · ${item.machine_priority} · ${item.title}`;card.append(summary);
+          const loc=document.createElement('p');loc.className='cr-note';loc.textContent=`${t('相対位置','Relative location')}: ${item.location||t('非掲載','omitted')} · ${item.advisory||''}`;card.append(loc);
+          const grid=document.createElement('div');grid.className='cr-grid';card.append(grid);
+          const findingFieldLimits={customer_severity:24,review_status:24,evidence_id:80,impact:1600,remediation:1600,completion_criteria:1200,owner:120,due_date:32,decision_reason:1000};
+          const addFindingField=(label,key,multi=false,opts=null)=>{const wrap=document.createElement('label');wrap.className='cr-field';const caption=document.createElement('span');caption.textContent=label;wrap.append(caption);let input;if(opts){input=document.createElement('select');for(const [v,l] of opts){const o=document.createElement('option');o.value=v;o.textContent=l;input.append(o);}input.value=item[key]||opts[0][0];}else if(multi){input=document.createElement('textarea');input.value=item[key]||'';}else{input=document.createElement('input');input.value=item[key]||'';}if(!opts)input.maxLength=findingFieldLimits[key]||1600;input.dataset.findingId=item.finding_id;input.dataset.findingField=key;wrap.append(input);grid.append(wrap);};
+          addFindingField(t('人による判定','Human decision'),'review_status',false,statusOptions);addFindingField(t('顧客向け重要度','Customer severity'),'customer_severity',false,severityOptions);
+          addFindingField(t('根拠ID','Evidence ID'),'evidence_id');addFindingField(t('担当','Owner'),'owner');addFindingField(t('期限（YYYY-MM-DD）','Due date (YYYY-MM-DD)'),'due_date');
+          addFindingField(t('想定される影響','Potential impact'),'impact',true);addFindingField(t('修正提案','Remediation'),'remediation',true);addFindingField(t('完了条件','Completion criteria'),'completion_criteria',true);addFindingField(t('要確認・非該当・対象外の理由','Reason for pending / excluded decision'),'decision_reason',true);
+          findingSection.append(card);
+        }
+        if(!(draft.findings||[]).length){const empty=document.createElement('p');empty.textContent=t('保存済みの検出候補はありません。ゼロ件は安全性の保証を意味しません。','No saved candidates. Zero findings does not establish safety.');findingSection.append(empty);}
+        const checks=section(t('提出前チェック','Pre-delivery checks'));const checkGrid=document.createElement('div');checkGrid.className='cr-checks';checks.append(checkGrid);
+        const checkLabels=[['scope_confirmed',t('リポジトリと完全SHAを確認','Repository and full SHA confirmed')],['counts_checked',t('候補数・判定数・明細IDを照合','Candidate counts and finding IDs reconciled')],['no_sensitive_data',t('秘密値・生ログ・内部URLがないことを確認','No secrets, raw logs, or internal URLs')],['delivery_route_confirmed',t('取扱区分と合意済みの提出経路を確認','Handling and agreed delivery route confirmed')]];
+        for(const [key,label] of checkLabels){const wrap=document.createElement('label');wrap.style.cssText='display:flex;gap:8px;align-items:flex-start';const input=document.createElement('input');input.type='checkbox';input.dataset.preflight=key;input.checked=draft.preflight?.[key]===true;const text=document.createElement('span');text.textContent=label;wrap.append(input,text);checkGrid.append(wrap);}
+        const message=document.createElement('p');message.className='cr-note';message.setAttribute('role','status');message.style.minHeight='20px';modal.append(message);
+        const actions=document.createElement('div');actions.className='cr-actions';const saveButton=document.createElement('button');saveButton.type='button';saveButton.textContent=t('下書きを保存','Save draft');
+        const reviewButton=document.createElement('button');reviewButton.type='button';reviewButton.textContent=t('確認用PDF','Review PDF');const finalButton=document.createElement('button');finalButton.type='button';finalButton.className='primary';finalButton.textContent=t('提出版PDF','Delivery PDF');actions.append(saveButton,reviewButton,finalButton);modal.append(actions);document.body.append(overlay);
+        const closeModal=()=>overlay.remove();close.addEventListener('click',closeModal);overlay.addEventListener('click',event=>{if(event.target===overlay)closeModal();});
+        const collect=()=>{for(const input of modal.querySelectorAll('[data-report-field]'))draft[input.dataset.reportField]=input.value;for(const input of modal.querySelectorAll('[data-finding-id]')){const row=(draft.findings||[]).find(item=>item.finding_id===input.dataset.findingId);if(row)row[input.dataset.findingField]=input.value;}draft.preflight={};for(const input of modal.querySelectorAll('[data-preflight]'))draft.preflight[input.dataset.preflight]=input.checked;return draft;};
+        const updateCounts=()=>{const counts={pending:0,confirmed:0,needs_review:0,not_applicable:0,out_of_scope:0};for(const input of modal.querySelectorAll('[data-finding-field="review_status"]'))counts[input.value]=(counts[input.value]||0)+1;countBar.replaceChildren();const total=document.createElement('span');total.className='cr-chip';total.textContent=`${t('保存済み候補','Saved candidates')}: ${(draft.findings||[]).length}`;countBar.append(total);for(const [key,label] of statusOptions){const chip=document.createElement('span');chip.className='cr-chip';chip.textContent=`${label}: ${counts[key]||0}`;countBar.append(chip);}};
+        modal.addEventListener('change',event=>{if(event.target.matches('[data-finding-field="review_status"]'))updateCounts();});updateCounts();
+        const saveDraft=async()=>{const payload=collect();saveButton.disabled=true;reviewButton.disabled=true;finalButton.disabled=true;try{const resp=await fetch('/api/report/client-draft',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const data=await resp.json();if(!resp.ok||!data.draft)throw new Error(data.error||t('下書きを保存できません。','Could not save the draft.'));draft=data.draft;message.textContent=t('下書きをこのMacに保存しました。','Draft saved on this Mac.');return true;}finally{saveButton.disabled=false;reviewButton.disabled=false;finalButton.disabled=false;}};
+        const exportPdf=async(final)=>{const printWindow=window.webkit?.messageHandlers?.workspace?null:window.open('','_blank');if(!window.webkit?.messageHandlers?.workspace&&!printWindow){message.textContent=t('印刷画面を開けません。ポップアップを許可してください。','Could not open print view. Allow pop-ups and retry.');return;}try{if(!await saveDraft())return;const resp=await fetch('/api/report/client-pdf-html',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({report_id:draft.id,lang:en?'en':'ja',final})});const data=await resp.json();if(!resp.ok||!data.pages?.length)throw new Error(data.error||t('PDFを生成できません。','Could not generate the PDF.'));if(window.webkit?.messageHandlers?.workspace){window.webkit.messageHandlers.workspace.postMessage({action:'export-client-pdf',repo:repoKey,report_id:draft.id,final});return;}const parser=new DOMParser();const sheets=data.pages.map(html=>parser.parseFromString(html,'text/html'));const target=sheets[0];const css=target.createElement('style');css.textContent='body{width:auto;margin:0}.sheet{padding:36px 50px;width:794px;min-height:1123px;box-sizing:border-box}.sheet:not(:last-child){break-after:page}';target.head.append(css);target.body.replaceChildren();for(const sheet of sheets){const page=target.createElement('section');page.className='sheet';page.innerHTML=sheet.body.innerHTML;target.body.append(page);}printWindow.document.open();printWindow.document.write('<!doctype html>'+target.documentElement.outerHTML);printWindow.document.close();printWindow.focus();printWindow.print();}catch(error){if(printWindow)printWindow.close();message.textContent=String(error.message||error);}};
+        saveButton.addEventListener('click',async()=>{try{await saveDraft();}catch(error){message.textContent=String(error.message||error);}});reviewButton.addEventListener('click',()=>exportPdf(false));finalButton.addEventListener('click',()=>exportPdf(true));modal.addEventListener('keydown',event=>{if(event.key==='Escape')closeModal();});close.focus();
+      };
       const pdfBtn = view.querySelector('#export-pdf-btn');
       if (pdfBtn) {
         pdfBtn.addEventListener('click', async () => {
