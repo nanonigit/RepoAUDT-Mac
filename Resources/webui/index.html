@@ -9016,7 +9016,6 @@ html.native-host {
                 <option value="dateDesc" ${findingSortOrder === 'dateDesc' ? 'selected' : ''}>${en ? 'Newest date first' : '指摘日が新しい順'}</option>
                 <option value="fileAsc" ${findingSortOrder === 'fileAsc' ? 'selected' : ''}>${en ? 'By file path' : 'ファイルパス順'}</option>
                 <option value="titleAsc" ${findingSortOrder === 'titleAsc' ? 'selected' : ''}>${en ? 'By title' : 'タイトル順'}</option>
-                <button type="button" id="export-client-pdf-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? 'Client report kit (01 + 02)' : '顧客向け報告書キット（01＋02）'}</button>
                 <option value="default" ${findingSortOrder === 'default' ? 'selected' : ''}>${en ? 'Original order' : '検出順（元の並び）'}</option>
               </select>
               <div style="display: inline-flex; align-items: center; gap: 4px;">
@@ -9027,6 +9026,7 @@ html.native-host {
                 </select>
                 <button type="button" id="copy-slack-digest-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? '💬 Copy Slack Summary' : '💬 Slack共有サマリー'}</button>
                 <button type="button" id="export-sbom-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? '📦 Export SBOM (CycloneDX)' : '📦 SBOM エクスポート'}</button>
+                <button type="button" id="export-client-pdf-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? 'Client report kit (01 + 02)' : '顧客向け報告書キット（01＋02）'}</button>
                 <button type="button" id="export-pdf-btn" class="table-view-btn" style="font-size: 0.8rem;">${en ? '📄 Export PDF Report' : '📄 監査報告書を PDF 出力'}</button>
               </div>
             </div>
@@ -9588,6 +9588,16 @@ html.native-host {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
+            a.download = `${String(repo.repo_slug || repo.repo || 'repo').replace(/[^a-zA-Z0-9._-]/g, '_')}-sbom.cdx.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+          } catch (err) {
+            console.warn('SBOM export failed:', err);
+          }
+        });
+      }
       const clientPdfBtn = view.querySelector('#export-client-pdf-btn');
       if (clientPdfBtn) clientPdfBtn.addEventListener('click', async () => {
         try { await openClientReportBuilder(repo); }
@@ -9670,16 +9680,6 @@ html.native-host {
         const exportPdf=async(final)=>{const printWindow=window.webkit?.messageHandlers?.workspace?null:window.open('','_blank');if(!window.webkit?.messageHandlers?.workspace&&!printWindow){message.textContent=t('印刷画面を開けません。ポップアップを許可してください。','Could not open print view. Allow pop-ups and retry.');return;}try{if(!await saveDraft())return;const resp=await fetch('/api/report/client-pdf-html',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({report_id:draft.id,lang:en?'en':'ja',final})});const data=await resp.json();if(!resp.ok||!data.pages?.length)throw new Error(data.error||t('PDFを生成できません。','Could not generate the PDF.'));if(window.webkit?.messageHandlers?.workspace){window.webkit.messageHandlers.workspace.postMessage({action:'export-client-pdf',repo:repoKey,report_id:draft.id,final});return;}const parser=new DOMParser();const sheets=data.pages.map(html=>parser.parseFromString(html,'text/html'));const target=sheets[0];const css=target.createElement('style');css.textContent='body{width:auto;margin:0}.sheet{padding:36px 50px;width:794px;min-height:1123px;box-sizing:border-box}.sheet:not(:last-child){break-after:page}';target.head.append(css);target.body.replaceChildren();for(const sheet of sheets){const page=target.createElement('section');page.className='sheet';page.innerHTML=sheet.body.innerHTML;target.body.append(page);}printWindow.document.open();printWindow.document.write('<!doctype html>'+target.documentElement.outerHTML);printWindow.document.close();printWindow.focus();printWindow.print();}catch(error){if(printWindow)printWindow.close();message.textContent=String(error.message||error);}};
         saveButton.addEventListener('click',async()=>{try{await saveDraft();}catch(error){message.textContent=String(error.message||error);}});reviewButton.addEventListener('click',()=>exportPdf(false));finalButton.addEventListener('click',()=>exportPdf(true));modal.addEventListener('keydown',event=>{if(event.key==='Escape')closeModal();});close.focus();
       };
-            a.download = `${String(repo.repo_slug || repo.repo || 'repo').replace(/[^a-zA-Z0-9._-]/g, '_')}-sbom.cdx.json`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(url);
-          } catch (err) {
-            console.warn('SBOM export failed:', err);
-          }
-        });
-      }
       const pdfBtn = view.querySelector('#export-pdf-btn');
       if (pdfBtn) {
         pdfBtn.addEventListener('click', async () => {

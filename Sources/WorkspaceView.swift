@@ -270,6 +270,7 @@ struct MainContentView: View {
     @State private var repoAuditRescanning = false
     @State private var expandedRepoAuditGroups: Set<String> = []
     @State private var expandedRepoAuditItemIDs: Set<String> = []
+    @State private var detailedAuditRepositoryID: String?
     @State private var repoAuditReturnToDashboard = false
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
     @State private var monitorChecking = false
@@ -366,7 +367,10 @@ struct MainContentView: View {
         return coordinator.repositories.first(where: { $0.id == id })
     }
     private var nativePage: Bool {
-        [.dashboard, .audit, .ai, .mcp, .system].contains(page)
+        if page == .audit, let id = selectedRepositoryID, detailedAuditRepositoryID == id {
+            return false
+        }
+        return [.dashboard, .audit, .ai, .mcp, .system].contains(page)
     }
     private var english: Bool { language == "en" }
     private var page: WorkspacePage { coordinator.page }
@@ -661,7 +665,7 @@ struct MainContentView: View {
                     loadingView
                 } else if page == .dashboard {
                     dashboard
-                } else if page == .audit {
+                } else if page == .audit && nativePage {
                     if let repo = selectedRepository {
                         nativeRepositoryAuditView(repo)
                     } else {
@@ -704,7 +708,25 @@ struct MainContentView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if page == .audit && hasSelectedRepository {
+                    if page == .audit, let repo = selectedRepository {
+                        let showingDetails = detailedAuditRepositoryID == repo.id
+                        Button {
+                            if showingDetails {
+                                detailedAuditRepositoryID = nil
+                            } else {
+                                coordinator.send("repository", value: repo.id)
+                                coordinator.send("page", value: WorkspacePage.audit.command)
+                                detailedAuditRepositoryID = repo.id
+                            }
+                        } label: {
+                            Label(
+                                showingDetails
+                                    ? (english ? "Audit summary" : "監査サマリー")
+                                    : (english ? "Evidence & reports" : "根拠・報告書"),
+                                systemImage: showingDetails ? "list.bullet.rectangle" : "doc.text.magnifyingglass"
+                            )
+                        }
+                        .disabled(!coordinator.ready)
                         Button {
                             selection = [WorkspacePage.audit.rawValue]
                         } label: {
@@ -734,6 +756,7 @@ struct MainContentView: View {
         }
         .tint(SemanticColors.role("action"))
         .onChange(of: selection) { oldValue, newValue in
+            detailedAuditRepositoryID = nil
             let added = newValue.subtracting(oldValue)
             if let pageTag = added.first(where: { WorkspacePage(rawValue: $0) != nil }),
                let next = WorkspacePage(rawValue: pageTag) {
