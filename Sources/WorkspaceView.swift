@@ -6311,6 +6311,21 @@ struct MainContentView: View {
                         PdfWebViewRenderer().render(html: html) { continuation.resume(with: $0) }
                     }
                 }
+                rendered.append(data)
+            }
+            let pdfData: Data
+            if client {
+                let combined = PDFDocument()
+                for data in rendered {
+                    guard let doc = PDFDocument(data: data), doc.pageCount == 1, let page = doc.page(at: 0) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    combined.insert(page, at: combined.pageCount)
+                }
+                guard let data = combined.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
+                pdfData = data
+            } else {
+                pdfData = rendered[0]
             }
 
             let saveURL: URL? = await MainActor.run {
@@ -6380,21 +6395,6 @@ struct MainContentView: View {
                 let findings = cr?["findings"] as? [[String: Any]] ?? []
 
                 var seenKeys = Set<String>()
-                rendered.append(data)
-            }
-            let pdfData: Data
-            if client {
-                let combined = PDFDocument()
-                for data in rendered {
-                    guard let doc = PDFDocument(data: data), doc.pageCount == 1, let page = doc.page(at: 0) else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    combined.insert(page, at: combined.pageCount)
-                }
-                guard let data = combined.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
-                pdfData = data
-            } else {
-                pdfData = rendered[0]
                 var highItems: [[String: Any]] = []
                 for item in actionItems + findings {
                     if (item["suppressed"] as? Bool) == true { continue }
