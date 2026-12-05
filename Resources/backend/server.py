@@ -1644,6 +1644,17 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
         try:
             parsed = urllib.parse.urlparse(origin)
             _ = parsed.port
+        except ValueError:
+            return None
+        if (
+            parsed.scheme in ("http", "https")
+            and parsed.hostname in ("127.0.0.1", "localhost")
+            and not parsed.username
+            and not parsed.password
+        ):
+            return origin
+        return None
+
     def _is_client_report_origin(self) -> bool:
         origin = self.headers.get("Origin")
         if not origin:
@@ -1662,17 +1673,6 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             and parsed.netloc.casefold() == self.headers.get("Host", "").casefold()
         )
 
-        except ValueError:
-            return None
-        if (
-            parsed.scheme in ("http", "https")
-            and parsed.hostname in ("127.0.0.1", "localhost")
-            and not parsed.username
-            and not parsed.password
-        ):
-            return origin
-        return None
-
     def _send_json(self, status_code: int, payload: Dict[str, Any]) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status_code)
@@ -1689,11 +1689,6 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
         self.send_response(200)
         allowed_origin = self._get_allowed_origin()
         if allowed_origin:
-        if (urllib.parse.urlparse(self.path).path in {
-                "/api/report/client-draft", "/api/report/client-pdf-html"
-            } and not self._is_client_report_origin()):
-            self._send_json(403, {"error": "Client report data is available only to the local app origin."})
-            return
             self.send_header("Access-Control-Allow-Origin", allowed_origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -1704,6 +1699,11 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and not self._get_allowed_origin():
             self._send_json(403, {"error": "Cross-Origin request forbidden"})
+            return
+        if (urllib.parse.urlparse(self.path).path in {
+                "/api/report/client-draft", "/api/report/client-pdf-html"
+            } and not self._is_client_report_origin()):
+            self._send_json(403, {"error": "Client report data is available only to the local app origin."})
             return
 
         if self.path == "/favicon.ico":
@@ -1837,6 +1837,35 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 sbom_payload = security_audit_engine.generate_cyclonedx_sbom(matched)
             self._send_json(200, sbom_payload)
             return
+        if urllib.parse.urlparse(self.path).path == "/api/report/client-draft":
+            from client_audit_report import get_client_report_draft
+            args = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            repo = (args.get("repo") or [""])[0]
+            try:
+                draft = get_client_report_draft(
+                    analyzer.load_saved_analyses().get("diagrams", []), repo, _data_dir_path(),
+                )
+            except ValueError as exc:
+                self._send_json(404, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(200, {"ok": True, "draft": draft})
+            return
+        if urllib.parse.urlparse(self.path).path == "/api/report/client-pdf-html":
+            from client_audit_report import build_client_report_pages, select_diagram
+            args = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            lang = "en" if args.get("lang", ["ja"])[0] == "en" else "ja"
+            repo = args.get("repo", [""])[0]
+            matched = select_diagram(analyzer.load_saved_analyses().get("diagrams", []), repo)
+            if matched is None:
+                self._send_json(404, {"error": "Select exactly one saved repository." if lang == "en" else "保存済みのリポジトリを1件選んでください。"})
+                return
+            try:
+                pages = build_client_report_pages(matched, lang=lang)
+            except ValueError as exc:
+                self._send_json(422, {"error": str(exc)})
+                return
+            self._send_json(200, {"ok": True, "pages": pages, "lang": lang})
+            return
         if self.path.startswith("/api/report/pdf-html"):
             parsed_url = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed_url.query)
@@ -1874,35 +1903,6 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 matched = mcp_server._find_diagram(diagrams, repo_q)
                 diagrams = [matched] if matched else []
             import triage_engine
-        if urllib.parse.urlparse(self.path).path == "/api/report/client-draft":
-            from client_audit_report import get_client_report_draft
-            args = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            repo = (args.get("repo") or [""])[0]
-            try:
-                draft = get_client_report_draft(
-                    analyzer.load_saved_analyses().get("diagrams", []), repo, _data_dir_path(),
-                )
-            except ValueError as exc:
-                self._send_json(404, {"ok": False, "error": str(exc)})
-                return
-            self._send_json(200, {"ok": True, "draft": draft})
-            return
-        if urllib.parse.urlparse(self.path).path == "/api/report/client-pdf-html":
-            from client_audit_report import build_client_report_pages, select_diagram
-            args = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            lang = "en" if args.get("lang", ["ja"])[0] == "en" else "ja"
-            repo = args.get("repo", [""])[0]
-            matched = select_diagram(analyzer.load_saved_analyses().get("diagrams", []), repo)
-            if matched is None:
-                self._send_json(404, {"error": "Select exactly one saved repository." if lang == "en" else "保存済みのリポジトリを1件選んでください。"})
-                return
-            try:
-                pages = build_client_report_pages(matched, lang=lang)
-            except ValueError as exc:
-                self._send_json(422, {"error": str(exc)})
-                return
-            self._send_json(200, {"ok": True, "pages": pages, "lang": lang})
-            return
             digest = triage_engine.build_slack_digest(diagrams, lang=lang)
             self._send_json(200, {"ok": True, "markdown": digest, "lang": lang})
             return
@@ -1940,6 +1940,11 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
         if origin and not self._get_allowed_origin():
             self._send_json(403, {"error": "Cross-Origin request forbidden"})
             return
+        if (urllib.parse.urlparse(self.path).path in {
+                "/api/report/client-draft", "/api/report/client-pdf-html"
+            } and not self._is_client_report_origin()):
+            self._send_json(403, {"error": "Client report data is available only to the local app origin."})
+            return
         raw_len = self.headers.get("Content-Length", "0")
         try:
             length = int(raw_len)
@@ -1953,6 +1958,40 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(413, {"error": "Request body too large"})
             return
         body_raw = self.rfile.read(length).decode("utf-8", errors="ignore") if length > 0 else "{}"
+
+        if self.path == "/api/report/client-draft":
+            from client_audit_report import report_readiness, save_client_report_draft
+            try:
+                submitted = json.loads(body_raw) if body_raw else {}
+                saved = save_client_report_draft(
+                    analyzer.load_saved_analyses().get("diagrams", []), submitted, _data_dir_path(),
+                )
+                self._send_json(200, {"ok": True, "draft": saved, "readiness": report_readiness(saved)})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(422, {"ok": False, "error": str(exc)})
+            except OSError:
+                self._send_json(500, {"ok": False, "error": "Could not save the local report draft."})
+            return
+
+        if self.path == "/api/report/client-pdf-html":
+            from client_audit_report import _build_review_pages, get_stored_client_report, report_readiness
+            try:
+                submitted = json.loads(body_raw) if body_raw else {}
+                lang = "en" if submitted.get("lang") == "en" else "ja"
+                report = get_stored_client_report(submitted.get("report_id"), _data_dir_path())
+                if report is None:
+                    self._send_json(404, {"ok": False, "error": "Saved report draft not found." if lang == "en" else "保存済みの報告書下書きが見つかりません。"})
+                    return
+                final = submitted.get("final") is True
+                readiness = report_readiness(report, lang=lang)
+                if final and not readiness["ready"]:
+                    self._send_json(422, {"ok": False, "error": "Complete the report checks before exporting the delivery copy." if lang == "en" else "提出版の出力前に、必須項目と提出前チェックを完了してください。", "readiness": readiness})
+                    return
+                pages = _build_review_pages(report, lang=lang, final=final)
+                self._send_json(200, {"ok": True, "pages": pages, "lang": lang, "readiness": readiness, "final": final})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(422, {"ok": False, "error": str(exc)})
+            return
 
         if self.path == "/api/connections/copilot/install":
             try:
@@ -1995,11 +2034,6 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                         rel_path = parts[0]
                         line_no = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 1
                         candidate = (Path(local_dir) / rel_path).resolve()
-        if (urllib.parse.urlparse(self.path).path in {
-                "/api/report/client-draft", "/api/report/client-pdf-html"
-            } and not self._is_client_report_origin()):
-            self._send_json(403, {"error": "Client report data is available only to the local app origin."})
-            return
                         if str(candidate).startswith(str(Path(local_dir).resolve())) and candidate.is_file():
                             lines = candidate.read_text(encoding="utf-8", errors="ignore").splitlines()
                             start = max(0, line_no - 15)
@@ -2014,40 +2048,6 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                             snippet = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", "[REDACTED PRIVATE KEY]", snippet)
                             code_ctx = snippet
                 except Exception as ctx_exc:
-        if self.path == "/api/report/client-draft":
-            from client_audit_report import report_readiness, save_client_report_draft
-            try:
-                submitted = json.loads(body_raw) if body_raw else {}
-                saved = save_client_report_draft(
-                    analyzer.load_saved_analyses().get("diagrams", []), submitted, _data_dir_path(),
-                )
-                self._send_json(200, {"ok": True, "draft": saved, "readiness": report_readiness(saved)})
-            except (ValueError, json.JSONDecodeError) as exc:
-                self._send_json(422, {"ok": False, "error": str(exc)})
-            except OSError:
-                self._send_json(500, {"ok": False, "error": "Could not save the local report draft."})
-            return
-
-        if self.path == "/api/report/client-pdf-html":
-            from client_audit_report import _build_review_pages, get_stored_client_report, report_readiness
-            try:
-                submitted = json.loads(body_raw) if body_raw else {}
-                lang = "en" if submitted.get("lang") == "en" else "ja"
-                report = get_stored_client_report(submitted.get("report_id"), _data_dir_path())
-                if report is None:
-                    self._send_json(404, {"ok": False, "error": "Saved report draft not found." if lang == "en" else "保存済みの報告書下書きが見つかりません。"})
-                    return
-                final = submitted.get("final") is True
-                readiness = report_readiness(report, lang=lang)
-                if final and not readiness["ready"]:
-                    self._send_json(422, {"ok": False, "error": "Complete the report checks before exporting the delivery copy." if lang == "en" else "提出版の出力前に、必須項目と提出前チェックを完了してください。", "readiness": readiness})
-                    return
-                pages = _build_review_pages(report, lang=lang, final=final)
-                self._send_json(200, {"ok": True, "pages": pages, "lang": lang, "readiness": readiness, "final": final})
-            except (ValueError, json.JSONDecodeError) as exc:
-                self._send_json(422, {"ok": False, "error": str(exc)})
-            return
-
                     code_ctx_error = str(ctx_exc)[:160]
                 res = security_audit_engine.cross_check_finding(
                     repo_name or "Repository",
