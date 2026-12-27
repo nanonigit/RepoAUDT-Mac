@@ -641,15 +641,25 @@ def portfolio_chat_answer(payload, state):
             if key in seen_local:
                 continue
             seen_local.add(key)
+            from finding_verification import redact_secret_values
+
             collected.append(
                 {
                     "tier": t,
+                    "original_priority": str(it.get("original_priority") or t),
+                    "verification_status": str(it.get("verification_status") or "unverified"),
+                    "reachability_status": str(it.get("reachability_status") or "not_verified_static_only"),
+                    "remediation_queue": str(it.get("remediation_queue") or ""),
+                    "verification_evidence": [
+                        redact_secret_values(e) for e in (it.get("verification_evidence") or [])
+                    ][:6],
+                    "next_verification_step": redact_secret_values(it.get("next_verification_step") or "")[:200],
                     "repo": repo_name,
-                    "title": title,
+                    "title": redact_secret_values(title),
                     "file": file_loc,
-                    "priority_reason": str(it.get("priority_reason") or "")[:160],
-                    "desc": str(it.get("desc") or it.get("comment") or "")[:320],
-                    "fix_cmd": str(it.get("fix_cmd") or "")[:160],
+                    "priority_reason": redact_secret_values(it.get("priority_reason") or "")[:160],
+                    "desc": redact_secret_values(it.get("desc") or it.get("comment") or "")[:320],
+                    "fix_cmd": redact_secret_values(it.get("fix_cmd") or "")[:160],
                 }
             )
     collected.sort(key=lambda x: (tier_rank.get(x["tier"], 9), x["repo"], x["file"], x["title"]))

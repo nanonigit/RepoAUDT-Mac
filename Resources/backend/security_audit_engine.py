@@ -483,6 +483,13 @@ def enrich_advisories_with_epss(advisories: List[Dict[str, Any]]) -> List[Dict[s
     except Exception as exc:
         print(f"Notice: EPSS enrichment skipped/failed: {exc}", file=sys.stderr)
 
+    try:
+        import exploit_intel
+
+        exploit_intel.annotate_advisories(advisories)
+    except Exception as exc:
+        print(f"Notice: public exploit enrichment skipped/failed: {exc}", file=sys.stderr)
+
     return advisories
 
 
@@ -1155,8 +1162,11 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
                         break
 
     # =========================================================================
-    # 2. Node.js / TypeScript / npm Audit (package.json)
+    # 2. Node.js / TypeScript / npm Audit (prefer lockfile resolved versions over package.json minimums)
     # =========================================================================
+    from finding_verification import resolve_repo_npm_lockfiles, verify_dependency_finding
+
+    npm_lock_info = resolve_repo_npm_lockfiles(repo_dir)
     pkg_json = repo_dir / "package.json"
     if pkg_json.exists():
         try:
@@ -1164,29 +1174,33 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
             engines = pdata.get("engines") or {}
             if engines.get("node"):
                 runtime_info["node"] = str(engines["node"])
-
-            all_deps = {}
-            all_deps.update(pdata.get("dependencies") or {})
-            all_deps.update(pdata.get("devDependencies") or {})
-            for k, v in all_deps.items():
-                osv_query_list.append(("npm", k, str(v)))
         except Exception as exc:
             print(f"Warning: failed to parse package.json: {exc}", file=sys.stderr)
 
-    pkg_lock = repo_dir / "package-lock.json"
-    if pkg_lock.exists():
-        try:
-            ldata = json.loads(pkg_lock.read_text(encoding="utf-8", errors="ignore"))
-            packages_obj = ldata.get("packages") or {}
-            for pkg_path, meta in list(packages_obj.items())[:60]:
-                if not pkg_path or not isinstance(meta, dict):
-                    continue
-                ver = str(meta.get("version") or "").strip()
-                name = pkg_path.split("node_modules/")[-1] if "node_modules/" in pkg_path else pkg_path
-                if name and ver:
-                    osv_query_list.append(("npm", name, ver))
-        except Exception:
-            pass
+    lock_versions_map = npm_lock_info.get("lock_versions") or {}
+    manifest_specs_map = npm_lock_info.get("manifest_specs") or {}
+    seen_npm_queries: set[Tuple[str, str]] = set()
+    # 2a. Prioritize direct manifest dependencies using their ACTUAL lockfile resolved version(s)
+    for pkg_name, meta in manifest_specs_map.items():
+        resolved_vers = lock_versions_map.get(pkg_name) or []
+        if resolved_vers:
+            for rv in resolved_vers:
+                if (pkg_name, rv) not in seen_npm_queries:
+                    seen_npm_queries.add((pkg_name, rv))
+                    osv_query_list.append(("npm", pkg_name, rv))
+        else:
+            spec = str(meta.get("spec") or "")
+            if spec and (pkg_name, spec) not in seen_npm_queries:
+                seen_npm_queries.add((pkg_name, spec))
+                osv_query_list.append(("npm", pkg_name, spec))
+    # 2b. Include additional transitive lockfile packages up to batch capacity
+    for pkg_name, vers in lock_versions_map.items():
+        if len(seen_npm_queries) >= 80:
+            break
+        for rv in vers:
+            if (pkg_name, rv) not in seen_npm_queries:
+                seen_npm_queries.add((pkg_name, rv))
+                osv_query_list.append(("npm", pkg_name, rv))
 
     # =========================================================================
     # 3. Python / Go / Rust OSV Queue & Python AST Security Visitor
@@ -1223,6 +1237,23 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
     # =========================================================================
     if skills_cfg.get("osv_mcp", True) and osv_query_list:
         osv_advisories = query_osv_batch(osv_query_list)
+        lockfile_rel = str(npm_lock_info.get("lockfile_path") or "")
+        for adv in osv_advisories:
+            if not isinstance(adv, dict):
+                continue
+            pkg_n = str(adv.get("package_name") or "").strip()
+            if str(adv.get("ecosystem") or "").lower() == "npm" and pkg_n:
+                ms = manifest_specs_map.get(pkg_n) or {}
+                if ms.get("dep_scope") and not adv.get("dep_scope"):
+                    adv["dep_scope"] = ms["dep_scope"]
+                ver_meta = verify_dependency_finding(
+                    adv,
+                    lockfile_path=lockfile_rel,
+                    lock_versions=lock_versions_map.get(pkg_n) or [],
+                    manifest_spec=str(ms.get("spec") or ""),
+                    repo_dir=repo_dir,
+                )
+                adv.update(ver_meta)
         security_advisories.extend(osv_advisories)
 
     # =========================================================================
@@ -1296,7 +1327,14 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
         "ckv_aws_28": "avd-aws-0024",   # DynamoDB PITR
         "ckv_aws_51": "avd-aws-0031",   # ECR mutable image tags
         "ckv_aws_68": "avd-aws-0011",   # CloudFront WAF
+        "ckv2_aws_47": "avd-aws-0011",  # CloudFront WAF (Log4j AMR)
+        "ckv_aws_86": "avd-aws-0010",   # CloudFront access logging
         "ckv_aws_2": "avd-aws-0054",    # ALB plain HTTP
+        "ckv_aws_131": "avd-aws-0053",  # ALB drop invalid headers
+        "ckv_aws_130": "avd-aws-0164",  # Subnet map_public_ip_on_launch
+        "ckv_aws_382": "avd-aws-0104",  # SG unrestricted egress
+        "ckv_aws_23": "avd-aws-0099",   # SG rule description
+        "ckv_aws_158": "avd-aws-0017",  # CloudWatch Log Group KMS encryption
         "ckv_aws_136": "avd-aws-0033",  # ECR KMS encryption
         "ckv_aws_119": "avd-aws-0025",  # DynamoDB CMK encryption
         "ckv_aws_53": "avd-aws-0086",   # S3 public access block
@@ -1308,8 +1346,9 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
         "ckv_aws_56": "avd-aws-0093",   # S3 restrict public buckets
         "ckv_aws_20": "avd-aws-0094",   # S3 public read ACL
     }
+    combined_sast = secret_findings + runtime_findings + source_findings + ext_sast_findings + extended_findings + sast_findings
     trivy_iac_locs: Dict[Tuple[str, str], List[int]] = {}
-    for item in ext_sast_findings:
+    for item in combined_sast:
         if str(item.get("scanner") or "").lower() != "trivy":
             continue
         rid = str(item.get("rule_id") or "").lower()
@@ -1317,9 +1356,13 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
         if ":" in loc:
             fp, ln_s = loc.rsplit(":", 1)
             if ln_s.isdigit():
-                trivy_iac_locs.setdefault((fp.lstrip("./"), rid), []).append(int(ln_s))
-
-    combined_sast = secret_findings + runtime_findings + source_findings + ext_sast_findings + extended_findings + sast_findings
+                norm_fp = fp.lstrip("./")
+                ln_val = int(ln_s)
+                trivy_iac_locs.setdefault((norm_fp, rid), []).append(ln_val)
+                if not rid.startswith("avd-"):
+                    trivy_iac_locs.setdefault((norm_fp, f"avd-{rid}"), []).append(ln_val)
+                else:
+                    trivy_iac_locs.setdefault((norm_fp, rid.removeprefix("avd-")), []).append(ln_val)
     # Collect workflow files already flagged for P1/high template-injection so actionlint's
     # `expression` ("is potentially untrusted") does not double-count the same workflow as P3.
     wf_template_inj_files = set()
@@ -1456,23 +1499,57 @@ def scan_github_actions_workflows(
                 item["diff"] = inj["diff"]
             findings.append(item)
 
+        # Determine whether workflow enforces read-only permissions (no write scopes)
+        has_readonly_perms = bool(re.search(r"(?m)^\s*permissions:\s*\n\s+contents:\s*read\b", content)) and not bool(
+            re.search(r"(?m)^\s*(?:permissions:\s*write-all|[a-z-]+:\s*write)\b", content)
+        )
+
+        # Track whether we are inside an actions/checkout step block
+        in_checkout_step = False
+        checkout_indent = 0
+        checkout_block_lines: List[str] = []
+
         for idx, line in enumerate(lines, start=1):
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
                 continue
+            indent = len(line) - len(line.lstrip(" "))
 
-            # 2. Pwn request: pull_request_target + checkout of PR head
-            if has_pr_target and "github.event.pull_request.head" in stripped and ("ref:" in stripped or "sha" in stripped):
-                findings.append({
-                    "severity": "critical",
-                    "rule_id": "dangerous-triggers",
-                    "title": f"🚨 [GitHub Actions Pwn Request] `pull_request_target` での外部ForkコードCheckout ({wf.name}:{idx})",
-                    "file": f"{rel_path}:{idx} (Target: {tnode})",
-                    "target_node": tnode,
-                    "desc": f"`{rel_path}` は特権トークン・Secretsアクセス権を持つ `pull_request_target` トリガーを使用しながら、{idx}行目で信頼できない外部PRのHEADを直接チェックアウトしています。シークレット漏洩やリポジトリ乗っ取りに直結します。",
-                    "diff": f"- {stripped}\n+ # Avoid checking out untrusted PR head inside pull_request_target",
-                    "fix_cmd": f"sed -n '{max(1, idx-3)},{idx+3}p' {rel_path}",
-                })
+            if re.match(r"^\s*-\s*(?:name:|uses:|run:)", line):
+                in_checkout_step = False
+                checkout_block_lines = []
+            if re.search(r"\buses:\s*actions/checkout@", stripped):
+                in_checkout_step = True
+                checkout_indent = indent
+                checkout_block_lines = lines[idx - 1 : min(len(lines), idx + 12)]
+            elif in_checkout_step and indent <= checkout_indent and not stripped.startswith(("with:", "ref:", "repository:", "path:", "fetch-depth:", "persist-credentials:", "token:")):
+                in_checkout_step = False
+                checkout_block_lines = []
+
+            # 2. Pwn request: pull_request_target + checkout of untrusted PR head inside actions/checkout
+            if (
+                has_pr_target
+                and in_checkout_step
+                and re.match(r"^(?:ref|repository)\s*:", stripped)
+                and "github.event.pull_request.head" in stripped
+            ):
+                block_text = "\n".join(checkout_block_lines)
+                is_isolated_readonly = (
+                    has_readonly_perms
+                    and "persist-credentials: false" in block_text
+                    and bool(re.search(r"\bpath\s*:", block_text))
+                )
+                if not is_isolated_readonly:
+                    findings.append({
+                        "severity": "critical",
+                        "rule_id": "dangerous-triggers",
+                        "title": f"🚨 [GitHub Actions Pwn Request] `pull_request_target` での外部ForkコードCheckout ({wf.name}:{idx})",
+                        "file": f"{rel_path}:{idx} (Target: {tnode})",
+                        "target_node": tnode,
+                        "desc": f"`{rel_path}` は特権トークン・Secretsアクセス権を持つ `pull_request_target` トリガーを使用しながら、{idx}行目で信頼できない外部PRのHEADを直接チェックアウトしています。シークレット漏洩やリポジトリ乗っ取りに直結します。",
+                        "diff": f"- {stripped}\n+ # Avoid checking out untrusted PR head inside pull_request_target",
+                        "fix_cmd": f"sed -n '{max(1, idx-3)},{idx+3}p' {rel_path}",
+                    })
 
             # 3. Over-privileged permissions: write-all
             if re.match(r"^permissions:\s*write-all\b", stripped, re.IGNORECASE):

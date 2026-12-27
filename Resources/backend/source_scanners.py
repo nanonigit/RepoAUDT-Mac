@@ -683,6 +683,7 @@ def parse_semgrep(raw, directory, files, match_component):
         # 1) Filter JSX `style={{...}}` inside `<script type="text/babel">` false positives for `var-in-script-tag` & `unquoted-attribute-var`.
         # 2) Separate real dynamic-HTML XSS (P1/high) from static/i18n/UI-prop (P2/medium) & JSON-LD (P3/low).
         low_check_id = check_id.lower()
+        extra_ver_meta: Dict[str, Any] = {}
         if "var-in-script-tag" in low_check_id or "unquoted-attribute-var" in low_check_id:
             try:
                 src_lines = (directory / relative).read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -702,14 +703,24 @@ def parse_semgrep(raw, directory, files, match_component):
                 src_lines = (directory / relative).read_text(encoding="utf-8", errors="ignore").splitlines()
             except OSError:
                 src_lines = []
-            classified_sev, classified_desc = _classify_react_dangerous_html(relative, src_lines, line)
-            if classified_sev is None:
-                continue
-            norm_sev = classified_sev
-            if classified_desc:
-                desc_text = classified_desc
+            from finding_verification import classify_react_xss_context
 
-        findings.append({
+            xss_ctx = classify_react_xss_context(relative, src_lines, line)
+            if xss_ctx["severity"] is None:
+                continue
+            norm_sev = str(xss_ctx["severity"])
+            if xss_ctx.get("desc"):
+                desc_text = str(xss_ctx["desc"])
+            extra_ver_meta = {
+                "original_priority": xss_ctx["original_priority"],
+                "verification_status": xss_ctx["verification_status"],
+                "verification_evidence": xss_ctx["verification_evidence"],
+                "next_verification_step": xss_ctx["next_verification_step"],
+                "reachability_status": xss_ctx["reachability_status"],
+                "remediation_queue": xss_ctx["remediation_queue"],
+            }
+
+        finding_obj: Dict[str, Any] = {
             "severity": norm_sev,
             "title": f"[semgrep] {short_rule} ({Path(relative).name}:{line})",
             "file": f"{relative}:{line} (Target: {component})",
@@ -718,7 +729,10 @@ def parse_semgrep(raw, directory, files, match_component):
             "official_source": f"https://semgrep.dev/r/{check_id}",
             "scanner": "semgrep",
             "rule_id": check_id,
-        })
+        }
+        if extra_ver_meta:
+            finding_obj.update(extra_ver_meta)
+        findings.append(finding_obj)
     return findings
 
 

@@ -408,6 +408,7 @@ final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate
 struct PortalWebView: NSViewRepresentable {
     let url: URL
     let coordinator: WebViewCoordinator
+    var pageZoom: Double = UIFontScale.defaultScale
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -423,12 +424,18 @@ struct PortalWebView: NSViewRepresentable {
         wv.navigationDelegate = coordinator
         wv.uiDelegate = coordinator
         wv.setValue(false, forKey: "drawsBackground")
+        wv.pageZoom = CGFloat(UIFontScale.clamp(pageZoom))
         coordinator.webView = wv
         wv.load(URLRequest(url: url))
         return wv
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        let targetZoom = CGFloat(UIFontScale.clamp(pageZoom))
+        if abs(nsView.pageZoom - targetZoom) > 0.001 {
+            nsView.pageZoom = targetZoom
+        }
+    }
 }
 
 @MainActor
@@ -470,10 +477,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 @main
 struct RepoAUDTMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @AppStorage(UIFontScale.storageKey) private var uiFontScale: Double = UIFontScale.defaultScale
 
     var body: some Scene {
         WindowGroup("RepoAUDT Mac") {
             MainContentView(coordinator: appDelegate.coordinator)
+                .applyAppFontScale(uiFontScale)
                 .frame(minWidth: 900, minHeight: 620)
         }
         .windowToolbarStyle(.unifiedCompact)
@@ -505,6 +514,27 @@ struct RepoAUDTMacApp: App {
                     appDelegate.coordinator.webView?.evaluateJavaScript("openHealthModal()", completionHandler: nil)
                 }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .toolbar) {
+                let isEn = appDelegate.coordinator.language == "en"
+                Divider()
+                Button(isEn ? "Increase Text Size" : "文字を大きく") {
+                    UIFontScale.zoomIn()
+                }
+                .keyboardShortcut("+", modifiers: [.command])
+                .disabled(UIFontScale.clamp(uiFontScale) >= UIFontScale.maxScale)
+
+                Button(isEn ? "Decrease Text Size" : "文字を小さく") {
+                    UIFontScale.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: [.command])
+                .disabled(UIFontScale.clamp(uiFontScale) <= UIFontScale.minScale)
+
+                Button(isEn ? "Reset Text Size" : "標準サイズに戻す") {
+                    UIFontScale.reset()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
+                .disabled(UIFontScale.isSelected(uiFontScale, preset: UIFontScale.defaultScale))
             }
         }
     }

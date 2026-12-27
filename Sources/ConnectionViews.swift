@@ -391,14 +391,14 @@ struct AIConnectionView: View {
                             : "AI を使わず、7 種の静的スキャナ・OSV・CISA KEV / GHSA 脅威フィードのみで高速に動作します。",
                         systemImage: "checkmark.shield"
                     )
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(SemanticColors.role("successText"))
                 } else {
                 if store.provider == "local" {
                     TextField(english ? "API base URL" : "API ベース URL", text: $store.localURL)
                     Text(english ? "Ollama or LM Studio · OpenAI-compatible endpoint on this Mac." :
                             "Ollama / LM Studio の OpenAI 互換エンドポイントを指定します。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .uiFont(.caption).foregroundStyle(.secondary)
                 }
                 if store.provider == "gemini_cli" {
                     HStack(spacing: 8) {
@@ -440,7 +440,7 @@ struct AIConnectionView: View {
                         return store.model
                     }()
                     Text(english ? "Active model: \(activeModelLabel)" : "現在の設定モデル: \(activeModelLabel)")
-                        .font(.caption.monospaced())
+                        .uiFont(.caption.monospaced())
                         .foregroundStyle(SemanticColors.role("infoText"))
                 } else {
                     TextField(english ? "Model ID" : "モデル ID", text: $store.model)
@@ -469,14 +469,14 @@ struct AIConnectionView: View {
                               ? "Leave the key blank to keep the saved value."
                               : "キーを空欄にすると、保存済みの値を使用します。"))
                 )
-                    .font(.caption).foregroundStyle(.secondary)
+                    .uiFont(.caption).foregroundStyle(.secondary)
                 }
                 let primaryState = store.providerReadiness(for: store.provider, modelOverride: store.model, english: english)
                 HStack(spacing: 6) {
                     Image(systemName: primaryState.ready ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.caption)
+                        .uiFont(.caption)
                     Text(primaryState.label)
-                        .font(.caption.weight(.semibold))
+                        .uiFont(.caption.weight(.semibold))
                 }
                 .foregroundStyle(SemanticColors.role(primaryState.ready ? "successText" : "warningText"))
             } header: {
@@ -523,16 +523,16 @@ struct AIConnectionView: View {
                         }
                     }()
                     Text(english ? "Active second-opinion model: \(secDefault)" : "セカンドオピニオン使用モデル: \(secDefault)")
-                        .font(.caption.monospaced())
+                        .uiFont(.caption.monospaced())
                         .foregroundStyle(SemanticColors.role("infoText"))
                 }
                 if store.secondaryProvider != "none" {
                     let secState = store.providerReadiness(for: store.secondaryProvider, modelOverride: store.secondaryModel, english: english)
                     HStack(spacing: 8) {
                         Image(systemName: secState.ready ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.caption)
+                            .uiFont(.caption)
                         Text(secState.label)
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                         Spacer()
                         Button(english ? "Test Second-Opinion" : "セカンドオピニオンをテスト") {
                             store.testSecondaryAI(english: english)
@@ -548,7 +548,7 @@ struct AIConnectionView: View {
                         ? "Used only when you click Cross-Check on a finding to verify real-code exploitability with two independent models in parallel."
                         : "緊急対応一覧の「AI検証」ボタン押下時のみ、メイン AI と並列でクロスチェックを実行して誤検知・到達可能性を裏取りします（通常スキャンには負荷をかけません）。"
                 )
-                .font(.caption)
+                .uiFont(.caption)
                 .foregroundStyle(.secondary)
             } header: {
                 Text(english ? "Second-Opinion Cross-Check (Optional)" : "セカンドオピニオン AI クロスチェック（任意）")
@@ -577,7 +577,7 @@ struct AIConnectionView: View {
                     }
                     if !store.copilotPythonPath.isEmpty {
                         Text(store.copilotPythonPath)
-                            .font(.caption.monospaced())
+                            .uiFont(.caption.monospaced())
                             .foregroundStyle(.secondary)
                     }
                 } header: {
@@ -608,7 +608,7 @@ struct AIConnectionView: View {
                     }
                     if !store.geminiCliPath.isEmpty {
                         Text(store.geminiCliPath)
-                            .font(.caption.monospaced())
+                            .uiFont(.caption.monospaced())
                             .foregroundStyle(.secondary)
                     }
                     if store.geminiCliInstalled && !store.geminiCliAuthenticated {
@@ -632,7 +632,7 @@ struct AIConnectionView: View {
                         Text(english
                              ? "Click the button above to launch `agy` in Terminal, sign in with Google, then click Re-check Login."
                              : "上のボタンを押すとターミナルが自動で開き `agy` が起動します。Google ログイン完了後に「ログイン状態を再確認」を押してください。")
-                            .font(.caption)
+                            .uiFont(.caption)
                             .foregroundStyle(.secondary)
                     }
                 } header: {
@@ -722,7 +722,7 @@ struct ConnectionFeedback: View {
         if !store.feedback.isEmpty {
             Label(store.feedback, systemImage: store.failed ? "exclamationmark.octagon" : "checkmark.circle")
                 .foregroundStyle(SemanticColors.role(store.failed ? "dangerText" : "successText"))
-                .font(.callout).textSelection(.enabled)
+                .uiFont(.callout).textSelection(.enabled)
         }
     }
 }
@@ -745,13 +745,13 @@ struct MCPConnectionView: View {
                         Text(english ? "Copy this stdio configuration into your MCP client." : "この stdio 設定を MCP クライアントに登録します。")
                             .foregroundStyle(.secondary)
                         Text(store.serverConfig.isEmpty ? "—" : store.serverConfig)
-                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            .uiFont(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         Button(english ? "Copy configuration" : "設定をコピー") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(store.serverConfig, forType: .string)
                         }.disabled(store.serverConfig.isEmpty)
                         Text("HTTP JSON-RPC · http://127.0.0.1:\(String(port))/api/mcp")
-                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            .uiFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 } else {
                     Section(english ? "Connect to an MCP server" : "外部 MCP サーバーへの接続") {
@@ -762,7 +762,7 @@ struct MCPConnectionView: View {
                         if store.transport == "stdio" {
                             TextField(english ? "Executable" : "実行ファイル", text: $store.command)
                             TextField(english ? "Arguments (JSON array)" : "引数（JSON 配列）", text: $store.arguments, axis: .vertical)
-                                .font(.system(.body, design: .monospaced))
+                                .uiFont(.system(.body, design: .monospaced))
                         } else {
                             TextField("URL", text: $store.endpoint)
                             TextField(english ? "Token environment variable" : "トークンの環境変数名", text: $store.tokenEnvironment)
@@ -779,16 +779,16 @@ struct MCPConnectionView: View {
                                 ForEach(store.tools) { Text($0.name).tag($0.name) }
                             }
                             if let tool = store.tools.first(where: { $0.name == store.toolName }) {
-                                Text(tool.description).font(.caption).foregroundStyle(.secondary)
+                                Text(tool.description).uiFont(.caption).foregroundStyle(.secondary)
                                 DisclosureGroup(english ? "Input schema" : "入力スキーマ") {
-                                    Text(tool.schema).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                    Text(tool.schema).uiFont(.system(.caption, design: .monospaced)).textSelection(.enabled)
                                 }
                             }
                             TextField(english ? "Arguments (JSON object)" : "引数（JSON オブジェクト）", text: $store.toolArguments, axis: .vertical)
-                                .font(.system(.body, design: .monospaced))
+                                .uiFont(.system(.body, design: .monospaced))
                             Button(english ? "Run tool" : "ツールを実行") { store.callTool() }
                             if !store.output.isEmpty {
-                                Text(store.output).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                Text(store.output).uiFont(.system(.caption, design: .monospaced)).textSelection(.enabled)
                             }
                         }
                     }
@@ -845,12 +845,14 @@ struct SystemUpdateView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(english ? "Runtime & App Update" : "実行環境の診断・アップデート")
-                        .font(.title2.bold())
+                        .uiFont(.title2.bold())
                     Text(english
                          ? "Check Python, GitHub CLI, Copilot SDK, 12 CLI security scanners, and update RepoAUDT Mac from GitHub."
                          : "Python・GitHub CLI・Copilot SDK・12 種の CLI セキュリティスキャナの状態確認と、GitHub からのアプリ更新を行います。")
                         .foregroundStyle(.secondary)
                 }
+
+                FontScaleSettingsCard(english: english)
 
                 GroupBox {
                     VStack(spacing: 0) {
@@ -864,18 +866,18 @@ struct SystemUpdateView: View {
                             Image(systemName: (!ghPath.isEmpty && ghAuthenticated) ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                                 .foregroundStyle(SemanticColors.role((!ghPath.isEmpty && ghAuthenticated) ? "successText" : "dangerText"))
                             Text("GitHub CLI (gh)")
-                                .font(.body.weight(.medium))
+                                .uiFont(.body.weight(.medium))
                             Spacer()
                             Text(ghPath.isEmpty
                                  ? (english ? "Not installed" : "未インストール")
                                  : (ghAuthenticated ? "\(ghPath) · \(english ? "Logged in" : "ログイン済み")" : "\(ghPath) · \(english ? "Not logged in" : "未ログイン")"))
-                                .font(.callout.monospaced())
+                                .uiFont(.callout.monospaced())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             if ghUpdateAvailable && !ghLatestVersion.isEmpty {
                                 Text("→ \(ghLatestVersion)")
-                                    .font(.caption.monospaced().weight(.semibold))
+                                    .uiFont(.caption.monospaced().weight(.semibold))
                                     .foregroundStyle(SemanticColors.role("actionText"))
                             }
                             if upgradingTool == "gh" {
@@ -897,16 +899,16 @@ struct SystemUpdateView: View {
                             Image(systemName: store.copilotInstalled ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                                 .foregroundStyle(SemanticColors.role(store.copilotInstalled ? "successText" : "dangerText"))
                             Text("GitHub Copilot SDK")
-                                .font(.body.weight(.medium))
+                                .uiFont(.body.weight(.medium))
                             Spacer()
                             Text(store.copilotInstalled
                                  ? (store.copilotVersion.isEmpty ? (english ? "Installed" : "インストール済み") : "v\(store.copilotVersion)")
                                  : (english ? "Not installed" : "未インストール"))
-                                .font(.callout.monospaced())
+                                .uiFont(.callout.monospaced())
                                 .foregroundStyle(.secondary)
                             if copilotUpdateAvailable && !copilotLatestVersion.isEmpty {
                                 Text("→ v\(copilotLatestVersion)")
-                                    .font(.caption.monospaced().weight(.semibold))
+                                    .uiFont(.caption.monospaced().weight(.semibold))
                                     .foregroundStyle(SemanticColors.role("actionText"))
                             }
                             if !store.copilotInstalled || copilotUpdateAvailable {
@@ -937,7 +939,7 @@ struct SystemUpdateView: View {
                 if !scanners.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(english ? "Security Scanners (CLI Engines)" : "セキュリティスキャナ（CLI エンジン）")
-                            .font(.headline)
+                            .uiFont(.headline)
                         GroupBox {
                             VStack(spacing: 0) {
                                 ForEach(Array(scanners.enumerated()), id: \.element.id) { idx, sc in
@@ -946,18 +948,18 @@ struct SystemUpdateView: View {
                                         Image(systemName: sc.installed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                                             .foregroundStyle(SemanticColors.role(sc.installed ? "successText" : "dangerText"))
                                         Text(sc.label)
-                                            .font(.body.weight(.medium))
+                                            .uiFont(.body.weight(.medium))
                                         Spacer()
                                         Text(sc.installed
                                              ? (sc.version.isEmpty ? sc.path : "\(sc.version) · \(sc.path)")
                                              : (english ? "Not installed (\(sc.installHint))" : "未導入（\(sc.installHint)）"))
-                                            .font(.callout.monospaced())
+                                            .uiFont(.callout.monospaced())
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         if sc.updateAvailable && !sc.latestVersion.isEmpty {
                                             Text("→ \(sc.latestVersion)")
-                                                .font(.caption.monospaced().weight(.semibold))
+                                                .uiFont(.caption.monospaced().weight(.semibold))
                                                 .foregroundStyle(SemanticColors.role("actionText"))
                                         }
                                         if upgradingTool == sc.id {
@@ -1006,10 +1008,10 @@ struct SystemUpdateView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(english ? "Log" : "ログ")
-                        .font(.headline)
+                        .uiFont(.headline)
                     ScrollView {
                         Text(logText.isEmpty ? (english ? "Ready." : "待機中...") : logText)
-                            .font(.system(.callout, design: .monospaced))
+                            .uiFont(.system(.callout, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                             .padding(12)
@@ -1042,10 +1044,10 @@ struct SystemUpdateView: View {
             Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(SemanticColors.role(ok ? "successText" : "dangerText"))
             Text(title)
-                .font(.body.weight(.medium))
+                .uiFont(.body.weight(.medium))
             Spacer()
             Text(detail)
-                .font(.callout.monospaced())
+                .uiFont(.callout.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)

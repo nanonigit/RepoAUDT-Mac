@@ -321,6 +321,64 @@ def _load_package_json_deps(repo_dir: Optional[Path]) -> Tuple[Set[str], Set[str
         return set(), set()
 
 
+_CODEQL_P1_RULE_PATTERNS = (
+    "path-injection",
+    "request-forgery",
+    "ssrf",
+    "sql-injection",
+    "nosql-injection",
+    "command-injection",
+    "code-injection",
+    "remote-property-injection",
+    "server-side-unvalidated-url-redirection",
+    "zipslip",
+    "xxe",
+    "deserialization",
+    "ldap-injection",
+    "xpath-injection",
+    "prototype-polluting-assignment",
+    "prototype-polluting-merge",
+    "reflected-xss",
+    "stored-xss",
+)
+
+_CODEQL_P3_RULE_PATTERNS = (
+    "tainted-format-string",
+    "incomplete-multi-character-sanitization",
+    "log-injection",
+    "unused-",
+    "dead-code",
+    "commented-out-code",
+)
+
+
+def classify_codeql_rule(rule_id: str, severity: str = "medium") -> Tuple[str, str, str]:
+    """Deterministically classify a CodeQL rule_id into (priority_tier, priority_reason, severity)."""
+    rid = str(rule_id or "").strip().lower()
+    if rid.endswith("/xss") or any(pat in rid for pat in _CODEQL_P1_RULE_PATTERNS):
+        return (
+            "P1",
+            "CodeQL データフロー解析で高リスク脆弱性（SSRF・パストラバーサル・XSS・インジェクション等）を検出",
+            "high",
+        )
+    if any(pat in rid for pat in _CODEQL_P3_RULE_PATTERNS):
+        return (
+            "P3",
+            "CodeQL 低リスク・品質寄りの指摘（計画的確認）",
+            "low",
+        )
+    sev_norm = str(severity or "medium").lower()
+    if sev_norm == "error":
+        sev_norm = "high"
+    elif sev_norm not in ("high", "medium", "low"):
+        sev_norm = "medium"
+    return (
+        "P2",
+        "CodeQL ディープ SAST 検出（データフロー確認・計画修正推奨）",
+        sev_norm if sev_norm != "high" else "medium",
+    )
+
+
 def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = None) -> Dict[str, Any]:
     """Single Source of Truth SSVC-based deterministic P0-P3 classifier with evidence & confidence."""
     title = str(item.get("title") or "")
@@ -422,6 +480,11 @@ def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = N
         return _finish("P2", "環境設定ファイルのGit管理（機密値未検出・.gitignore追加推奨）", "high")
 
     if scanner == "gitleaks" and rule_id == "generic-api-key":
+        from finding_verification import is_test_fixture_path
+
+        if is_test_fixture_path(str(item.get("file") or item.get("path") or "")):
+            evidence.extend(["Gitleaks generic-api-key", "Test/Fixture Path (UUID・ダミー値の可能性)"])
+            return _finish("P3", "テスト/フィクスチャ内の汎用APIキー候補（UUID・ダミー値の可能性が高いため P3）", "medium")
         evidence.extend(["Gitleaks generic-api-key", "Manual Verification Recommended"])
         return _finish("P0", "汎用APIキー候補（プロバイダ固有形式ではないため要目視確認）", "medium")
 
@@ -444,6 +507,11 @@ def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = N
         return _finish("P0", "実シークレット漏洩 / 認証ファイル露出（即時無効化が必要）", "high")
 
     # (B) P1: KEV, high EPSS, official dangerous CWE, critical dependency, run: shell injection
+    if scanner == "codeql" or "[codeql]" in low_title:
+        cql_tier, cql_reason, _ = classify_codeql_rule(rule_id or title, sev)
+        evidence.append(f"CodeQL: {rule_id or 'deep-sast'}")
+        return _finish(cql_tier, cql_reason, "high")
+
     if rule_id.startswith("npm-suspicious-"):
         evidence.append("Supply-Chain Install Script")
         return _finish("P1", "package.json の不審なインストール時自動実行コマンド（サプライチェーン攻撃リスク）", "high")
@@ -465,6 +533,17 @@ def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = N
     if reachability in ("unlikely", "mitigated"):
         evidence.append(f"Reachability: {reachability}")
         return _finish("P3", f"到達可能性が低い/緩和済み ({reachability})", "high")
+
+    # Public exploit (Exploit-DB / Metasploit) on a production-reachable dependency -> P1
+    if (
+        item.get("exploit_public")
+        and dep_scope != "dev"
+        and sev in ("critical", "high", "medium", "warning")
+    ):
+        srcs = [str(s) for s in (item.get("exploit_sources") or [])][:3]
+        evidence.append("Public Exploit: " + (", ".join(srcs) if srcs else "Exploit-DB/Metasploit"))
+        label = "Metasploit モジュール" if item.get("exploit_metasploit") else "公開エクスプロイト"
+        return _finish("P1", f"{label}が存在（Exploit-DB / Metasploit）— 実攻撃が容易なため優先対応", "high")
 
     is_run_shell_inj = rule_id == "run-shell-injection" or (
         scanner in ("zizmor", "actionlint") and "run:" in low_blob and "injection" in low_blob
@@ -514,6 +593,9 @@ def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = N
         return _finish("P1", "RCE・認証/認可バイパス・SSRF等の重大脆弱性", "medium")
 
     # (D) P3 / P2
+    if scanner == "ruff" or "[ruff]" in low_title:
+        evidence.append("Code Quality Lint (Ruff)")
+        return _finish("P3", "コード品質 Lint（セキュリティ影響なし・計画的整理）", "high")
     if rule_id in ("unpinned-uses", "excessive-permissions"):
         evidence.append(f"zizmor: {rule_id}")
         return _finish("P3", "CI/CD ガードレール強化（計画的対応）", "high")

@@ -197,7 +197,12 @@ def classify_secret_finding(item: Dict[str, Any]) -> Dict[str, Any]:
             "依存システム・利用ログを確認し、設定移行を実施（自動失効・値転載は行わない）"
         )
 
-    return {
+    rule_id_low = str(item.get("rule_id") or "").strip().lower()
+    is_generic_key_rule = (
+        rule_id_low == "generic-api-key"
+        or "generic-api-key" in low_blob
+    )
+    result: Dict[str, Any] = {
         "original_priority": original_priority,
         "verification_status": v_status,
         "verification_evidence": evidence,
@@ -207,6 +212,17 @@ def classify_secret_finding(item: Dict[str, Any]) -> Dict[str, Any]:
         "revocation_status": "revoked_confirmed" if revoked else "revocation_unverified",
         "is_test_fixture_candidate": is_fixture,
     }
+    # Generic (non provider-specific) key heuristics inside test/fixture paths are typically
+    # UUIDs / dummy request keys: demote P0 -> P3. Provider-specific keys (OpenAI, AWS, private keys)
+    # stay at P0 even in tests because they may be real credentials.
+    if is_fixture and is_generic_key_rule and not is_private_key:
+        result["priority_tier"] = "P3"
+        result["priority_reason"] = (
+            "テスト/フィクスチャ内の汎用APIキー候補（UUID・ダミー値の可能性が高い）のため P3 へ調整。"
+            "プロバイダ固有形式の実キーが混入していないことのみ確認"
+        )
+        evidence.append("rule:generic-api-key_in_test_fixture")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -811,6 +827,72 @@ _CONDITIONAL_REACHABILITY_HINTS: Dict[str, Tuple[str, str]] = {
 }
 
 
+_DEPLOY_IAC_ONLY_PACKAGES = frozenset({
+    "aws-cdk-lib",
+    "aws-cdk",
+    "cdktf",
+    "pulumi",
+    "@pulumi/pulumi",
+    "@pulumi/aws",
+    "@aws-cdk/core",
+})
+
+_CONDITIONAL_FEATURE_SPECS: Dict[str, Dict[str, Any]] = {
+    "GHSA-4c35-wcg5-mm9h": {
+        "feature_name": "experimental.messages.precompile",
+        "token": "precompile",
+        "file_globs": ("*.ts", "*.js", "*.mjs", "*.cjs"),
+        "not_used_reason": "next-intl の発生条件（experimental.messages.precompile）がコード内で未検出のため P2（計画更新）へ調整",
+        "confirmed_reason": "next-intl の experimental.messages.precompile を検出（P1 優先対応）",
+    },
+    "GHSA-mchm-gjx6-7h55": {
+        "feature_name": "tunnelRoute",
+        "token": "tunnelRoute",
+        "file_globs": ("next.config.*",),
+        "not_used_reason": "@sentry/nextjs の発生条件（tunnelRoute）が next.config で未検出のため P2（計画更新）へ調整",
+        "confirmed_reason": "@sentry/nextjs の tunnelRoute が next.config で有効化されていることを確認（P1 優先対応）",
+    },
+    "GHSA-2p57-rm9w-gvfp": {
+        "feature_name": "ip.isPublic()",
+        "token": "isPublic(",
+        "file_globs": ("*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"),
+        "not_used_reason": "ip パッケージの発生条件（isPublic() 呼び出し）がコード内で未検出かつ上流修正版なしのため P2（計画整理）へ調整",
+        "confirmed_reason": "ip.isPublic() の使用を検出（上流修正版なしのため代替パッケージへの移行が必要）",
+    },
+}
+
+
+def check_conditional_feature_in_repo(repo_dir: Optional[Path], advisory_id: str) -> Optional[bool]:
+    """Deterministically check whether a conditional advisory feature token exists in repo_dir."""
+    if not repo_dir or not repo_dir.is_dir():
+        return None
+    spec = None
+    for k, v in _CONDITIONAL_FEATURE_SPECS.items():
+        if k.lower() == str(advisory_id or "").lower():
+            spec = v
+            break
+    if not spec:
+        return None
+    ignore_dirs = {".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".venv", "venv"}
+    token = spec["token"]
+    for pat in spec["file_globs"]:
+        for p in repo_dir.rglob(pat):
+            if not p.is_file():
+                continue
+            try:
+                rel_parts = p.relative_to(repo_dir).parts
+            except ValueError:
+                continue
+            if any(part in ignore_dirs for part in rel_parts):
+                continue
+            try:
+                if token in p.read_text(encoding="utf-8", errors="ignore"):
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def verify_dependency_finding(
     item: Dict[str, Any],
     *,
@@ -818,6 +900,7 @@ def verify_dependency_finding(
     lockfile_path: str = "",
     lock_versions: Optional[List[str]] = None,
     manifest_spec: str = "",
+    repo_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Bind a dependency finding to audit SHA, lockfile path, actual resolved version(s),
     and official advisory fixed version, keeping reachability separate from version match."""
@@ -853,17 +936,44 @@ def verify_dependency_finding(
     if advisory_ids:
         evidence.append(f"advisories:{','.join(advisory_ids[:4])}")
 
-    # Conditional reachability hint if advisory is known
+    # Conditional reachability check (auto-downgrade P1 -> P2 when required feature is confirmed unused)
     reach_status = "not_verified_static_only"
     cond_next_step = ""
+    cond_reason_override = ""
+    effective_tier = orig_tier
     for aid in advisory_ids:
         for k, (r_label, step_txt) in _CONDITIONAL_REACHABILITY_HINTS.items():
             if aid.lower() == k.lower():
                 reach_status = r_label
                 cond_next_step = step_txt
                 break
+        used = check_conditional_feature_in_repo(repo_dir, aid)
+        if used is True:
+            spec = next(v for k, v in _CONDITIONAL_FEATURE_SPECS.items() if k.lower() == aid.lower())
+            reach_status = "conditional_feature_confirmed"
+            evidence.append(f"feature_used:{spec['feature_name']}")
+        elif used is False:
+            spec = next(v for k, v in _CONDITIONAL_FEATURE_SPECS.items() if k.lower() == aid.lower())
+            reach_status = "conditional_feature_not_used"
+            evidence.append(f"feature_unused:{spec['feature_name']}")
+            if effective_tier == "P1":
+                effective_tier = "P2"
+                cond_reason_override = spec["not_used_reason"]
+            cond_next_step = spec["not_used_reason"]
 
-    effective_tier = orig_tier
+    # Deploy / IaC-only tool packages (e.g. aws-cdk-lib under infra/) are not production app runtime
+    pkg_low = re.sub(r"\s*\([^)]+\)\s*$", "", pkg).strip().lower()
+    file_low = str(item.get("file") or item.get("target") or "").lower().replace("\\", "/")
+    is_iac_deploy_tool = (
+        pkg_low in _DEPLOY_IAC_ONLY_PACKAGES
+        or any(seg in f"/{file_low}" for seg in ("/infra/", "/cdk/", "/terraform/"))
+    )
+    if is_iac_deploy_tool and effective_tier == "P1":
+        effective_tier = "P2"
+        reach_status = "deploy_or_iac_tool_only"
+        evidence.append("scope:deploy_or_iac_tool")
+        cond_reason_override = cond_reason_override or "デプロイ・IaC管理用ツール（本番アプリランタイム外）のため P2（計画更新）へ調整"
+
     if not resolved_list:
         v_status = "manifest_only_unverified"
         next_step = (
@@ -905,7 +1015,7 @@ def verify_dependency_finding(
     if v_status == "lock_version_differs_fixed":
         queue = "resolved_in_lockfile"
 
-    return {
+    result = {
         "original_priority": orig_tier,
         "priority_tier": effective_tier,
         "verification_status": v_status,
@@ -919,6 +1029,9 @@ def verify_dependency_finding(
         "manifest_spec": manifest_spec,
         "scanner_version": reported_ver,
     }
+    if cond_reason_override:
+        result["priority_reason"] = cond_reason_override
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1038,7 +1151,7 @@ def extract_workflow_evidence(
 # 6. P2 / P3 Scope Classification & Generic Enricher
 # ---------------------------------------------------------------------------
 
-_RUFF_LINT_CODES = ("f401", "f841", "e501", "w291", "w293", "i001")
+_RUFF_LINT_CODES = ("f401", "f821", "f841", "e501", "w291", "w293", "i001")
 
 
 def enrich_finding_verification(
@@ -1046,6 +1159,7 @@ def enrich_finding_verification(
     *,
     audit_commit_sha: str = "",
     repo_lock_info: Optional[Dict[str, Any]] = None,
+    repo_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Ensure every finding carries original_priority, verification_status,
     verification_evidence, next_verification_step, reachability_status, and remediation_queue."""
@@ -1063,8 +1177,40 @@ def enrich_finding_verification(
     stale_cicd_queue = (
         item.get("remediation_queue") == "security_p1_cicd" and cur_tier != "P1"
     )
+    needs_dep_recheck = (
+        cur_tier == "P1"
+        and str(item.get("reachability_status") or "") in ("", "not_verified_static_only", "conditional_feature_unconfirmed")
+        and (
+            str(item.get("category") or "").strip().lower() == "sca"
+            or bool(item.get("package_name") or item.get("cve"))
+        )
+    )
+    needs_p2_recheck = (
+        cur_tier == "P2"
+        and (
+            str(item.get("scanner") or "").strip().lower() == "ruff"
+            or "[ruff]" in str(item.get("title") or "").lower()
+            or (
+                repo_dir is not None
+                and (
+                    "insecure-hash-algorithm-sha1" in str(item.get("rule_id") or "").lower()
+                    or "insecure-hash-algorithm-sha1" in str(item.get("title") or "").lower()
+                    or "detect-child-process" in str(item.get("rule_id") or "").lower()
+                    or "detect-child-process" in str(item.get("title") or "").lower()
+                )
+            )
+        )
+    )
+    needs_secret_recheck = (
+        cur_tier == "P0"
+        and str(item.get("rule_id") or "").strip().lower() == "generic-api-key"
+        and is_test_fixture_path(str(item.get("file") or ""))
+    )
     if (
         not stale_cicd_queue
+        and not needs_dep_recheck
+        and not needs_p2_recheck
+        and not needs_secret_recheck
         and item.get("verification_status")
         and item.get("verification_evidence")
         and item.get("next_verification_step")
@@ -1132,6 +1278,7 @@ def enrich_finding_verification(
             lockfile_path=lock_path,
             lock_versions=lock_vers,
             manifest_spec=manifest_spec,
+            repo_dir=repo_dir,
         )
         item.update(meta)
         return item
@@ -1168,13 +1315,15 @@ def enrich_finding_verification(
             item["audit_commit_sha"] = audit_commit_sha
         return item
 
-    # 5. Ruff / unused import & variable lint (code quality queue, not security)
+    # 5. Ruff / unused import, undefined name, & style lint (code quality queue, not security)
     if (
         scanner == "ruff"
         or "[ruff]" in low_title
         or any(code in low_title or code == rule_id for code in _RUFF_LINT_CODES)
     ):
         item.update({
+            "priority_tier": "P3" if cur_tier == "P2" else cur_tier,
+            "priority_reason": "コード品質 Lint（セキュリティ影響なし・計画的整理）",
             "verification_status": "code_quality_lint",
             "verification_evidence": [f"location:{file_path}", f"scanner:{scanner or 'ruff'}", f"rule:{rule_id or 'lint'}"],
             "next_verification_step": "コード品質改善キューとして対応（副作用のある import は自動削除せず動作確認を行う）",
@@ -1184,6 +1333,57 @@ def enrich_finding_verification(
         if audit_commit_sha:
             item["audit_commit_sha"] = audit_commit_sha
         return item
+
+    # 5b. Non-cryptographic short-ID SHA-1 & literal-union spawn() -> P3
+    if repo_dir and file_path and ("insecure-hash-algorithm-sha1" in rule_id or "insecure-hash-algorithm-sha1" in low_title):
+        target_p = Path(repo_dir) / file_path
+        if target_p.is_file():
+            try:
+                src_lines = target_p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                ln_m = re.search(r":(\d+)\b", file_raw)
+                ln_idx = (int(ln_m.group(1)) - 1) if ln_m else 0
+                snippet = "\n".join(src_lines[max(0, ln_idx - 2) : min(len(src_lines), ln_idx + 3)])
+                if ".hexdigest()[:" in snippet or "usedforsecurity=False" in snippet:
+                    item.update({
+                        "priority_tier": "P3" if cur_tier == "P2" else cur_tier,
+                        "priority_reason": "非暗号用途（短い表示ID/キャッシュキー生成）の SHA-1 のため P3 へ調整",
+                        "verification_status": "non_crypto_hash_id",
+                        "verification_evidence": [f"location:{file_path}", "usage:short_id_or_non_crypto_hash"],
+                        "next_verification_step": "暗号署名・パスワード用途でないことを確認済み。将来的に SHA-256 または usedforsecurity=False を推奨",
+                        "reachability_status": "non_crypto_usage",
+                        "remediation_queue": "code_quality_lint",
+                    })
+                    if audit_commit_sha:
+                        item["audit_commit_sha"] = audit_commit_sha
+                    return item
+            except OSError:
+                pass
+
+    if repo_dir and file_path and ("detect-child-process" in rule_id or "detect-child-process" in low_title):
+        target_p = Path(repo_dir) / file_path
+        if target_p.is_file():
+            try:
+                src_lines = target_p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                ln_m = re.search(r":(\d+)\b", file_raw)
+                ln_idx = (int(ln_m.group(1)) - 1) if ln_m else 0
+                ctx_text = "\n".join(src_lines[max(0, ln_idx - 10) : min(len(src_lines), ln_idx + 8)])
+                has_literal_union = bool(re.search(r"command\s*:\s*['\"][A-Za-z0-9_.-]+['\"]\s*\|", ctx_text))
+                has_safe_spawn = "spawn(" in ctx_text and "shell: true" not in ctx_text.lower()
+                if has_literal_union and has_safe_spawn:
+                    item.update({
+                        "priority_tier": "P3" if cur_tier == "P2" else cur_tier,
+                        "priority_reason": "リテラル型でコマンド固定かつ shell 未使用の spawn() のため P3 へ調整",
+                        "verification_status": "constrained_literal_spawn",
+                        "verification_evidence": [f"location:{file_path}", "constraint:ts_literal_union_and_no_shell"],
+                        "next_verification_step": "引数配列 args に未検証の外部入力（オプションインジェクション等）が入らないことのみ確認",
+                        "reachability_status": "constrained_command_only",
+                        "remediation_queue": "code_quality_lint",
+                    })
+                    if audit_commit_sha:
+                        item["audit_commit_sha"] = audit_commit_sha
+                    return item
+            except OSError:
+                pass
 
     # 6. JSON-LD (P3)
     if "json-ld" in low_title or "jsonld" in low_title or "application/ld+json" in str(item.get("desc") or "").lower():

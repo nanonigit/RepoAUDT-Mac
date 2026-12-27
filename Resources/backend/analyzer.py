@@ -705,7 +705,9 @@ def build_advisory_remediation(adv: Dict[str, Any]) -> Dict[str, str]:
             diff_text = f'+ "{pkg_name}": "^{fixed}"'
         else:
             diff_text = ""
-        if "yarn.lock" in target_hint:
+        if not fixed and pkg_name.lower() == "ip":
+            fix_cmd = "# No upstream fix for npm package `ip` (v2.0.1 is final); audit transitive parent or migrate to `ipaddr.js`"
+        elif "yarn.lock" in target_hint:
             fix_cmd = f"yarn add {pkg_name}@^{fixed}" if fixed else f"yarn upgrade {pkg_name}"
         elif "pnpm-lock" in target_hint:
             fix_cmd = f"pnpm add {pkg_name}@^{fixed}" if fixed else f"pnpm update {pkg_name}"
@@ -836,11 +838,38 @@ def group_advisories_by_package(advisories: List[Dict[str, Any]]) -> List[Dict[s
             "dep_scope": adv.get("dep_scope"),
             "epss_score": adv.get("epss_score"),
             "in_cisa_kev": bool(adv.get("in_cisa_kev") or adv.get("is_kev")),
+            "exploit_public": bool(adv.get("exploit_public")),
+            "exploit_metasploit": bool(adv.get("exploit_metasploit")),
+            "exploit_sources": list(adv.get("exploit_sources") or []),
             "category": "sca",
         }
         adv_tier, adv_reason = classify_priority_tier(adv_probe)
+        adv_reach = str(adv.get("reachability_status") or "").strip()
+        if adv_reach in ("conditional_feature_not_used", "deploy_or_iac_tool_only", "fixed_in_audited_lockfile"):
+            verified_tier = str(adv.get("priority_tier") or "").upper()
+            if verified_tier in ("P0", "P1", "P2", "P3"):
+                adv_tier = verified_tier
+            if adv.get("priority_reason"):
+                adv_reason = str(adv["priority_reason"])
         adv_kev = bool(adv_probe.get("in_cisa_kev"))
         adv_cwes = list(adv.get("cwe_ids") or [])
+        adv_verify_meta = {
+            k: adv[k]
+            for k in (
+                "original_priority",
+                "verification_status",
+                "verification_evidence",
+                "next_verification_step",
+                "reachability_status",
+                "remediation_queue",
+                "audit_commit_sha",
+                "lockfile_path",
+                "lock_versions",
+                "manifest_spec",
+                "scanner_version",
+            )
+            if k in adv and adv[k] not in (None, "")
+        }
 
         if key not in groups:
             order.append(key)
@@ -854,8 +883,12 @@ def group_advisories_by_package(advisories: List[Dict[str, Any]]) -> List[Dict[s
                 "best_reason": adv_reason,
                 "best_evidence": list(adv_probe.get("priority_evidence") or []),
                 "best_confidence": str(adv_probe.get("confidence") or "medium"),
+                "best_verify_meta": adv_verify_meta,
                 "cwe_ids": adv_cwes,
                 "in_cisa_kev": adv_kev,
+                "exploit_public": bool(adv_probe.get("exploit_public")),
+                "exploit_metasploit": bool(adv_probe.get("exploit_metasploit")),
+                "exploit_sources": list(adv_probe.get("exploit_sources") or []),
                 "cves": [cve_label] if cve_label else [],
                 "fixed_version": adv_safe,
                 "epss_score": adv.get("epss_score"),
@@ -872,11 +905,20 @@ def group_advisories_by_package(advisories: List[Dict[str, Any]]) -> List[Dict[s
                 g["best_reason"] = adv_reason
                 g["best_evidence"] = list(adv_probe.get("priority_evidence") or [])
                 g["best_confidence"] = str(adv_probe.get("confidence") or "medium")
+                g["best_verify_meta"] = adv_verify_meta
+            elif not g.get("best_verify_meta") and adv_verify_meta:
+                g["best_verify_meta"] = adv_verify_meta
             for cw in adv_cwes:
                 if cw not in g["cwe_ids"]:
                     g["cwe_ids"].append(cw)
             if adv_kev:
                 g["in_cisa_kev"] = True
+            if adv_probe.get("exploit_public"):
+                g["exploit_public"] = True
+                g["exploit_metasploit"] = bool(g.get("exploit_metasploit") or adv_probe.get("exploit_metasploit"))
+                for s in adv_probe.get("exploit_sources") or []:
+                    if s not in g["exploit_sources"] and len(g["exploit_sources"]) < 6:
+                        g["exploit_sources"].append(s)
             if cve_label and cve_label not in g["cves"]:
                 g["cves"].append(cve_label)
             if adv_safe and (not g["fixed_version"] or _adv_version_tuple(adv_safe) > _adv_version_tuple(g["fixed_version"])):
@@ -952,7 +994,18 @@ def group_advisories_by_package(advisories: List[Dict[str, Any]]) -> List[Dict[s
             "fix_cmd": rem["fix_cmd"],
             "official_source": g["official_source"],
             "package_name": pkg_name,
+            **({"cve": ", ".join(cves)} if cves else {}),
+            **(g.get("best_verify_meta") or {}),
             **({"in_cisa_kev": True} if g.get("in_cisa_kev") else {}),
+            **(
+                {
+                    "exploit_public": True,
+                    "exploit_metasploit": bool(g.get("exploit_metasploit")),
+                    "exploit_sources": list(g.get("exploit_sources") or []),
+                }
+                if g.get("exploit_public")
+                else {}
+            ),
             **({"epss_score": g["epss_score"]} if g.get("epss_score") is not None else {}),
         })
     return malware_items + grouped_items
@@ -1090,7 +1143,16 @@ def run_coderabbit_static_audit(
                         findings.append({**item, "line": f"L{idx}"})
                     break
 
-        if len(lines) > 380 and len(action_items) < 3 and not is_test_file:
+        low_rel_mod = f"/{rel_path.lower().replace(chr(92), '/')}"
+        is_non_logic_asset = (
+            "/types/" in low_rel_mod
+            or "/wireframes/" in low_rel_mod
+            or low_rel_mod.endswith(".d.ts")
+            or "_bundle." in low_rel_mod
+            or ".bundle." in low_rel_mod
+            or ".min." in low_rel_mod
+        )
+        if len(lines) > 380 and len(action_items) < 3 and not is_test_file and not is_non_logic_asset:
             target_node = match_component_for_file(rel_path)
             item = {
                 "severity": "low",
@@ -1978,9 +2040,12 @@ def _is_legacy_noise_finding(item: Any) -> bool:
         return True
     if "(private-key)" in title and ("docs/" in file_loc or base_name == "readme.md"):
         return True
+    # Note: Do NOT silently drop test-file `(generic-api-key)` findings here!
+    # Silently dropping them on load caused a 547 vs 549 discrepancy between live UI
+    # and saved state; instead, keep them so `finding_verification` explicitly classifies
+    # them as `test_fixture_candidate` with transparent accounting.
     if "(generic-api-key)" in title and (
         is_example_env
-        or is_test_file
         or base_name == "readme.md"
         or ".docs." in base_name
         or file_loc.endswith("source-manifest.json")
@@ -2018,12 +2083,127 @@ def _repair_legacy_remediation_fields(item: Dict[str, Any]) -> bool:
     return changed
 
 
+def _merge_codeql_findings_into_diagrams(
+    diagrams: List[Dict[str, Any]],
+    codeql_state_path: Optional[Path] = None,
+) -> int:
+    """Merge persisted CodeQL deep-SAST findings into each matching repo diagram's action_items/findings
+    so P0-P3 KPIs, drilldowns, batch remediation requests, and reports share one unified source of truth."""
+    cql_path = codeql_state_path or (APP_SUPPORT_DIR / "codeql_state.json")
+    if not cql_path.is_file():
+        return 0
+    try:
+        raw = json.loads(cql_path.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return 0
+    cql_findings = raw.get("findings") if isinstance(raw, dict) else None
+    if not isinstance(cql_findings, list) or not cql_findings:
+        return 0
+
+    import urllib.parse
+    from triage_engine import classify_codeql_rule
+
+    repo_map: Dict[str, Dict[str, Any]] = {}
+    for d in diagrams:
+        if not isinstance(d, dict) or d.get("is_root"):
+            continue
+        for key in (d.get("repo"), d.get("repo_slug"), d.get("id")):
+            norm = str(key or "").strip().lower()
+            if norm:
+                repo_map[norm] = d
+
+    merged_count = 0
+    for f in cql_findings:
+        if not isinstance(f, dict):
+            continue
+        repo_name = str(f.get("repo") or "").strip()
+        d = repo_map.get(repo_name.lower())
+        if not d:
+            continue
+        rule_id = str(f.get("rule_id") or "codeql").strip()
+        raw_file = str(f.get("file") or "").strip()
+        clean_file = urllib.parse.unquote(raw_file) if raw_file else ""
+        file_basename = Path(clean_file.split(":", 1)[0]).name if clean_file else rule_id
+        msg = str(f.get("message") or f.get("desc") or "").strip()
+        tier, reason, sev = classify_codeql_rule(rule_id, str(f.get("severity") or "medium"))
+
+        fp_key = f"codeql:{repo_name.lower()}:{rule_id.lower()}:{clean_file.lower()}"
+        new_item: Dict[str, Any] = {
+            "fingerprint": fp_key,
+            "severity": sev,
+            "priority_tier": tier,
+            "original_priority": tier,
+            "priority_reason": reason,
+            "priority_evidence": [f"CodeQL: {rule_id}"],
+            "confidence": "high",
+            "category": "sast",
+            "scanner": "codeql",
+            "rule_id": rule_id,
+            "title": f"[CodeQL] {rule_id} ({file_basename})",
+            "file": f"{clean_file} (Target: CodeQL Deep SAST)" if clean_file else "CodeQL Deep SAST",
+            "desc": msg or f"CodeQL データフロー解析で `{rule_id}` が検出されました。",
+            "comment": msg or f"CodeQL データフロー解析で `{rule_id}` が検出されました。",
+            "verification_status": "codeql_dataflow_detected",
+            "verification_evidence": [
+                "scanner:codeql",
+                f"rule:{rule_id}",
+                f"location:{clean_file or 'unknown'}",
+            ],
+            "next_verification_step": "CodeQL が追跡した入力ソースからシンクまでのデータフローとサニタイズ・認可境界を実コードで確認",
+            "reachability_status": "dataflow_traced_by_codeql",
+            "remediation_queue": (
+                "security_p1_codeql"
+                if tier == "P1"
+                else ("security_p2_prod" if tier == "P2" else "code_quality_lint")
+            ),
+        }
+
+        cr = d.setdefault("coderabbit", {})
+        if not isinstance(cr, dict):
+            continue
+        for lst_key in ("action_items", "findings"):
+            lst = cr.setdefault(lst_key, [])
+            if not isinstance(lst, list):
+                continue
+            existing = next(
+                (
+                    it for it in lst
+                    if isinstance(it, dict)
+                    and (
+                        it.get("fingerprint") == fp_key
+                        or (
+                            str(it.get("scanner") or "").lower() == "codeql"
+                            and str(it.get("rule_id") or "").lower() == rule_id.lower()
+                            and str(it.get("file") or "").split(" (", 1)[0].lower() == clean_file.lower()
+                        )
+                    )
+                ),
+                None,
+            )
+            if existing is not None:
+                existing["severity"] = sev
+                existing["priority_tier"] = tier
+                existing["priority_reason"] = reason
+                existing["remediation_queue"] = new_item["remediation_queue"]
+            else:
+                lst.append(dict(new_item))
+                if lst_key == "action_items":
+                    merged_count += 1
+    return merged_count
+
+
 def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
     """Guarantee every item in coderabbit.action_items and findings has priority_tier and priority_reason."""
     cr = diagram.get("coderabbit") if isinstance(diagram, dict) else None
     if not isinstance(cr, dict):
         return False
     from triage_engine import classify_priority_tier
+    from finding_verification import enrich_finding_verification, is_test_fixture_path
+
+    rev = diagram.get("source_revision") if isinstance(diagram.get("source_revision"), dict) else {}
+    audit_sha = str(rev.get("commit_sha") or diagram.get("commit_hash") or "").strip()
+    raw_local_path = str(diagram.get("local_path") or "").strip()
+    repo_dir = Path(raw_local_path) if raw_local_path and Path(raw_local_path).is_dir() else None
 
     changed = False
     for lst_key in ("action_items", "findings"):
@@ -2037,6 +2217,41 @@ def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
                     changed = True
                 if not item.get("priority_reason"):
                     item["priority_reason"] = r
+                    changed = True
+            needs_dep_recheck = (
+                str(item.get("priority_tier") or "").upper() == "P1"
+                and str(item.get("reachability_status") or "") in ("", "not_verified_static_only", "conditional_feature_unconfirmed")
+                and (
+                    str(item.get("category") or "").strip().lower() == "sca"
+                    or bool(item.get("package_name") or item.get("cve"))
+                )
+            )
+            needs_p2_recheck = (
+                str(item.get("priority_tier") or "").upper() == "P2"
+                and (
+                    str(item.get("scanner") or "").strip().lower() == "ruff"
+                    or "[ruff]" in str(item.get("title") or "").lower()
+                    or (
+                        repo_dir is not None
+                        and (
+                            "insecure-hash-algorithm-sha1" in str(item.get("rule_id") or "").lower()
+                            or "insecure-hash-algorithm-sha1" in str(item.get("title") or "").lower()
+                            or "detect-child-process" in str(item.get("rule_id") or "").lower()
+                            or "detect-child-process" in str(item.get("title") or "").lower()
+                        )
+                    )
+                )
+            )
+            needs_secret_recheck = (
+                str(item.get("priority_tier") or "").upper() == "P0"
+                and str(item.get("rule_id") or "").strip().lower() == "generic-api-key"
+                and is_test_fixture_path(str(item.get("file") or ""))
+            )
+            if not item.get("verification_status") or not item.get("next_verification_step") or needs_dep_recheck or needs_p2_recheck or needs_secret_recheck:
+                prev_tier = item.get("priority_tier")
+                prev_status = item.get("verification_status")
+                enrich_finding_verification(item, audit_commit_sha=audit_sha, repo_dir=repo_dir)
+                if item.get("priority_tier") != prev_tier or item.get("verification_status") != prev_status or not prev_status:
                     changed = True
     if not diagram.get("is_root"):
         from aspm_engine import _collect_active_findings
@@ -2171,6 +2386,8 @@ def _load_saved_analyses_unlocked() -> Dict[str, Any]:
                                     f_it["suppressed"] = False
                                     f_it.pop("suppression_status", None)
                                     f_it.pop("snooze_expires_at", None)
+            # Merge persisted CodeQL deep-SAST findings so P0-P3 KPIs & batch lists include them
+            _merge_codeql_findings_into_diagrams(data.get("diagrams", []))
             # Normalize any legacy sequence objects missing `diagram` or `id` and coderabbit stats
             for d in data.get("diagrams", []):
                 for idx, s in enumerate(d.get("sequences", [])):
@@ -2780,7 +2997,7 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
 
 
 def get_remediation_summary(state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Return all remediation tracking records with elapsed days and counts."""
+    """Return all remediation tracking records with elapsed days, counts, and enriched finding details."""
     st = state if isinstance(state, dict) else load_saved_analyses()
     raw_reqs = st.get("remediation_requests") if isinstance(st.get("remediation_requests"), dict) else {}
     now_dt = datetime.now(timezone.utc)
@@ -2790,11 +3007,49 @@ def get_remediation_summary(state: Optional[Dict[str, Any]] = None) -> Dict[str,
     overdue_3d = 0
     overdue_7d = 0
 
+    # Index active findings from diagrams so tracker rows can display rich details inline
+    by_fp: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    by_key: Dict[Tuple[str, str, str], Tuple[str, Dict[str, Any]]] = {}
+    for d in st.get("diagrams") or []:
+        if not isinstance(d, dict) or d.get("is_root"):
+            continue
+        did = str(d.get("id") or "")
+        repo_name = str(d.get("repo") or "").strip().lower()
+        cr = d.get("coderabbit") if isinstance(d.get("coderabbit"), dict) else {}
+        for item in (cr.get("action_items") or []) + (cr.get("findings") or []):
+            if not isinstance(item, dict):
+                continue
+            item_fp = str(item.get("fingerprint") or "").strip()
+            if item_fp and item_fp not in by_fp:
+                by_fp[item_fp] = (did, item)
+            clean_f = str(item.get("file") or "").split(" (Target:", 1)[0].strip().lower()
+            title_l = str(item.get("title") or "").strip().lower()
+            k = (repo_name, clean_f, title_l)
+            if k not in by_key:
+                by_key[k] = (did, item)
+
     for fp, rec in raw_reqs.items():
         if not isinstance(rec, dict):
             continue
         entry = dict(rec)
         entry.setdefault("fingerprint", fp)
+        matched = by_fp.get(fp)
+        if matched is None:
+            r_repo = str(entry.get("repo") or "").strip().lower()
+            r_file = str(entry.get("file") or "").split(" (Target:", 1)[0].strip().lower()
+            r_title = str(entry.get("title") or "").strip().lower()
+            matched = by_key.get((r_repo, r_file, r_title))
+        if matched is not None:
+            did, f_item = matched
+            entry.setdefault("diagram_id", did)
+            entry.setdefault("desc", str(f_item.get("desc") or f_item.get("comment") or "").strip())
+            entry.setdefault("priority_reason", str(f_item.get("priority_reason") or "").strip())
+            entry.setdefault("fix_cmd", str(f_item.get("fix_cmd") or "").strip())
+            entry.setdefault("original_priority", str(f_item.get("original_priority") or "").strip())
+            entry.setdefault("verification_status", str(f_item.get("verification_status") or "").strip())
+            entry.setdefault("verification_evidence", list(f_item.get("verification_evidence") or []))
+            entry.setdefault("next_verification_step", str(f_item.get("next_verification_step") or "").strip())
+            entry.setdefault("reachability_status", str(f_item.get("reachability_status") or "").strip())
         status = str(entry.get("status") or "requested").lower()
         elapsed_days = 0
         req_at = str(entry.get("requested_at") or "").strip()
@@ -2860,6 +3115,14 @@ def mark_remediation_requests(
                 reqs.pop(fp, None)
                 continue
             existing = reqs.get(fp) if isinstance(reqs.get(fp), dict) else {}
+            item_channel = str(it.get("channel") or "").strip().lower()
+            if item_channel not in ("slack", "github_issue", "manual"):
+                item_channel = safe_channel if safe_issue or not existing.get("channel") else str(existing.get("channel"))
+            item_note = str(it.get("note") or "").strip()[:300]
+            item_issue = str(it.get("issue_url") or "").strip()[:300]
+            item_status = str(it.get("status") or "requested").strip().lower()
+            if item_status not in ("requested", "resolved"):
+                item_status = "requested"
             reqs[fp] = {
                 "fingerprint": fp,
                 "index_code": str(it.get("index_code") or existing.get("index_code") or "").strip(),
@@ -2867,13 +3130,13 @@ def mark_remediation_requests(
                 "title": str(it.get("title") or existing.get("title") or "").strip(),
                 "file": str(it.get("file") or existing.get("file") or "").strip(),
                 "tier": str(it.get("tier") or it.get("priority_tier") or existing.get("tier") or "P1").upper(),
-                "status": "requested",
-                "requested_at": str(existing.get("requested_at") or now_iso),
-                "resolved_at": None,
-                "resolved_commit": None,
-                "channel": safe_channel if safe_issue or not existing.get("channel") else str(existing.get("channel")),
-                "note": safe_note if safe_note else str(existing.get("note") or ""),
-                "issue_url": safe_issue if safe_issue else str(existing.get("issue_url") or ""),
+                "status": item_status,
+                "requested_at": str(it.get("requested_at") or existing.get("requested_at") or now_iso),
+                "resolved_at": it.get("resolved_at") if item_status == "resolved" else None,
+                "resolved_commit": it.get("resolved_commit") if item_status == "resolved" else None,
+                "channel": item_channel,
+                "note": item_note or (safe_note if safe_note else str(existing.get("note") or "")),
+                "issue_url": item_issue or (safe_issue if safe_issue else str(existing.get("issue_url") or "")),
             }
 
         reconcile_remediation_requests(state)

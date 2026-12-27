@@ -388,7 +388,7 @@ def scan_eol_runtimes(repo: Path, match_component):
         is_eol = ev.get("is_eol") is True
         eol_date = str(ev.get("eol") or ev.get("eol_date") or "")
         cycle = str(ev.get("cycle") or "")
-        latest = str(ev.get("latest") or "")
+        latest_active_cycle = str(ev.get("latest_active_cycle") or "")
         if is_eol:
             sev_eol = "high" if ev.get("eol_over_1y") else "medium"
             tier_eol = "P1" if sev_eol == "high" else "P2"
@@ -401,7 +401,11 @@ def scan_eol_runtimes(repo: Path, match_component):
                 "file": f"runtime:{prod} (Target: {match_component('Dockerfile')})",
                 "desc": (
                     f"`{prod} {cycle}` は `{eol_date}` に公式サポート（EOL）が終了しています。"
-                    + (f" 最新サポート版（`{latest}` 等）への更新を推奨します。" if latest else "")
+                    + (
+                        f" サポート中の `{latest_active_cycle}` 系へのアップグレードを推奨します。"
+                        if latest_active_cycle
+                        else " サポート中の新しいメジャーバージョンへのアップグレードを推奨します。"
+                    )
                 ),
                 "official_source": f"https://endoflife.date/{prod}",
                 "scanner": "eol",

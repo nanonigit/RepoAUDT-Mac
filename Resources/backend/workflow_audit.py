@@ -139,18 +139,28 @@ def annotate_workflow_reachability(files: List[Path], findings: List[Dict[str, A
         except OSError:
             continue
 
+    from finding_verification import extract_workflow_evidence
+
     for item in findings:
         file_loc = str(item.get("file") or "").split(" (Target:", 1)[0]
         rel_path = file_loc.rsplit(":", 1)[0] if ":" in file_loc else file_loc
+        line_num = 1
+        if ":" in file_loc:
+            try:
+                line_num = int(file_loc.rsplit(":", 1)[1])
+            except ValueError:
+                line_num = 1
         text = content_by_name.get(rel_path, "")
         if not text:
             continue
         rule_id = str(item.get("rule_id") or "")
+        is_mitigated = False
         if rule_id == "dangerous-triggers" and "pull_request_target" in text:
             if re.search(r"ref:\s*\$\{\{\s*github\.(?:workflow_sha|event\.pull_request\.base\.sha)\s*\}\}", text):
                 item["reachability"] = "mitigated"
                 item["severity"] = "medium"
                 item["desc"] = str(item.get("desc") or "") + " [Mitigated: actions/checkout が安全なベース/ワークフローSHAを明示指定しています]"
+                is_mitigated = True
         elif rule_id == "template-injection":
             lines_list = item.get("lines") or []
             file_lines = text.splitlines()
@@ -161,6 +171,15 @@ def annotate_workflow_reachability(files: List[Path], findings: List[Dict[str, A
                 item["reachability"] = "mitigated"
                 item["severity"] = "medium"
                 item["desc"] = str(item.get("desc") or "") + " [Mitigated: toJSON() による安全なシリアライズを検知]"
+                is_mitigated = True
+        wf_ev = extract_workflow_evidence(
+            text,
+            file_path=rel_path,
+            line=line_num,
+            rule_id=rule_id,
+            mitigated=is_mitigated,
+        )
+        item.update(wf_ev)
     return findings
 
 

@@ -198,34 +198,88 @@ class SyncDaemon:
         self._thread: Optional[threading.Thread] = None
         self._wake_event = threading.Event()
         self._lock = threading.Lock()
+        self._events_mtime: float = 0.0
+        self._revocations_mtime: float = 0.0
         self._load_config()
         self._load_revocations()
         self._load_events()
 
-    def _load_events(self) -> None:
+    def _merge_event_lists(
+        self,
+        primary: List[Dict[str, Any]],
+        secondary: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        merged: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        for lst in (secondary, primary):
+            for ev in lst:
+                if not isinstance(ev, dict):
+                    continue
+                key = (
+                    str(ev.get("repo") or ""),
+                    str(ev.get("new_commit") or ""),
+                    str(ev.get("detected_at") or ""),
+                )
+                merged[key] = ev
+        return sorted(
+            merged.values(),
+            key=lambda e: str(e.get("detected_at") or ""),
+            reverse=True,
+        )[:200]
+
+    def _load_events(self, *, merge: bool = False) -> None:
         try:
             p = _monitor_events_path()
             if p.exists():
+                mtime = p.stat().st_mtime
                 data = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     if isinstance(data.get("detected_updates"), list):
-                        self.detected_updates = sorted(
-                            data["detected_updates"],
-                            key=lambda e: str(e.get("detected_at") or "") if isinstance(e, dict) else "",
-                            reverse=True,
-                        )[:200]
-                    if isinstance(data.get("last_check_time"), str):
-                        self.last_check_time = data["last_check_time"]
-                    if isinstance(data.get("last_sync_time"), str):
-                        self.last_sync_time = data["last_sync_time"]
-                    if isinstance(data.get("last_check_summary"), str):
-                        self.last_check_summary = data["last_check_summary"]
+                        disk_events = [e for e in data["detected_updates"] if isinstance(e, dict)]
+                        if merge and self.detected_updates:
+                            self.detected_updates = self._merge_event_lists(disk_events, self.detected_updates)
+                        else:
+                            self.detected_updates = sorted(
+                                disk_events,
+                                key=lambda e: str(e.get("detected_at") or ""),
+                                reverse=True,
+                            )[:200]
+                    disk_check = data.get("last_check_time")
+                    if isinstance(disk_check, str) and (not self.last_check_time or disk_check >= self.last_check_time):
+                        self.last_check_time = disk_check
+                        if isinstance(data.get("last_check_summary"), str):
+                            self.last_check_summary = data["last_check_summary"]
+                    disk_sync = data.get("last_sync_time")
+                    if isinstance(disk_sync, str) and (not self.last_sync_time or disk_sync >= self.last_sync_time):
+                        self.last_sync_time = disk_sync
+                self._events_mtime = mtime
+        except Exception:
+            pass
+
+    def _reload_events_if_changed(self) -> None:
+        try:
+            p = _monitor_events_path()
+            if p.exists():
+                mtime = p.stat().st_mtime
+                if mtime > self._events_mtime:
+                    self._load_events(merge=True)
         except Exception:
             pass
 
     def _save_events(self) -> None:
         try:
             p = _monitor_events_path()
+            # Merge any updates written concurrently by headless launchd before overwriting
+            if p.exists():
+                try:
+                    if p.stat().st_mtime > self._events_mtime:
+                        disk_data = json.loads(p.read_text(encoding="utf-8"))
+                        if isinstance(disk_data, dict) and isinstance(disk_data.get("detected_updates"), list):
+                            self.detected_updates = self._merge_event_lists(
+                                self.detected_updates,
+                                disk_data["detected_updates"],
+                            )
+                except Exception:
+                    pass
             self.detected_updates = sorted(
                 self.detected_updates,
                 key=lambda e: str(e.get("detected_at") or "") if isinstance(e, dict) else "",
@@ -244,6 +298,7 @@ class SyncDaemon:
                 ),
                 encoding="utf-8",
             )
+            self._events_mtime = p.stat().st_mtime
         except Exception:
             pass
 
@@ -251,13 +306,23 @@ class SyncDaemon:
         try:
             p = _revocations_path()
             if p.exists():
+                mtime = p.stat().st_mtime
                 data = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     self.revocations = {
                         str(k): v for k, v in data.items() if isinstance(v, dict)
                     }
+                self._revocations_mtime = mtime
         except Exception:
             self.revocations = {}
+
+    def _reload_revocations_if_changed(self) -> None:
+        try:
+            p = _revocations_path()
+            if p.exists() and p.stat().st_mtime > self._revocations_mtime:
+                self._load_revocations()
+        except Exception:
+            pass
 
     def _save_revocations(self) -> None:
         try:
@@ -359,6 +424,8 @@ class SyncDaemon:
 
     def status_dict(self) -> Dict[str, Any]:
         with self._lock:
+            self._reload_events_if_changed()
+            self._reload_revocations_if_changed()
             rev_list = sorted(
                 self.revocations.values(),
                 key=lambda r: (bool(r.get("revoked_confirmed")), str(r.get("resolved_at") or "")),
@@ -885,28 +952,19 @@ def _collect_engine_finding_counts() -> Dict[str, Dict[str, int]]:
         for g in ("sca", "malware", "secrets", "sast")
     }
     try:
+        from finding_verification import build_unified_findings_snapshot
+
         st = analyzer.load_saved_analyses()
         diagrams = st.get("diagrams") if isinstance(st, dict) else []
-        for d in diagrams or []:
-            if not isinstance(d, dict) or d.get("is_root"):
+        snap = build_unified_findings_snapshot(diagrams or [], include_suppressed=False)
+        for it in snap.get("findings") or []:
+            if str(it.get("scanner") or "").strip().lower() == "codeql":
                 continue
-            cr = d.get("coderabbit") if isinstance(d.get("coderabbit"), dict) else {}
-            actions = cr.get("action_items") if isinstance(cr.get("action_items"), list) else []
-            seen: set = set()
-            for it in actions:
-                if not isinstance(it, dict) or it.get("suppressed"):
-                    continue
-                t_str = str(it.get("title") or "")
-                f_str = str(it.get("file") or "").split(" (Target:")[0]
-                dedup = (t_str, f_str)
-                if dedup in seen:
-                    continue
-                seen.add(dedup)
-                tier = str(it.get("priority_tier") or "P2").upper()
-                if tier not in ("P0", "P1", "P2", "P3"):
-                    tier = "P2"
-                grp = _classify_finding_engine_group(it)
-                counts[grp][tier] += 1
+            tier = str(it.get("priority_tier") or "P2").upper()
+            if tier not in ("P0", "P1", "P2", "P3"):
+                tier = "P2"
+            grp = _classify_finding_engine_group(it)
+            counts[grp][tier] += 1
     except Exception:
         pass
     return counts
@@ -1208,7 +1266,20 @@ def get_codeql_state() -> Dict[str, Any]:
         "codeql_state.json",
         {"last_scanned_at": "", "scanned_repos": [], "findings": [], "tier_counts": {"P0": 0, "P1": 0, "P2": 0, "P3": 0}},
     )
-    st["tier_counts"] = _count_tiers_from_list(st.get("findings") or [])
+    from triage_engine import classify_codeql_rule
+
+    findings = st.get("findings") or []
+    for f in findings:
+        if isinstance(f, dict):
+            c_tier, c_reason, c_sev = classify_codeql_rule(
+                str(f.get("rule_id") or "codeql"),
+                str(f.get("severity") or "medium"),
+            )
+            f["tier"] = c_tier
+            f["priority_tier"] = c_tier
+            f["priority_reason"] = c_reason
+            f["severity"] = c_sev
+    st["tier_counts"] = _count_tiers_from_list(findings)
     st["job"] = _snapshot_bg_job(_CODEQL_JOB, _CODEQL_JOB_LOCK)
     return st
 
@@ -1543,13 +1614,15 @@ def run_codeql_deep_scan(
                         last_err = f"CodeQL 実行エラー ({repo_name}): {exc}"
                         continue
 
+                from triage_engine import classify_codeql_rule
+
                 for run in sarif.get("runs") or []:
                     for res in run.get("results") or []:
                         rule_id = str(res.get("ruleId") or "codeql")
                         msg = str((res.get("message") or {}).get("text") or rule_id)
                         level = str(res.get("level") or "warning").lower()
-                        sev = "high" if level == "error" else ("medium" if level == "warning" else "low")
-                        tier = "P1" if sev == "high" else ("P2" if sev == "medium" else "P3")
+                        raw_sev = "high" if level == "error" else ("medium" if level == "warning" else "low")
+                        tier, reason, sev = classify_codeql_rule(rule_id, raw_sev)
                         locs = res.get("locations") or []
                         file_uri = ""
                         line_no = 1
@@ -1562,6 +1635,8 @@ def run_codeql_deep_scan(
                             "rule_id": rule_id,
                             "severity": sev,
                             "tier": tier,
+                            "priority_tier": tier,
+                            "priority_reason": reason,
                             "file": f"{file_uri}:{line_no}" if file_uri else "",
                             "message": msg[:260],
                         })
@@ -1701,7 +1776,10 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(403, {"error": "Cross-Origin request forbidden"})
             return
         if (urllib.parse.urlparse(self.path).path in {
-                "/api/report/client-draft", "/api/report/client-pdf-html"
+                "/api/report/client-draft",
+                "/api/report/client-draft/autofill",
+                "/api/report/client-pdf-html",
+                "/api/report/portfolio-pdf-html",
             } and not self._is_client_report_origin()):
             self._send_json(403, {"error": "Client report data is available only to the local app origin."})
             return
@@ -1759,6 +1837,54 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             return
         if self.path.startswith("/api/settings"):
             self._send_json(200, security_audit_engine.get_masked_settings())
+            return
+        if self.path.startswith("/api/findings/summary"):
+            from finding_verification import build_unified_findings_snapshot
+            parsed_url = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            include_supp = (qs.get("include_suppressed") or ["0"])[0].strip() == "1"
+            state = analyzer.load_saved_analyses()
+            snap = build_unified_findings_snapshot(state.get("diagrams", []), include_suppressed=include_supp)
+            self._send_json(200, {
+                "ok": True,
+                "repository_count": snap["repository_count"],
+                "active_total": snap["active_total"],
+                "tier_counts": snap["tier_counts"],
+                "original_tier_counts": snap["original_tier_counts"],
+                "accounting": snap["accounting"],
+                "queue_counts": snap["queue_counts"],
+                "verification_status_counts": snap["verification_status_counts"],
+            })
+            return
+        if self.path.startswith("/api/findings/export"):
+            from finding_verification import (
+                build_unified_findings_snapshot,
+                export_masked_findings_csv,
+                export_masked_findings_json,
+            )
+            parsed_url = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            fmt = (qs.get("format") or ["json"])[0].strip().lower()
+            include_supp = (qs.get("include_suppressed") or ["0"])[0].strip() == "1"
+            state = analyzer.load_saved_analyses()
+            snap = build_unified_findings_snapshot(state.get("diagrams", []), include_suppressed=include_supp)
+            stamp = datetime.now().strftime("%Y-%m-%d")
+            if fmt == "csv":
+                csv_bytes = export_masked_findings_csv(snap).encode("utf-8-sig")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="repoaudt-findings-{stamp}.csv"')
+                self.send_header("Content-Length", str(len(csv_bytes)))
+                self.end_headers()
+                self.wfile.write(csv_bytes)
+                return
+            json_bytes = export_masked_findings_json(snap).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="repoaudt-findings-{stamp}.json"')
+            self.send_header("Content-Length", str(len(json_bytes)))
+            self.end_headers()
+            self.wfile.write(json_bytes)
             return
         if self.path.startswith("/api/aspm"):
             import aspm_engine
@@ -1909,6 +2035,24 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/findings/suppressed"):
             self._send_json(200, {"suppressed": analyzer.get_suppressed_findings()})
             return
+        if self.path.startswith("/api/commits/activity"):
+            import commit_activity
+            parsed_url = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            try:
+                days_q = int((qs.get("days") or [str(commit_activity.DEFAULT_DAYS)])[0])
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "days must be an integer"})
+                return
+            force_q = (qs.get("force") or ["0"])[0].strip() == "1"
+            state = analyzer.load_saved_analyses()
+            try:
+                self._send_json(200, commit_activity.build_activity(
+                    state.get("diagrams", []), days=days_q, force=force_q,
+                ))
+            except Exception as exc:
+                self._send_json(502, {"ok": False, "error": f"commit activity failed: {exc}"})
+            return
         if self.path.startswith("/api/monitor/status"):
             _SYNC_DAEMON.enrich_revocation_history()
             self._send_json(200, _SYNC_DAEMON.status_dict())
@@ -1941,7 +2085,10 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(403, {"error": "Cross-Origin request forbidden"})
             return
         if (urllib.parse.urlparse(self.path).path in {
-                "/api/report/client-draft", "/api/report/client-pdf-html"
+                "/api/report/client-draft",
+                "/api/report/client-draft/autofill",
+                "/api/report/client-pdf-html",
+                "/api/report/portfolio-pdf-html",
             } and not self._is_client_report_origin()):
             self._send_json(403, {"error": "Client report data is available only to the local app origin."})
             return
@@ -1973,6 +2120,47 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(500, {"ok": False, "error": "Could not save the local report draft."})
             return
 
+        if self.path == "/api/report/client-draft/autofill":
+            from client_audit_report import (
+                autofill_client_report_draft,
+                get_client_report_draft,
+                report_readiness,
+                save_client_report_draft,
+            )
+            try:
+                submitted = json.loads(body_raw) if body_raw else {}
+                lang = "en" if submitted.get("lang") == "en" else "ja"
+                apply_status = submitted.get("apply_recommended_status") is True
+                diagrams = analyzer.load_saved_analyses().get("diagrams", [])
+                base_draft = submitted.get("draft")
+                if not isinstance(base_draft, dict):
+                    repo_q = str(submitted.get("repo") or "").strip()
+                    base_draft = get_client_report_draft(diagrams, repo_q, _data_dir_path())
+                filled = autofill_client_report_draft(
+                    base_draft,
+                    lang=lang,
+                    apply_recommended_status=apply_status,
+                )
+                saved = save_client_report_draft(diagrams, filled, _data_dir_path())
+                self._send_json(200, {"ok": True, "draft": saved, "readiness": report_readiness(saved, lang=lang)})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(422, {"ok": False, "error": str(exc)})
+            except OSError:
+                self._send_json(500, {"ok": False, "error": "Could not save the autofilled report draft."})
+            return
+
+        if self.path == "/api/report/portfolio-pdf-html":
+            from client_audit_report import build_portfolio_client_report_pages
+            try:
+                submitted = json.loads(body_raw) if body_raw else {}
+                lang = "en" if submitted.get("lang") == "en" else "ja"
+                diagrams = analyzer.load_saved_analyses().get("diagrams", [])
+                pages = build_portfolio_client_report_pages(diagrams, meta=submitted, lang=lang)
+                self._send_json(200, {"ok": True, "pages": pages, "lang": lang})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(422, {"ok": False, "error": str(exc)})
+            return
+
         if self.path == "/api/report/client-pdf-html":
             from client_audit_report import _build_review_pages, get_stored_client_report, report_readiness
             try:
@@ -1987,7 +2175,8 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 if final and not readiness["ready"]:
                     self._send_json(422, {"ok": False, "error": "Complete the report checks before exporting the delivery copy." if lang == "en" else "提出版の出力前に、必須項目と提出前チェックを完了してください。", "readiness": readiness})
                     return
-                pages = _build_review_pages(report, lang=lang, final=final)
+                font_preset = str(submitted.get("font_preset") or "biz_gothic")
+                pages = _build_review_pages(report, lang=lang, final=final, font_preset=font_preset)
                 self._send_json(200, {"ok": True, "pages": pages, "lang": lang, "readiness": readiness, "final": final})
             except (ValueError, json.JSONDecodeError) as exc:
                 self._send_json(422, {"ok": False, "error": str(exc)})

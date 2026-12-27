@@ -167,6 +167,8 @@ struct MainContentView: View {
     @State private var drilldownCopyNotice: String?
     @State private var remediationRequests: [String: RemediationRequestRecord] = [:]
     @State private var pendingUnmarkItems: [DrilldownFindingItem] = []
+    @State private var lastUnmarkedRecords: [RemediationRequestRecord] = []
+    @State private var undoUnmarkToken: UUID = UUID()
     @State private var remediationRequestedCount = 0
     @State private var remediationResolvedCount = 0
     @State private var remediationOverdue3dCount = 0
@@ -248,6 +250,10 @@ struct MainContentView: View {
     @AppStorage("showDetailedTrendChart") private var showDetailedTrendChart = false
     @AppStorage("riskTrendChartMode") private var riskTrendChartMode = "p0p1_count"
     @AppStorage("riskTrendRange") private var riskTrendRangeRaw = "1d"
+    @AppStorage("dashboardLayoutStyle") private var dashboardLayoutStyle = "executive"
+    @AppStorage(UIFontScale.storageKey) private var uiFontScale: Double = UIFontScale.defaultScale
+    @State private var showFontScalePopover = false
+    @State private var simpleActionableFindings: [SimpleActionFinding] = []
     @State private var showAspmLegend = false
     @AppStorage("dashboardSectionOrder") private var dashboardSectionOrderRaw = "kpi,details"
     @AppStorage("dashboardDetailTab") private var dashboardDetailTab = "remediation"
@@ -258,6 +264,8 @@ struct MainContentView: View {
     @State private var remediationTrackerPageIndex = 0
     @State private var remediationTrackerTab = "pending"
     @State private var remediationTrackerTierFilter = "ALL"
+    @State private var remediationTrackerStatusTab = "pending"
+    @State private var expandedTrackerIds: Set<String> = []
     @State private var drilldownSubTierFilter = "ALL"
     // Native SwiftUI single-repository audit view state
     @State private var repoAuditItems: [DrilldownFindingItem] = []
@@ -283,6 +291,11 @@ struct MainContentView: View {
     @State private var seenMonitorUpdateKeys: Set<String> = []
     @State private var monitorUpdates: [MonitorUpdateEvent] = []
     @State private var showNotificationSettingsSheet = false
+    @State private var showClientReportStudio = false
+    @State private var clientReportStudioInitialRepo: String = ""
+    @State private var tierDeltaSheetContext: TierDeltaContext? = nil
+    @State private var tierDeltaNewItems: [DrilldownFindingItem] = []
+    @State private var tierDeltaLoadingNew = false
     @State private var notifMacosEnabled = true
     @State private var notifGoogleChatWebhookInput = ""
     @State private var notifGoogleChatConfigured = false
@@ -564,15 +577,23 @@ struct MainContentView: View {
         NavigationSplitView {
             List(selection: $selection) {
                 Section(english ? "Workspace" : "ワークスペース") {
-                    ForEach([WorkspacePage.dashboard, .audit, .chat, .architecture]) { item in
-                        Label(item.title(english: english), systemImage: item.symbol)
+                    let visibleWorkspacePages: [WorkspacePage] = dashboardLayoutStyle == "simple"
+                        ? [.dashboard, .audit]
+                        : [.dashboard, .audit, .chat, .architecture]
+                    ForEach(visibleWorkspacePages) { item in
+                        let labelTitle = (dashboardLayoutStyle == "simple" && item == .dashboard)
+                            ? (english ? "Home" : "ホーム")
+                            : item.title(english: english)
+                        Label(labelTitle, systemImage: item.symbol)
                             .tag(item.rawValue)
                     }
                 }
-                Section(english ? "System" : "システム") {
-                    Label(english ? "AI connections" : "AI 接続", systemImage: "brain").tag(WorkspacePage.ai.rawValue)
-                    Label("MCP", systemImage: "point.3.filled.connected.trianglepath.dotted").tag(WorkspacePage.mcp.rawValue)
-                    Label(english ? "Runtime & Update" : "実行環境・更新", systemImage: "wrench.and.screwdriver").tag(WorkspacePage.system.rawValue)
+                if dashboardLayoutStyle != "simple" {
+                    Section(english ? "System" : "システム") {
+                        Label(english ? "AI connections" : "AI 接続", systemImage: "brain").tag(WorkspacePage.ai.rawValue)
+                        Label("MCP", systemImage: "point.3.filled.connected.trianglepath.dotted").tag(WorkspacePage.mcp.rawValue)
+                        Label(english ? "Runtime & Update" : "実行環境・更新", systemImage: "wrench.and.screwdriver").tag(WorkspacePage.system.rawValue)
+                    }
                 }
                 Section {
                     if repositoriesExpanded {
@@ -618,7 +639,7 @@ struct MainContentView: View {
                                 } else if repo.findings > 0 {
                                     let sevColor = SemanticColors.severityColor(repo.severity)
                                     Text("\(repo.findings)")
-                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .uiFont(.caption2.monospacedDigit().weight(.semibold))
                                         .foregroundStyle(sevColor)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
@@ -645,6 +666,30 @@ struct MainContentView: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .bottom) {
+                if dashboardLayoutStyle == "simple" {
+                    VStack(spacing: 0) {
+                        Divider()
+                        Button {
+                            dashboardLayoutStyle = "executive"
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .uiFont(.caption2)
+                                Text(english ? "Switch to Standard Mode →" : "標準モードへ切替 →")
+                                    .uiFont(.caption)
+                                Spacer()
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .background(.bar)
+                }
+            }
             .searchable(text: $query, placement: .sidebar,
                         prompt: english ? "Find repositories" : "リポジトリを検索")
             .navigationSplitViewColumnWidth(min: 200, ideal: 280, max: 520)
@@ -656,7 +701,7 @@ struct MainContentView: View {
                 ZStack {
                 Color(nsColor: .windowBackgroundColor)
                 if backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/index.html") {
-                    PortalWebView(url: url, coordinator: coordinator)
+                    PortalWebView(url: url, coordinator: coordinator, pageZoom: uiFontScale)
                         .opacity(nativePage || !coordinator.ready ? 0 : 1)
                         .allowsHitTesting(!nativePage && coordinator.ready)
                         .accessibilityHidden(nativePage || !coordinator.ready)
@@ -742,6 +787,28 @@ struct MainContentView: View {
                         }
                         .help(english ? "Show or hide details" : "詳細を表示・非表示")
                         .disabled(!coordinator.ready)
+                    }
+                    Button {
+                        showFontScalePopover.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Aa")
+                                .font(.system(size: 12, weight: .semibold))
+                            if !UIFontScale.isSelected(uiFontScale, preset: UIFontScale.defaultScale) {
+                                Text(UIFontScale.percentLabel(for: uiFontScale))
+                                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                    .help(
+                        english
+                            ? "Text size (\(UIFontScale.percentLabel(for: uiFontScale))) · ⌘+ / ⌘- / ⌘0"
+                            : "文字サイズ（\(UIFontScale.percentLabel(for: uiFontScale))） · ⌘+ / ⌘- / ⌘0"
+                    )
+                    .popover(isPresented: $showFontScalePopover, arrowEdge: .bottom) {
+                        FontScalePopoverView(english: english)
                     }
                     Picker(english ? "Language" : "言語", selection: $language) {
                         Text("日本語").tag("ja")
@@ -857,7 +924,7 @@ struct MainContentView: View {
                 // Row 1: Full-width title (no vertical wrap) + Re-verify + Count + Close
                 HStack(spacing: 10) {
                     Text(filter.title)
-                        .font(.title3.bold())
+                        .uiFont(.title3.bold())
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 8)
@@ -890,7 +957,7 @@ struct MainContentView: View {
                             ? (english ? "\(resolvedRecords.count) resolved" : "修正済 \(resolvedRecords.count) 件")
                             : (english ? "\(filteredItems.count) / \(drilldownItems.count)" : "\(filteredItems.count) / \(drilldownItems.count) 件")
                     )
-                    .font(.caption.monospacedDigit())
+                    .uiFont(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     Button(english ? "Close" : "閉じる") {
                         drilldownFilter = nil
@@ -900,7 +967,7 @@ struct MainContentView: View {
 
                 // Row 2: Filters, view switcher, and copy actions
                 if !drilldownItems.isEmpty || !resolvedRecords.isEmpty {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Picker("", selection: $drilldownRequestFilter) {
                             Text(english ? "All" : "すべて").tag("all")
                             Text(english ? "Unrequested" : "未依頼").tag("unrequested")
@@ -942,6 +1009,7 @@ struct MainContentView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .fixedSize()
                             .disabled(resolvedRecords.isEmpty)
                         } else {
                             let unrequestedItems = tierScopedItems.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
@@ -1001,6 +1069,7 @@ struct MainContentView: View {
                             }
                             .menuStyle(.borderedButton)
                             .controlSize(.small)
+                            .fixedSize()
                             .disabled(groups.isEmpty && unrequestedItems.isEmpty)
                         }
                     }
@@ -1013,7 +1082,7 @@ struct MainContentView: View {
                             drilldownSubTierFilter = "ALL"
                         } label: {
                             Text(english ? "All (\(drilldownItems.count))" : "すべて (\(drilldownItems.count))")
-                                .font(.caption.monospacedDigit().weight(allSel ? .bold : .medium))
+                                .uiFont(.caption.monospacedDigit().weight(allSel ? .bold : .medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(allSel ? Color.accentColor.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
@@ -1030,7 +1099,7 @@ struct MainContentView: View {
                                 drilldownSubTierFilter = t
                             } label: {
                                 Text("\(t) (\(cnt))")
-                                    .font(.caption.monospacedDigit().weight(isSel ? .bold : .medium))
+                                    .uiFont(.caption.monospacedDigit().weight(isSel ? .bold : .medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
                                     .background(isSel ? tint.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
@@ -1045,14 +1114,14 @@ struct MainContentView: View {
                 if !drilldownItems.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "paperplane")
-                            .font(.caption2)
+                            .uiFont(.caption2)
                             .foregroundStyle(SemanticColors.role("infoText"))
                         Text(
                             english
                                 ? "Mark as Requested (paperplane) tracks findings in the Dashboard's Remediation Request Tracker with elapsed days and automatic resolution on re-scan."
                                 : "紙飛行機ボタン（依頼済みにする）でチェックした指摘はダッシュボードの「修正依頼トラッカー」に記録され、経過日数と再スキャン時の自動解消を追跡します。"
                         )
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                     }
@@ -1072,7 +1141,7 @@ struct MainContentView: View {
                             let badge = rec.indexCode.isEmpty ? rec.tier : rec.indexCode
                             HStack(alignment: .top, spacing: 10) {
                                 Text(badge)
-                                    .font(.caption2.monospaced().bold())
+                                    .uiFont(.caption2.monospaced().bold())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(SemanticColors.role("successText").opacity(0.18), in: Capsule())
@@ -1080,10 +1149,10 @@ struct MainContentView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
                                         Text(localizedFindingTitle(rec.title))
-                                            .font(.subheadline.weight(.semibold))
+                                            .uiFont(.subheadline.weight(.semibold))
                                             .lineLimit(2)
                                         Text(english ? "✓ Resolved" : "✓ 修正確認済")
-                                            .font(.caption2.bold())
+                                            .uiFont(.caption2.bold())
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1)
                                             .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
@@ -1091,12 +1160,12 @@ struct MainContentView: View {
                                     }
                                     HStack(spacing: 6) {
                                         Text("\(rec.repo) · \(rec.file)")
-                                            .font(.caption.monospaced())
+                                            .uiFont(.caption.monospaced())
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                         if let sha = rec.resolvedCommit, !sha.isEmpty {
                                             Text("HEAD: \(String(sha.prefix(7)))")
-                                                .font(.caption2.monospaced())
+                                                .uiFont(.caption2.monospaced())
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }
@@ -1109,7 +1178,7 @@ struct MainContentView: View {
                                                 .foregroundStyle(SemanticColors.role("successText"))
                                         }
                                     }
-                                    .font(.caption2.monospacedDigit())
+                                    .uiFont(.caption2.monospacedDigit())
                                     .foregroundStyle(.tertiary)
                                 }
                                 Spacer()
@@ -1149,11 +1218,11 @@ struct MainContentView: View {
                                         } label: {
                                             HStack(spacing: 6) {
                                                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                                    .font(.caption.weight(.semibold))
+                                                    .uiFont(.caption.weight(.semibold))
                                                     .foregroundStyle(.secondary)
                                                     .frame(width: 12)
                                                 Text(group.tier)
-                                                    .font(.caption2.bold())
+                                                    .uiFont(.caption2.bold())
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
                                                     .background(group.tierColor.opacity(0.18), in: Capsule())
@@ -1166,11 +1235,11 @@ struct MainContentView: View {
                                         } label: {
                                             HStack(spacing: 5) {
                                                 Text(localizedFindingTitle(group.title))
-                                                    .font(.subheadline.weight(.semibold))
+                                                    .uiFont(.subheadline.weight(.semibold))
                                                     .lineLimit(2)
                                                     .multilineTextAlignment(.leading)
                                                 Image(systemName: "info.circle")
-                                                    .font(.caption)
+                                                    .uiFont(.caption)
                                                     .foregroundStyle(SemanticColors.role("infoText"))
                                             }
                                         }
@@ -1199,7 +1268,7 @@ struct MainContentView: View {
                                                 return english ? "\(reqMatches.count)/\(group.items.count) req" : "\(reqMatches.count)/\(group.items.count) 依頼済"
                                             }()
                                             Text(badgeText)
-                                                .font(.caption2.bold())
+                                                .uiFont(.caption2.bold())
                                                 .padding(.horizontal, 7)
                                                 .padding(.vertical, 2)
                                                 .background(badgeColor.opacity(0.18), in: Capsule())
@@ -1210,7 +1279,7 @@ struct MainContentView: View {
                                                 ? "\(group.items.count) items · \(group.repoCount) repos"
                                                 : "\(group.items.count)件 · \(group.repoCount)リポジトリ"
                                         )
-                                        .font(.caption.monospacedDigit())
+                                        .uiFont(.caption.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                         Button {
                                             if allRequested {
@@ -1276,20 +1345,20 @@ struct MainContentView: View {
                                                         HStack(spacing: 6) {
                                                             if !item.indexCode.isEmpty {
                                                                 Text(item.indexCode)
-                                                                    .font(.caption2.monospaced().bold())
+                                                                    .uiFont(.caption2.monospaced().bold())
                                                                     .padding(.horizontal, 6)
                                                                     .padding(.vertical, 1)
                                                                     .background(item.tierColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
                                                                     .foregroundStyle(item.tierColor)
                                                             }
                                                             Text(item.repoName)
-                                                                .font(.caption.weight(.semibold))
+                                                                .uiFont(.caption.weight(.semibold))
                                                             if let rec, isReq {
                                                                 let col: Color = rec.elapsedDays >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
                                                                 Text(rec.elapsedDays >= 1
                                                                     ? (english ? "Requested \(rec.elapsedDays)d ago" : "依頼済 \(rec.elapsedDays)日経過")
                                                                     : (english ? "Requested" : "依頼済"))
-                                                                    .font(.caption2.bold())
+                                                                    .uiFont(.caption2.bold())
                                                                     .padding(.horizontal, 6)
                                                                     .padding(.vertical, 1)
                                                                     .background(col.opacity(0.16), in: Capsule())
@@ -1300,19 +1369,19 @@ struct MainContentView: View {
                                                                     NSWorkspace.shared.open(url)
                                                                 } label: {
                                                                     Text("Issue ↗")
-                                                                        .font(.caption2.weight(.semibold))
+                                                                        .uiFont(.caption2.weight(.semibold))
                                                                         .foregroundStyle(SemanticColors.role("actionText"))
                                                                 }
                                                                 .buttonStyle(.plain)
                                                             }
                                                         }
                                                         Text(item.file.isEmpty ? item.title : item.file)
-                                                            .font(.caption.monospaced())
+                                                            .uiFont(.caption.monospaced())
                                                             .foregroundStyle(.secondary)
                                                             .lineLimit(1)
                                                         if !item.reason.isEmpty {
                                                             Text(localizedPriorityReason(item.reason))
-                                                                .font(.caption2)
+                                                                .uiFont(.caption2)
                                                                 .foregroundStyle(.tertiary)
                                                                 .lineLimit(1)
                                                         }
@@ -1384,7 +1453,7 @@ struct MainContentView: View {
                         VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .top, spacing: 10) {
                             Text(item.indexCode.isEmpty ? item.tier : item.indexCode)
-                                .font(.caption2.monospaced().bold())
+                                .uiFont(.caption2.monospaced().bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(item.tierColor.opacity(0.18), in: Capsule())
@@ -1396,11 +1465,11 @@ struct MainContentView: View {
                                     } label: {
                                         HStack(spacing: 5) {
                                             Text(localizedFindingTitle(item.title))
-                                                .font(.subheadline.weight(.semibold))
+                                                .uiFont(.subheadline.weight(.semibold))
                                                 .lineLimit(2)
                                                 .multilineTextAlignment(.leading)
                                             Image(systemName: "info.circle")
-                                                .font(.caption)
+                                                .uiFont(.caption)
                                                 .foregroundStyle(SemanticColors.role("infoText"))
                                         }
                                     }
@@ -1417,7 +1486,7 @@ struct MainContentView: View {
                                     }
                                     if let rec, isReq {
                                         Text(rec.elapsedDays >= 1 ? (english ? "Requested \(rec.elapsedDays)d" : "依頼済 \(rec.elapsedDays)日") : (english ? "Requested" : "依頼済"))
-                                            .font(.caption2.bold())
+                                            .uiFont(.caption2.bold())
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1)
                                             .background(SemanticColors.role("infoText").opacity(0.16), in: Capsule())
@@ -1425,12 +1494,12 @@ struct MainContentView: View {
                                     }
                                 }
                                 Text("\(item.repoName) · \(item.file)")
-                                    .font(.caption)
+                                    .uiFont(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                 if !item.reason.isEmpty {
                                     Text(localizedPriorityReason(item.reason))
-                                        .font(.caption2)
+                                        .uiFont(.caption2)
                                         .foregroundStyle(.tertiary)
                                         .lineLimit(1)
                                 }
@@ -1474,14 +1543,14 @@ struct MainContentView: View {
                 }
             }
             .padding(20)
-            .frame(minWidth: 820, minHeight: 520)
+            .frame(minWidth: 960, minHeight: 560)
             .overlay(alignment: .bottom) {
                 if let notice = drilldownCopyNotice {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
                         Text(notice)
                     }
-                    .font(.caption.weight(.semibold))
+                    .uiFont(.caption.weight(.semibold))
                     .foregroundStyle(SemanticColors.role("successText"))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -1491,10 +1560,13 @@ struct MainContentView: View {
                     .padding(.bottom, 16)
                     .allowsHitTesting(false)
                     .transition(.opacity)
+                } else if !lastUnmarkedRecords.isEmpty {
+                    undoUnmarkToastBar()
                 }
             }
             .animation(.easeInOut(duration: 0.18), value: drilldownCopyNotice)
-            .confirmationDialog(
+            .animation(.easeInOut(duration: 0.18), value: lastUnmarkedRecords.count)
+            .alert(
                 pendingUnmarkItems.count > 1
                     ? (english
                        ? "Unmark \(pendingUnmarkItems.count) requested findings?"
@@ -1503,11 +1575,13 @@ struct MainContentView: View {
                        ? "Unmark this finding as requested?"
                        : "この指摘の「依頼済み」を解除しますか？"),
                 isPresented: Binding(
-                    get: { !pendingUnmarkItems.isEmpty },
+                    get: { drilldownFilter != nil && !pendingUnmarkItems.isEmpty },
                     set: { if !$0 { pendingUnmarkItems = [] } }
-                ),
-                titleVisibility: .visible
+                )
             ) {
+                Button(english ? "Cancel" : "キャンセル", role: .cancel) {
+                    pendingUnmarkItems = []
+                }
                 Button(
                     pendingUnmarkItems.count > 1
                         ? (english ? "Unmark \(pendingUnmarkItems.count) Items" : "\(pendingUnmarkItems.count) 件を解除する")
@@ -1518,23 +1592,69 @@ struct MainContentView: View {
                     pendingUnmarkItems = []
                     Task { await toggleRemediationRequest(items: targets, requested: false) }
                 }
-                Button(english ? "Cancel" : "キャンセル", role: .cancel) {
-                    pendingUnmarkItems = []
-                }
+            } message: {
+                Text(
+                    english
+                        ? "This removes the request tracking and elapsed-day record. You can still Undo immediately after."
+                        : "依頼済みマークと経過日数の記録が解除されます（解除直後は「元に戻す」で復元できます）。"
+                )
+            }
+            .applyAppFontScale(uiFontScale)
+        }
+        .alert(
+            pendingUnmarkItems.count > 1
+                ? (english
+                   ? "Unmark \(pendingUnmarkItems.count) requested findings?"
+                   : "\(pendingUnmarkItems.count) 件の「依頼済み」を解除しますか？")
+                : (english
+                   ? "Unmark this finding as requested?"
+                   : "この指摘の「依頼済み」を解除しますか？"),
+            isPresented: Binding(
+                get: { drilldownFilter == nil && !pendingUnmarkItems.isEmpty },
+                set: { if !$0 { pendingUnmarkItems = [] } }
+            )
+        ) {
+            Button(english ? "Cancel" : "キャンセル", role: .cancel) {
+                pendingUnmarkItems = []
+            }
+            Button(
+                pendingUnmarkItems.count > 1
+                    ? (english ? "Unmark \(pendingUnmarkItems.count) Items" : "\(pendingUnmarkItems.count) 件を解除する")
+                    : (english ? "Unmark" : "解除する"),
+                role: .destructive
+            ) {
+                let targets = pendingUnmarkItems
+                pendingUnmarkItems = []
+                Task { await toggleRemediationRequest(items: targets, requested: false) }
+            }
+        } message: {
+            Text(
+                english
+                    ? "This removes the request tracking and elapsed-day record. You can still Undo immediately after."
+                    : "依頼済みマークと経過日数の記録が解除されます（解除直後は「元に戻す」で復元できます）。"
+            )
+        }
+        .overlay(alignment: .bottom) {
+            if drilldownFilter == nil && !lastUnmarkedRecords.isEmpty {
+                undoUnmarkToastBar()
             }
         }
         .sheet(isPresented: $showRemediationTrackerSheet) {
             remediationTrackerSheet()
+                .applyAppFontScale(uiFontScale)
         }
         .sheet(isPresented: $showAddRepoSheet) {
             addRepositorySheet()
                 .frame(width: 520)
+                .applyAppFontScale(uiFontScale)
         }
         .sheet(isPresented: $showDastSheet) {
             dastScanSheet()
+                .applyAppFontScale(uiFontScale)
         }
         .sheet(isPresented: $showCodeqlSheet) {
             codeqlScanSheet()
+                .applyAppFontScale(uiFontScale)
         }
         .overlay(alignment: .bottomTrailing) {
             VStack(alignment: .trailing, spacing: 8) {
@@ -1550,10 +1670,10 @@ struct MainContentView: View {
                                         ? "DAST Scanning (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · ~\(formatDurationShort(dastJobEta)) left"
                                         : "外形診断 DAST 実行中 (\(min(dastJobCompleted + 1, max(1, dastJobTotal)))/\(max(1, dastJobTotal))) · 残り約 \(formatDurationShort(dastJobEta))"
                                 )
-                                .font(.caption.weight(.semibold))
+                                .uiFont(.caption.weight(.semibold))
                                 if !dastJobTarget.isEmpty {
                                     Text(dastJobTarget)
-                                        .font(.caption2.monospaced())
+                                        .uiFont(.caption2.monospaced())
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -1580,10 +1700,10 @@ struct MainContentView: View {
                                         ? "CodeQL Deep Scan (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · ~\(formatDurationShort(codeqlJobEta)) left"
                                         : "CodeQL 深掘り解析中 (\(min(codeqlJobCompleted + 1, max(1, codeqlJobTotal)))/\(max(1, codeqlJobTotal))) · 残り約 \(formatDurationShort(codeqlJobEta))"
                                 )
-                                .font(.caption.weight(.semibold))
+                                .uiFont(.caption.weight(.semibold))
                                 if !codeqlJobTarget.isEmpty {
                                     Text(codeqlJobTarget)
-                                        .font(.caption2.monospaced())
+                                        .uiFont(.caption2.monospaced())
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -1601,12 +1721,28 @@ struct MainContentView: View {
             }
             .padding(16)
         }
+        .sheet(item: $tierDeltaSheetContext) { ctx in
+            tierDeltaDetailSheet(ctx)
+                .applyAppFontScale(uiFontScale)
+        }
+        .sheet(isPresented: $showClientReportStudio) {
+            ClientReportStudioView(
+                port: backend.port,
+                english: english,
+                repoNames: repositories.map(\.name),
+                initialRepo: clientReportStudioInitialRepo,
+                onClose: { showClientReportStudio = false }
+            )
+            .applyAppFontScale(uiFontScale)
+        }
         .sheet(isPresented: $showNotificationSettingsSheet) {
             notificationSettingsSheet()
+                .applyAppFontScale(uiFontScale)
         }
         .sheet(item: $crossCheckTarget) { item in
             crossCheckResultSheet(for: item)
                 .frame(minWidth: 640, minHeight: 380)
+                .applyAppFontScale(uiFontScale)
         }
         .confirmationDialog(
             reposPendingDeletion.count > 1
@@ -1711,7 +1847,7 @@ struct MainContentView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: repositoriesExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
+                        .uiFont(.caption2.weight(.semibold))
                     Text(titleText)
                 }
                 .contentShape(Rectangle())
@@ -1730,9 +1866,9 @@ struct MainContentView: View {
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.up.arrow.down")
-                        .font(.caption2)
+                        .uiFont(.caption2)
                     Text(sortOrder.shortTitle(english: english))
-                        .font(.caption2.weight(.medium))
+                        .uiFont(.caption2.weight(.medium))
                 }
                 .foregroundStyle(sortOrder == .defaultOrder ? Color.secondary : Color.accentColor)
             }
@@ -1751,10 +1887,10 @@ struct MainContentView: View {
     private var loadingView: some View {
         VStack(spacing: 16) {
             if let error = coordinator.loadError {
-                Image(systemName: "exclamationmark.octagon").font(.largeTitle).foregroundStyle(SemanticColors.role("dangerText"))
+                Image(systemName: "exclamationmark.octagon").uiFont(.largeTitle).foregroundStyle(SemanticColors.role("dangerText"))
                 Text(english ? "Could not load the workspace" : "ワークスペースを読み込めません")
-                    .font(.title2.bold())
-                Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    .uiFont(.title2.bold())
+                Text(error).uiFont(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 Button(english ? "Try again" : "再試行") { coordinator.reload() }
             } else {
                 ProgressView()
@@ -1776,65 +1912,83 @@ struct MainContentView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center, spacing: 12) {
                     Text(english ? "Automated Repository Audit" : "リポジトリ自動監査")
-                        .font(.title2.bold())
+                        .uiFont(.title2.bold())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text(appVersionLabel)
-                        .font(.caption.monospaced())
+                        .uiFont(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.secondary.opacity(0.16), in: Capsule())
-                    Spacer()
-                    Menu {
-                        Button {
-                            Task { await reloadAndAnalyzeRepositories(force: false) }
-                        } label: {
-                            Label(
-                                english ? "Analyze Updated Only (Skip Unchanged)" : "変更ありのみ解析（変更なしはスキップ）",
-                                systemImage: "play.fill"
-                            )
-                        }
-                        Button {
-                            Task { await reloadAndAnalyzeRepositories(force: true) }
-                        } label: {
-                            Label(
-                                english ? "Force Full Re-analysis (Ignore Unchanged)" : "強制的に全リポジトリを再解析（スキップなし）",
-                                systemImage: "arrow.clockwise"
-                            )
-                        }
-                    } label: {
-                        if refreshingList {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text(english ? "Analyzing…" : "解析中…")
+                        .fixedSize(horizontal: true, vertical: false)
+                    Picker("", selection: $dashboardLayoutStyle) {
+                        Text(english ? "Simple" : "かんたん").tag("simple")
+                        Text(english ? "Standard" : "標準").tag("executive")
+                        Text(english ? "Detailed" : "詳細").tag("classic")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: CGFloat((230.0 * max(1.0, UIFontScale.clamp(uiFontScale))).rounded()))
+                    .help(
+                        english
+                            ? "Simple: Non-engineer view / Standard: Visual overview with charts / Detailed: Full audit tools & commit monitor"
+                            : "かんたん: 非エンジニア向け / 標準: グラフで全体把握 / 詳細: コミット監視・監査エンジン等すべての機能"
+                    )
+                    Spacer(minLength: 8)
+                    if dashboardLayoutStyle != "simple" {
+                        Menu {
+                            Button {
+                                Task { await reloadAndAnalyzeRepositories(force: false) }
+                            } label: {
+                                Label(
+                                    english ? "Analyze Updated Only (Skip Unchanged)" : "変更ありのみ解析（変更なしはスキップ）",
+                                    systemImage: "play.fill"
+                                )
                             }
-                        } else {
-                            Label(english ? "Analyze All" : "全リポジトリを解析", systemImage: "play.fill")
+                            Button {
+                                Task { await reloadAndAnalyzeRepositories(force: true) }
+                            } label: {
+                                Label(
+                                    english ? "Force Full Re-analysis (Ignore Unchanged)" : "強制的に全リポジトリを再解析（スキップなし）",
+                                    systemImage: "arrow.clockwise"
+                                )
+                            }
+                        } label: {
+                            if refreshingList {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text(english ? "Analyzing…" : "解析中…")
+                                }
+                            } else {
+                                Label(english ? "Analyze All" : "全リポジトリを解析", systemImage: "play.fill")
+                            }
+                        } primaryAction: {
+                            Task { await reloadAndAnalyzeRepositories(force: false) }
                         }
-                    } primaryAction: {
-                        Task { await reloadAndAnalyzeRepositories(force: false) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(refreshingList || !backend.isReady || allRepos.isEmpty)
+                        .help(english ? "Click to analyze updated repos, or open menu to force full re-analysis" : "クリックで変更ありを解析、右のメニューから「強制的に全リポジトリを再解析」を選択できます")
+                        Button {
+                            addRepoError = nil
+                            showAddRepoSheet = true
+                        } label: {
+                            Label(english ? "Add Repository" : "リポジトリを追加", systemImage: "plus")
+                                .foregroundStyle(.primary)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!backend.isReady)
+                        .help(english ? "Analyze a GitHub URL" : "GitHub URL を指定して解析")
+                        Divider()
+                            .frame(height: 18)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(refreshingList || !backend.isReady || allRepos.isEmpty)
-                    .help(english ? "Click to analyze updated repos, or open menu to force full re-analysis" : "クリックで変更ありを解析、右のメニューから「強制的に全リポジトリを再解析」を選択できます")
-                    Button {
-                        addRepoError = nil
-                        showAddRepoSheet = true
-                    } label: {
-                        Label(english ? "Add Repository" : "リポジトリを追加", systemImage: "plus")
-                            .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!backend.isReady)
-                    .help(english ? "Analyze a GitHub URL" : "GitHub URL を指定して解析")
-                    Divider()
-                        .frame(height: 18)
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(appVersionLabel)
-                            .font(.caption2.monospaced())
+                            .uiFont(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                         if !lastUpdateCheckLabel.isEmpty {
                             Text(english ? "Checked: \(lastUpdateCheckLabel)" : "確認: \(lastUpdateCheckLabel)")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1868,12 +2022,14 @@ struct MainContentView: View {
                     guard backend.isReady else { return }
                     await refreshAspmPortfolio()
                     await refreshRemediationRequests()
+                    await refreshSimpleActionableFindings()
                     await refreshThreatFeed(force: false)
                     await refreshEngineStatus(force: false)
                     while !Task.isCancelled {
                         await fetchMonitorStatus()
                         await refreshAspmPortfolio()
                         await refreshRemediationRequests()
+                        await refreshSimpleActionableFindings()
                         try? await Task.sleep(for: .seconds(15))
                     }
                 }
@@ -1881,16 +2037,16 @@ struct MainContentView: View {
                     GroupBox {
                         HStack(alignment: .top, spacing: 14) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.title2)
+                                .uiFont(.title2)
                                 .foregroundStyle(SemanticColors.role("dangerText"))
                                 .padding(.top, 2)
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(ghIssue)
-                                    .font(.headline)
+                                    .uiFont(.headline)
                                     .foregroundStyle(SemanticColors.role("dangerText"))
                                 if let ghGuide = githubConnectionGuide {
                                     Text(ghGuide)
-                                        .font(.callout)
+                                        .uiFont(.callout)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -1942,6 +2098,70 @@ struct MainContentView: View {
                 let syncLatestAnalyzed = formattedAnalysisDate(lastCompletedSyncAt)
                 let latestAnalyzed = (repoLatestAnalyzed + (syncLatestAnalyzed.map { [$0] } ?? [])).max()
 
+                if dashboardLayoutStyle == "simple" {
+                    SimpleDashboardView(
+                        snapshot: buildSimpleDashboardSnapshot(allRepos: allRepos, latestAnalyzed: latestAnalyzed ?? ""),
+                        english: english,
+                        actions: SimpleDashboardActions(
+                            onCheckLatest: {
+                                Task { await reloadAndAnalyzeRepositories(force: false) }
+                            },
+                            onAddRepository: {
+                                addRepoError = nil
+                                showAddRepoSheet = true
+                            },
+                            onOpenReportStudio: {
+                                showClientReportStudio = true
+                            },
+                            onCopyAndRequestGroup: { findings, friendlyCategoryJa, friendlyCategoryEn in
+                                await copyAndRequestSimpleGroup(
+                                    findings: findings,
+                                    friendlyCategoryJa: friendlyCategoryJa,
+                                    friendlyCategoryEn: friendlyCategoryEn
+                                )
+                            },
+                            onOpenDetails: { tier, repoId, title in
+                                openDrilldown(tier: tier, diagramId: repoId, title: title)
+                            },
+                            onOpenTracker: {
+                                showRemediationTrackerSheet = true
+                            }
+                        )
+                    )
+                } else if dashboardLayoutStyle == "executive" {
+                    ExecutiveDashboardView(
+                        snapshot: buildExecutiveDashboardSnapshot(allRepos: allRepos, latestAnalyzed: latestAnalyzed ?? ""),
+                        english: english,
+                        selectedRangeRaw: $riskTrendRangeRaw,
+                        selectedChartMode: $riskTrendChartMode,
+                        actions: ExecutiveDashboardActions(
+                            onOpenTier: { tier, repoId, title in
+                                openDrilldown(tier: tier, diagramId: repoId, title: title)
+                            },
+                            onOpenRepo: { repoId in
+                                selection = ["repo:\(repoId)"]
+                                coordinator.page = .audit
+                                coordinator.send("repository", value: repoId)
+                                coordinator.send("page", value: WorkspacePage.audit.command)
+                            },
+                            onOpenRemediationTracker: {
+                                showRemediationTrackerSheet = true
+                            },
+                            onTriggerMonitorCheck: {
+                                Task { await triggerMonitorCheckNow() }
+                            },
+                            onOpenAuditList: {
+                                showPage(.audit)
+                            },
+                            onSwitchToClassic: { targetTab in
+                                if let tab = targetTab {
+                                    dashboardDetailTab = tab
+                                }
+                                dashboardLayoutStyle = "classic"
+                            }
+                        )
+                    )
+                } else {
                 ForEach(orderedDashboardSections, id: \.self) { sectionId in
                     switch sectionId {
                     case "kpi":
@@ -1949,7 +2169,7 @@ struct MainContentView: View {
                             HStack(spacing: 8) {
                                 if let copyStatus = highRiskCopyStatus {
                                     Text(copyStatus)
-                                        .font(.caption.weight(.semibold))
+                                        .uiFont(.caption.weight(.semibold))
                                         .foregroundStyle(SemanticColors.role("successText"))
                                 }
                                 if !highRiskRepos.isEmpty {
@@ -1963,7 +2183,7 @@ struct MainContentView: View {
                                             }
                                         } else {
                                             Label(
-                                                english ? "Copy High-Risk Report" : "重大・高リスクを一括コピー",
+                                                english ? "Copy High-Risk" : "重大・高リスクを一括コピー",
                                                 systemImage: "doc.on.doc"
                                             )
                                         }
@@ -1971,41 +2191,46 @@ struct MainContentView: View {
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
                                     .disabled(copyingHighRiskReport || !backend.isReady)
+                                }
 
+                                if !repositories.isEmpty {
                                     Button {
-                                        Task { await copySlackDigestReport() }
+                                        clientReportStudioInitialRepo = ""
+                                        showClientReportStudio = true
                                     } label: {
                                         Label(
-                                            english ? "Slack Digest" : "Slack共有サマリー",
-                                            systemImage: "text.bubble"
-                                        )
-                                        .foregroundStyle(.primary)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(copyingHighRiskReport || !backend.isReady)
-
-                                    Button {
-                                        Task { await exportAuditPdfReport() }
-                                    } label: {
-                                        Label(
-                                            english ? "Export PDF" : "PDF報告書",
+                                            english ? "Client Report" : "顧客提出レポート",
                                             systemImage: "doc.richtext"
                                         )
                                         .foregroundStyle(.primary)
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
+                                    .disabled(!backend.isReady)
+
+                                    Menu {
+                                        Button {
+                                            Task { await exportMaskedFindings(format: "csv") }
+                                        } label: {
+                                            Label(english ? "Masked CSV (All Findings)" : "マスク済み CSV（全件）", systemImage: "tablecells")
+                                        }
+                                        Button {
+                                            Task { await exportMaskedFindings(format: "json") }
+                                        } label: {
+                                            Label(english ? "Masked JSON (All Findings + Counts)" : "マスク済み JSON（全件・内訳付）", systemImage: "curlybraces")
+                                        }
+                                    } label: {
+                                        Label(
+                                            english ? "Export" : "データ出力",
+                                            systemImage: "square.and.arrow.up"
+                                        )
+                                        .foregroundStyle(.primary)
+                                    }
+                                    .menuStyle(.borderedButton)
+                                    .controlSize(.small)
+                                    .fixedSize()
                                     .disabled(copyingHighRiskReport || !backend.isReady)
                                 }
-                                Button {
-                                    showPage(.audit)
-                                } label: {
-                                    Label(english ? "Open Audit List" : "監査結果一覧を見る", systemImage: "arrow.right.circle")
-                                        .foregroundStyle(.primary)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                             }
                         } content: {
                             let p01Total = p0Total + p1Total
@@ -2042,7 +2267,7 @@ struct MainContentView: View {
                                             english ? "\(allRepos.count) repos" : "\(allRepos.count) リポジトリ",
                                             systemImage: "folder.fill"
                                         )
-                                        .font(.caption.weight(.medium))
+                                        .uiFont(.caption.weight(.medium))
                                         .foregroundStyle(.primary)
                                     }
                                     .buttonStyle(.plain)
@@ -2053,7 +2278,7 @@ struct MainContentView: View {
                                         openDrilldown(tier: nil, title: english ? "All Findings" : "全リポジトリの指摘一覧")
                                     } label: {
                                         Text(english ? "Total: \(totalFindings) findings" : "総指摘: \(totalFindings)件")
-                                            .font(.caption.monospacedDigit().weight(.medium))
+                                            .uiFont(.caption.monospacedDigit().weight(.medium))
                                             .foregroundStyle(.primary)
                                     }
                                     .buttonStyle(.plain)
@@ -2068,7 +2293,7 @@ struct MainContentView: View {
                                                 ? "P0/P1 Priority: \(p01Total) (\(highRiskRepos.count) repos)"
                                                 : "要優先対応（P0/P1）: \(p01Total)件 · \(highRiskRepos.count)リポジトリ"
                                         )
-                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .uiFont(.caption.monospacedDigit().weight(.semibold))
                                         .foregroundStyle(p01Total > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
                                     }
                                     .buttonStyle(.plain)
@@ -2076,7 +2301,7 @@ struct MainContentView: View {
                                     if let liveRisk = liveOrgRisk {
                                         Text("·").foregroundStyle(.tertiary)
                                         Text("Risk \(liveRisk)/100")
-                                            .font(.caption.monospacedDigit().weight(.semibold))
+                                            .uiFont(.caption.monospacedDigit().weight(.semibold))
                                             .foregroundStyle(riskScoreColor(liveRisk))
                                     }
 
@@ -2087,13 +2312,13 @@ struct MainContentView: View {
                                             english ? "Updated \(latest)" : "最終解析 \(latest)",
                                             systemImage: "clock"
                                         )
-                                        .font(.caption2.monospacedDigit())
+                                        .uiFont(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                     }
 
                                     if aspmHistory.filter({ $0.orgRiskScore != nil }).count >= 1 || !aspmRepos.isEmpty {
                                         Text(english ? "Sparklines: Last 20 scans" : "ミニグラフ: 直近20回")
-                                            .font(.caption2)
+                                            .uiFont(.caption2)
                                             .foregroundStyle(.tertiary)
                                         Button {
                                             withAnimation(.easeInOut(duration: 0.16)) {
@@ -2104,7 +2329,7 @@ struct MainContentView: View {
                                                 Image(systemName: "chart.xyaxis.line")
                                                 Text(english ? (showDetailedTrendChart ? "Hide Trend" : "Trend Detail") : (showDetailedTrendChart ? "推移を閉じる" : "推移詳細"))
                                                 Image(systemName: showDetailedTrendChart ? "chevron.up" : "chevron.down")
-                                                    .font(.system(size: 9))
+                                                    .uiFont(.system(size: 9))
                                             }
                                             .foregroundStyle(showDetailedTrendChart ? Color.accentColor : .primary)
                                         }
@@ -2286,14 +2511,14 @@ struct MainContentView: View {
                                             VStack(spacing: 0) {
                                                 HStack(spacing: 6) {
                                                     Image(systemName: tab.symbol)
-                                                        .font(.caption.weight(.semibold))
+                                                        .uiFont(.caption.weight(.semibold))
                                                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                                                     Text(tab.title)
-                                                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                                        .uiFont(.subheadline.weight(isSelected ? .semibold : .medium))
                                                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                                                     if !tab.badge.isEmpty {
                                                         Text(tab.badge)
-                                                            .font(.caption2.monospacedDigit().bold())
+                                                            .uiFont(.caption2.monospacedDigit().bold())
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 1)
                                                             .background(
@@ -2351,7 +2576,7 @@ struct MainContentView: View {
                                         HStack(spacing: 8) {
                                             if !auditDbUpdateNotice.isEmpty {
                                                 Text(auditDbUpdateNotice)
-                                                    .font(.caption2.weight(.semibold))
+                                                    .uiFont(.caption2.weight(.semibold))
                                                     .foregroundStyle(SemanticColors.role("successText"))
                                                     .lineLimit(1)
                                             }
@@ -2416,7 +2641,7 @@ struct MainContentView: View {
                                             Image(systemName: "checkmark.shield.fill")
                                                 .foregroundStyle(SemanticColors.role("successText"))
                                             Text(english ? "No active remediation requests or pending key revocations." : "現在、対応待ちの修正依頼や未確認のキー失効はありません。")
-                                                .font(.caption)
+                                                .uiFont(.caption)
                                                 .foregroundStyle(.secondary)
                                         }
                                         .padding(14)
@@ -2438,15 +2663,15 @@ struct MainContentView: View {
                                         Label(english ? "Legend" : "見方", systemImage: "questionmark.circle")
                                     }
                                     .buttonStyle(.borderless)
-                                    .font(.caption)
+                                    .uiFont(.caption)
                                     .popover(isPresented: $showAspmLegend, arrowEdge: .top) {
                                         VStack(alignment: .leading, spacing: 8) {
                                             Text(english ? "ASPM Portfolio Guide" : "ASPM ポートフォリオの見方")
-                                                .font(.headline)
+                                                .uiFont(.headline)
                                             Text(english
                                                 ? "• Gate: 🔴 BLOCK (unresolved P0 / Tier1 KEV) · 🟡 WARN (P1) · 🟢 PASS (clean)\n• Tier: Business criticality weight (Tier 1 Prod 1.5x / Tier 2 Internal 1.0x / Tier 3 Demo 0.5x)\n• Risk 0–100: Higher = riskier (P0–P3 × Tier × Public visibility)\n• Domains: Sec (Secrets) · SCA (Deps) · SAST (Code) · CI (Actions) · IaC (Infra) · GH (Repo Posture)\n• Status: ✅ Clean · ⚠️ Issues · ⬜ Unscanned (Blind Spot) · ➖ N/A"
                                                 : "• ゲート: 🔴 BLOCK (P0/本番KEV残存) · 🟡 WARN (P1残存) · 🟢 PASS (安全)\n• Tier: 業務重要度重み (Tier 1 本番 1.5x / Tier 2 社内 1.0x / Tier 3 デモ 0.5x)\n• Risk 0–100: 高いほど危険 (P0〜P3 × Tier × 公開設定)\n• 6領域: Sec=鍵 · SCA=依存 · SAST=静的解析 · CI=Actions · IaC=構成 · GH=GitHub設定\n• 状態: ✅問題なし · ⚠️指摘あり · ⬜未検査 (Blind Spot) · ➖対象外")
-                                                .font(.caption)
+                                                .uiFont(.caption)
                                                 .fixedSize(horizontal: false, vertical: true)
                                         }
                                         .padding(14)
@@ -2458,7 +2683,7 @@ struct MainContentView: View {
                                         Label(english ? "Refresh" : "更新", systemImage: "arrow.clockwise")
                                     }
                                     .buttonStyle(.borderless)
-                                    .font(.caption)
+                                    .uiFont(.caption)
                                 }
                             } content: {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -2467,7 +2692,7 @@ struct MainContentView: View {
                                             ? "🔴 BLOCK (P0) · 🟡 WARN (P1) · 🟢 PASS  |  Sec=Secrets · SCA=Deps · SAST=Code · CI=Actions · IaC=Infra · GH=Posture  |  ✅ Clean  ⚠️ Issues  ⬜ Unscanned  ➖ N/A"
                                             : "🔴 BLOCK (P0) · 🟡 WARN (P1) · 🟢 PASS  ｜  Sec=鍵 · SCA=依存 · SAST=静的 · CI=Actions · IaC=構成 · GH=設定  ｜  ✅安全  ⚠️指摘  ⬜未検査  ➖対象外"
                                     )
-                                    .font(.caption2)
+                                    .uiFont(.caption2)
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
@@ -2480,23 +2705,23 @@ struct MainContentView: View {
                                             } label: {
                                                 HStack(spacing: 10) {
                                                     Text(item.gateEmoji + " " + item.releaseGate)
-                                                        .font(.caption.weight(.bold))
+                                                        .uiFont(.caption.weight(.bold))
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 2)
                                                         .background(item.gateColor.opacity(0.15), in: Capsule())
                                                         .foregroundStyle(item.gateColor)
                                                     Text(item.repo)
-                                                        .font(.subheadline.weight(.semibold))
+                                                        .uiFont(.subheadline.weight(.semibold))
                                                         .lineLimit(1)
                                                     Text(item.criticalityLabel(english: english))
-                                                        .font(.caption2)
+                                                        .uiFont(.caption2)
                                                         .foregroundStyle(.secondary)
                                                     Spacer()
                                                     Text("Risk \(item.riskScore)/100")
-                                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                                        .uiFont(.caption.monospacedDigit().weight(.semibold))
                                                         .foregroundStyle(riskScoreColor(item.riskScore))
                                                     Text(item.coverageCompact)
-                                                        .font(.caption2.monospaced())
+                                                        .uiFont(.caption2.monospaced())
                                                         .foregroundStyle(.secondary)
                                                 }
                                                 .padding(.horizontal, 12)
@@ -2572,13 +2797,255 @@ struct MainContentView: View {
                         EmptyView()
                     }
                 }
+                }
             }
             .padding(.top, 14)
             .padding(.horizontal, 28)
             .padding(.bottom, 28)
-            .frame(maxWidth: 1100, alignment: .leading)
+            .frame(maxWidth: dashboardLayoutStyle == "simple" ? 920 : (dashboardLayoutStyle == "executive" ? 1240 : 1100), alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    private func refreshSimpleActionableFindings() async {
+        guard backend.isReady else { return }
+        guard let state = try? await requestJSON("/api/state"),
+              let diagrams = state["diagrams"] as? [[String: Any]] else { return }
+        var collected: [SimpleActionFinding] = []
+        for d in diagrams {
+            if (d["is_root"] as? Bool) == true { continue }
+            let did = (d["id"] as? String) ?? ""
+            let repoName = (d["repo"] as? String) ?? (d["github_url"] as? String) ?? "Repository"
+            let cr = d["coderabbit"] as? [String: Any]
+            let actions = cr?["action_items"] as? [[String: Any]] ?? []
+            var seen = Set<String>()
+            for it in actions {
+                if (it["suppressed"] as? Bool) == true { continue }
+                let t = ((it["priority_tier"] as? String) ?? "P2").uppercased()
+                guard t == "P0" || t == "P1" else { continue }
+                let titleStr = (it["title"] as? String) ?? ""
+                let fileStr = ((it["file"] as? String) ?? "").components(separatedBy: " (Target:").first ?? ""
+                let fp = (it["fingerprint"] as? String) ?? ""
+                let key = "\(did)|\(titleStr)|\(fileStr)"
+                if seen.contains(key) { continue }
+                seen.insert(key)
+                collected.append(SimpleActionFinding(
+                    id: key,
+                    diagramId: did,
+                    repoName: repoName,
+                    tier: t,
+                    title: titleStr,
+                    file: fileStr,
+                    category: (it["category"] as? String) ?? "",
+                    ruleId: (it["rule_id"] as? String) ?? "",
+                    reason: (it["priority_reason"] as? String) ?? "",
+                    fingerprint: fp,
+                    indexCode: (it["index_code"] as? String) ?? "",
+                    isRequested: false
+                ))
+            }
+        }
+        await MainActor.run {
+            simpleActionableFindings = collected
+        }
+    }
+
+    private func buildSimpleDashboardSnapshot(allRepos: [WorkspaceRepository], latestAnalyzed: String) -> SimpleDashboardSnapshot {
+        let simpleRepos: [SimpleRepoSummary] = aspmRepos.map { a in
+            SimpleRepoSummary(
+                id: a.id,
+                name: a.repo,
+                releaseGate: a.releaseGate,
+                p0: a.p0,
+                p1: a.p1,
+                p2: a.p2,
+                p3: a.p3
+            )
+        }
+        let enrichedFindings: [SimpleActionFinding] = simpleActionableFindings.map { f in
+            let req = remediationRequests[f.fingerprint]?.status == "requested"
+            return SimpleActionFinding(
+                id: f.id,
+                diagramId: f.diagramId,
+                repoName: f.repoName,
+                tier: f.tier,
+                title: f.title,
+                file: f.file,
+                category: f.category,
+                ruleId: f.ruleId,
+                reason: f.reason,
+                fingerprint: f.fingerprint,
+                indexCode: f.indexCode,
+                isRequested: req
+            )
+        }
+        let overdueCount = remediationRequests.values.filter { $0.status == "requested" && $0.elapsedDays >= 3 }.count
+        return SimpleDashboardSnapshot(
+            repos: simpleRepos,
+            actionableFindings: enrichedFindings,
+            remediationRequestedCount: remediationRequestedCount,
+            remediationOverdueCount: overdueCount,
+            remediationResolvedCount: remediationResolvedCount,
+            latestCheckedLabel: latestAnalyzed,
+            isChecking: monitorChecking,
+            isBusyAnalyzing: refreshingList
+        )
+    }
+
+    private func copyAndRequestSimpleGroup(
+        findings: [SimpleActionFinding],
+        friendlyCategoryJa: String,
+        friendlyCategoryEn: String
+    ) async {
+        guard !findings.isEmpty else { return }
+        let repoName = findings.first?.repoName ?? "Repository"
+        let isUrgent = findings.contains { $0.tier.uppercased() == "P0" }
+        let urgencyJa = isUrgent ? "【緊急・今すぐ対応】" : "【重要・早めの確認】"
+        let urgencyEn = isUrgent ? "[URGENT]" : "[HIGH PRIORITY]"
+
+        var lines: [String] = [
+            "\(urgencyJa) セキュリティ修正のご依頼（\(repoName) / \(findings.count)件）",
+            "概要: \(friendlyCategoryJa)",
+            "",
+            "■ 対象箇所（ファイル・行番号）:"
+        ]
+        for f in findings {
+            let loc = f.file.isEmpty ? f.title : f.file
+            let code = f.indexCode.isEmpty ? "[\(f.tier)]" : "[\(f.indexCode)]"
+            lines.append("- \(code) `\(loc)` — \(f.title)")
+        }
+        lines.append("")
+        lines.append("■ 対応のお願い（チェックリスト）:")
+        lines.append("1. 上記ファイル・該当行の内容を確認し、原因を修正してください。")
+        if isUrgent {
+            lines.append("2. APIキーや認証情報が含まれる場合は、コードから削除した上で必ずキーの再発行・無効化を行ってください。")
+            lines.append("3. 修正をプッシュ後、RepoAUDT Mac の再チェックで解消を確認します。")
+        } else {
+            lines.append("2. 修正をプッシュ後、RepoAUDT Mac の再チェックで解消を確認します。")
+        }
+        lines.append("")
+        lines.append("---")
+        lines.append("\(urgencyEn) Security Remediation Request (\(repoName) / \(findings.count) item(s))")
+        lines.append("Summary: \(friendlyCategoryEn)")
+        lines.append("")
+        lines.append("Target Locations (File & Line):")
+        for f in findings {
+            let loc = f.file.isEmpty ? f.title : f.file
+            let code = f.indexCode.isEmpty ? "[\(f.tier)]" : "[\(f.indexCode)]"
+            lines.append("- \(code) `\(loc)` — \(f.title)")
+        }
+        lines.append("")
+        lines.append("Action Checklist:")
+        lines.append("1. Review the files and line numbers above and remediate the root cause.")
+        if isUrgent {
+            lines.append("2. If any API keys or credentials are exposed, remove them from the repository and immediately revoke/rotate the compromised keys.")
+            lines.append("3. Push the fix and confirm resolution on the next RepoAUDT Mac rescan.")
+        } else {
+            lines.append("2. Push the fix and confirm resolution on the next RepoAUDT Mac rescan.")
+        }
+
+        let text = lines.joined(separator: "\n")
+        await MainActor.run {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+
+        let drilldownItemsToMark: [DrilldownFindingItem] = findings.map { f in
+            DrilldownFindingItem(
+                id: f.id,
+                diagramId: f.diagramId,
+                repoName: f.repoName,
+                tier: f.tier,
+                title: f.title,
+                file: f.file,
+                reason: f.reason,
+                fingerprint: f.fingerprint,
+                indexCode: f.indexCode
+            )
+        }
+        await toggleRemediationRequest(items: drilldownItemsToMark, requested: true)
+    }
+
+    private func buildExecutiveDashboardSnapshot(allRepos: [WorkspaceRepository], latestAnalyzed: String) -> ExecutiveDashboardSnapshot {
+        let repoMap = Dictionary(uniqueKeysWithValues: allRepos.map { ($0.id, $0) })
+        let allReqValues = Array(remediationRequests.values)
+        let execRepos: [ExecRepoSummary] = aspmRepos.map { a in
+            let repoReqs = allReqValues.filter { $0.repo.caseInsensitiveCompare(a.repo) == .orderedSame }
+            let repoRevs = revocationChecks.filter { $0.repo.caseInsensitiveCompare(a.repo) == .orderedSame }
+            return ExecRepoSummary(
+                id: a.id,
+                name: a.repo,
+                riskScore: a.riskScore,
+                releaseGate: a.releaseGate,
+                p0: a.p0,
+                p1: a.p1,
+                p2: a.p2,
+                p3: a.p3,
+                coverageCompact: a.coverageCompact,
+                analyzedAt: repoMap[a.id]?.analyzedAt,
+                remediationRequestedCount: repoReqs.filter { $0.status == "requested" }.count,
+                remediationOverdueCount: repoReqs.filter { $0.status == "requested" && $0.elapsedDays >= 3 }.count,
+                remediationResolvedCount: repoReqs.filter { $0.status == "resolved" }.count,
+                pendingRevocationsCount: repoRevs.filter { !$0.revokedConfirmed }.count,
+                confirmedRevocationsCount: repoRevs.filter { $0.revokedConfirmed }.count
+            )
+        }
+        let execHistory: [ExecHistoryPoint] = aspmHistory.compactMap { h in
+            guard let dt = h.parsedDate else { return nil }
+            return ExecHistoryPoint(
+                id: h.id,
+                date: dt,
+                orgRiskScore: h.orgRiskScore ?? h.riskScore,
+                orgP0: h.orgP0Count ?? h.p0Count,
+                orgP1: h.orgP1Count ?? h.p1Count,
+                newCount: h.newCount,
+                resolvedCount: h.resolvedCount
+            )
+        }
+        let execUpdates: [ExecCommitEvent] = monitorUpdates.map { u in
+            ExecCommitEvent(
+                id: u.id,
+                repo: u.repo,
+                oldCommit: u.oldCommit,
+                newCommit: u.newCommit,
+                timeLabel: formattedAnalysisDate(u.detectedAt) ?? u.detectedAt,
+                relativeLabel: relativeTimeLabel(u.detectedAt) ?? "",
+                resolvedCount: u.resolvedCount,
+                findings: u.findings,
+                resolvedFindings: u.resolvedFindings.enumerated().map { idx, rf in
+                    ExecResolvedFinding(
+                        id: "\(u.id)-\(idx)",
+                        title: rf.title,
+                        file: rf.file,
+                        severity: rf.severity,
+                        requiresRevoke: rf.requiresRevoke
+                    )
+                }
+            )
+        }
+        let overdueCount = allReqValues.filter { $0.status == "requested" && $0.elapsedDays >= 3 }.count
+        let pendingRev = revocationChecks.filter { !$0.revokedConfirmed }.count
+        let confirmedRev = revocationChecks.filter { $0.revokedConfirmed }.count
+
+        return ExecutiveDashboardSnapshot(
+            repos: execRepos,
+            history: execHistory,
+            recentUpdates: execUpdates,
+            totalRecentUpdatesCount: monitorUpdates.count,
+            remediationRequestedCount: remediationRequestedCount,
+            remediationOverdueCount: overdueCount,
+            remediationResolvedCount: remediationResolvedCount,
+            pendingRevocationsCount: pendingRev,
+            confirmedRevocationsCount: confirmedRev,
+            threatMatchedCount: threatFeedMatchedCount,
+            threatTotalCount: threatFeedItems.count,
+            latestAnalyzedLabel: latestAnalyzed,
+            monitorEnabled: monitorEnabled,
+            monitorChecking: monitorChecking,
+            monitorSummary: monitorSummary,
+            monitorCheckCurrent: monitorCheckCurrent,
+            monitorCheckTotal: monitorCheckTotal
+        )
     }
 
     private var orderedDashboardSections: [String] {
@@ -2630,11 +3097,11 @@ struct MainContentView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 12)
                         Text(title)
-                            .font(.headline)
+                            .uiFont(.headline)
                     }
                     .contentShape(Rectangle())
                 }
@@ -2651,7 +3118,7 @@ struct MainContentView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.up")
-                            .font(.caption2)
+                            .uiFont(.caption2)
                     }
                     .buttonStyle(.borderless)
                     .disabled(idx == 0)
@@ -2663,7 +3130,7 @@ struct MainContentView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.down")
-                            .font(.caption2)
+                            .uiFont(.caption2)
                     }
                     .buttonStyle(.borderless)
                     .disabled(idx >= order.count - 1)
@@ -2683,15 +3150,15 @@ struct MainContentView: View {
         GroupBox {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.title3)
+                    .uiFont(.title3)
                     .foregroundStyle(tint)
                     .frame(width: 24)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .uiFont(.subheadline.weight(.semibold))
                     Text(summary)
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -2704,7 +3171,7 @@ struct MainContentView: View {
     private func sidebarTierPill(count: Int, color: Color, solid: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text("\(count)")
-                .font(.caption2.monospacedDigit().weight(solid ? .bold : .semibold))
+                .uiFont(.caption2.monospacedDigit().weight(solid ? .bold : .semibold))
                 .foregroundStyle(solid ? .white : color)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
@@ -2875,13 +3342,13 @@ struct MainContentView: View {
                             HStack(spacing: 4) {
                                 Circle().fill(p0Color).frame(width: 7, height: 7)
                                 Text(english ? "P0 Critical" : "P0 緊急")
-                                    .font(.caption2.weight(.semibold))
+                                    .uiFont(.caption2.weight(.semibold))
                                     .foregroundStyle(SemanticColors.tierColor("P0"))
                             }
                             HStack(spacing: 4) {
                                 Circle().fill(p1Color).frame(width: 7, height: 7)
                                 Text(english ? "P1 High" : "P1 最優先")
-                                    .font(.caption2.weight(.semibold))
+                                    .uiFont(.caption2.weight(.semibold))
                                     .foregroundStyle(SemanticColors.tierColor("P1"))
                             }
                         }
@@ -2889,14 +3356,14 @@ struct MainContentView: View {
                         HStack(spacing: 5) {
                             Circle().fill(p0Color).frame(width: 7, height: 7)
                             Text(english ? "P0+P1 Share of All Findings (%)" : "全指摘に占める P0+P1 の割合推移 (%)")
-                                .font(.caption2.weight(.semibold))
+                                .uiFont(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
                     } else {
                         HStack(spacing: 5) {
                             Circle().fill(latestColor).frame(width: 7, height: 7)
                             Text(english ? "Org Average Risk Score (0–100)" : "全体平均リスクスコア推移 (0–100)")
-                                .font(.caption2.weight(.semibold))
+                                .uiFont(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -2915,7 +3382,7 @@ struct MainContentView: View {
 
                 HStack(spacing: 4) {
                     Text(english ? "Range:" : "期間:")
-                        .font(.caption2)
+                        .uiFont(.caption2)
                         .foregroundStyle(.secondary)
                     ForEach(RiskTrendRange.allCases) { r in
                         let isSelected = r == selectedRange
@@ -2923,7 +3390,7 @@ struct MainContentView: View {
                             riskTrendRangeRaw = r.rawValue
                         } label: {
                             Text(r.label(english: english))
-                                .font(.system(size: 10, weight: isSelected ? .bold : .medium))
+                                .uiFont(.system(size: 10, weight: isSelected ? .bold : .medium))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(
@@ -2947,7 +3414,7 @@ struct MainContentView: View {
                                 Spacer()
                                 Text(formatAxis(minAxisD))
                             }
-                            .font(.system(size: 9).monospacedDigit())
+                            .uiFont(.system(size: 9).monospacedDigit())
                             .foregroundStyle(.tertiary)
                             .frame(width: 28, height: 88, alignment: .trailing)
 
@@ -2978,7 +3445,7 @@ struct MainContentView: View {
                                                         ? "Scanning repositories to update trend..."
                                                         : "新着コミットを解析して推移データを更新中…"
                                                 )
-                                                .font(.caption2)
+                                                .uiFont(.caption2)
                                                 .foregroundStyle(.secondary)
                                             }
                                             .padding(.horizontal, 12)
@@ -2988,7 +3455,7 @@ struct MainContentView: View {
                                                     ? "Only \(modePts.count) snapshot recorded so far — trend line appears after the next scan"
                                                     : "推移データは現在 \(modePts.count) 件です（次回の解析からグラフが表示されます）"
                                             )
-                                            .font(.caption2)
+                                            .uiFont(.caption2)
                                             .foregroundStyle(.secondary)
                                             .multilineTextAlignment(.center)
                                             .padding(.horizontal, 12)
@@ -3157,7 +3624,7 @@ struct MainContentView: View {
                                 }
                                 Text(lastLabel)
                             }
-                            .font(.system(size: 9.5).monospacedDigit())
+                            .uiFont(.system(size: 9.5).monospacedDigit())
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 34)
                             .padding(.trailing, 4)
@@ -3167,35 +3634,35 @@ struct MainContentView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text("P0: \(p0Total)")
-                                .font(.subheadline.bold().monospacedDigit())
+                                .uiFont(.subheadline.bold().monospacedDigit())
                                 .foregroundStyle(SemanticColors.tierColor("P0"))
                             Text("·").foregroundStyle(.tertiary)
                             Text("P1: \(p1Total)")
-                                .font(.subheadline.bold().monospacedDigit())
+                                .uiFont(.subheadline.bold().monospacedDigit())
                                 .foregroundStyle(SemanticColors.tierColor("P1"))
                             Text(String(format: "(%.1f%%)", liveP01Pct))
-                                .font(.caption.monospacedDigit())
+                                .uiFont(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                         HStack(spacing: 6) {
                             Text(english ? "Risk Score:" : "リスクスコア:")
-                                .font(.caption)
+                                .uiFont(.caption)
                                 .foregroundStyle(.secondary)
                             Text("\(latestScore) / 100")
-                                .font(.caption.bold().monospacedDigit())
+                                .uiFont(.caption.bold().monospacedDigit())
                                 .foregroundStyle(latestColor)
                             if riskTrendChartMode == "risk_score", prevScorePt != nil, scoreDelta != 0 {
                                 Text(scoreDelta > 0 ? "▲+\(scoreDelta)" : "▼\(scoreDelta)")
-                                    .font(.caption2.bold().monospacedDigit())
+                                    .uiFont(.caption2.bold().monospacedDigit())
                                     .foregroundStyle(scoreDelta > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
                             }
                         }
                         Text(english ? "New: +\(totalNew) · Resolved: -\(totalResolved)" : "新規: +\(totalNew) · 解消: -\(totalResolved)")
-                            .font(.caption.monospacedDigit())
+                            .uiFont(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
                             Text(english ? "Last \(reasonPts.count) scans" : "直近 \(reasonPts.count) スキャン")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                             if !reasonPts.isEmpty {
                                 Button {
@@ -3206,9 +3673,9 @@ struct MainContentView: View {
                                     HStack(spacing: 3) {
                                         Text(english ? (showRiskTrendReasons ? "Hide Reasons" : "Why it changed") : (showRiskTrendReasons ? "理由を閉じる" : "変動理由を見る"))
                                         Image(systemName: showRiskTrendReasons ? "chevron.up" : "chevron.down")
-                                            .font(.caption2)
+                                            .uiFont(.caption2)
                                     }
-                                    .font(.caption2.weight(.medium))
+                                    .uiFont(.caption2.weight(.medium))
                                 }
                                 .buttonStyle(.link)
                             }
@@ -3221,48 +3688,48 @@ struct MainContentView: View {
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
                         Text(english ? "Recent Scan Score Changes (Newest First)" : "直近スキャンのスコア変動理由（新しい順）")
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ForEach(Array(reasonPts.reversed().prefix(10))) { pt in
                             HStack(spacing: 10) {
                                 Text(pt.shortTimestamp)
-                                    .font(.caption2.monospacedDigit())
+                                    .uiFont(.caption2.monospacedDigit())
                                     .foregroundStyle(.tertiary)
                                     .frame(width: 76, alignment: .leading)
                                 Text(pt.repo.isEmpty ? (english ? "Organization" : "全体") : pt.repo)
-                                    .font(.caption.weight(.medium))
+                                    .uiFont(.caption.weight(.medium))
                                     .lineLimit(1)
                                     .frame(maxWidth: 210, alignment: .leading)
                                 Text("Risk \(pt.repoRiskScore)")
-                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .uiFont(.caption.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(riskScoreColor(pt.repoRiskScore))
                                 if pt.repoDelta != 0 {
                                     Text(pt.repoDelta > 0 ? "▲+\(pt.repoDelta)" : "▼\(pt.repoDelta)")
-                                        .font(.caption2.bold().monospacedDigit())
+                                        .uiFont(.caption2.bold().monospacedDigit())
                                         .foregroundStyle(pt.repoDelta > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
                                 } else {
                                     Text(english ? "±0" : "±0")
-                                        .font(.caption2.monospacedDigit())
+                                        .uiFont(.caption2.monospacedDigit())
                                         .foregroundStyle(.tertiary)
                                 }
                                 Spacer()
                                 HStack(spacing: 6) {
                                     if pt.newCount > 0 {
                                         Text(english ? "+\(pt.newCount) new" : "新規+\(pt.newCount)")
-                                            .font(.caption2.monospacedDigit())
+                                            .uiFont(.caption2.monospacedDigit())
                                             .foregroundStyle(SemanticColors.role("dangerText"))
                                     }
                                     if pt.resolvedCount > 0 {
                                         Text(english ? "-\(pt.resolvedCount) fixed" : "解消-\(pt.resolvedCount)")
-                                            .font(.caption2.monospacedDigit())
+                                            .uiFont(.caption2.monospacedDigit())
                                             .foregroundStyle(SemanticColors.role("successText"))
                                     }
                                     Text("P0:\(pt.p0Count) P1:\(pt.p1Count)")
-                                        .font(.caption2.monospacedDigit())
+                                        .uiFont(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                     if pt.orgRiskScore == nil {
                                         Text(english ? "(single repo)" : "(単体)")
-                                            .font(.caption2)
+                                            .uiFont(.caption2)
                                             .foregroundStyle(.tertiary)
                                     }
                                 }
@@ -3274,6 +3741,354 @@ struct MainContentView: View {
                 }
             }
             .padding(10)
+        }
+    }
+
+    @ViewBuilder
+    private func tierDeltaDetailSheet(_ ctx: TierDeltaContext) -> some View {
+        let resolvedReqs: [RemediationRequestRecord] = remediationRequests.values
+            .filter { rec in
+                guard rec.status == "resolved" else { return false }
+                if rec.tier.uppercased() != ctx.tier { return false }
+                if let r = ctx.repo, !r.isEmpty, rec.repo != r { return false }
+                return true
+            }
+            .sorted { ($0.resolvedAt ?? "") > ($1.resolvedAt ?? "") }
+
+        let monitorResolved: [(repo: String, title: String, file: String, detectedAt: String, commit: String)] = monitorUpdates.flatMap { ev -> [(String, String, String, String, String)] in
+            if let r = ctx.repo, !r.isEmpty, ev.repo != r { return [] }
+            return ev.resolvedFindings
+                .filter { f in
+                    let sev = f.severity.lowercased()
+                    switch ctx.tier {
+                    case "P0": return f.requiresRevoke || sev == "critical"
+                    case "P1": return !f.requiresRevoke && sev == "high"
+                    case "P2": return sev == "medium" || sev == "warning"
+                    default: return sev == "low" || sev == "info"
+                    }
+                }
+                .map { (ev.repo, $0.title, $0.file, ev.detectedAt, ev.newCommit) }
+        }
+
+        let scopedHist: [AspmHistoryPoint] = {
+            if let r = ctx.repo, !r.isEmpty {
+                return Array(aspmHistory.filter { $0.repo == r }.suffix(20))
+            }
+            return Array(aspmHistory.filter { $0.orgP0Count != nil && $0.orgP1Count != nil }.suffix(20))
+        }()
+
+        let countForPoint: (AspmHistoryPoint) -> Int = { pt in
+            if ctx.repo != nil {
+                switch ctx.tier {
+                case "P0": return pt.p0Count
+                case "P1": return pt.p1Count
+                case "P2": return pt.p2Count
+                default: return pt.p3Count
+                }
+            } else {
+                switch ctx.tier {
+                case "P0": return pt.orgP0Count ?? pt.p0Count
+                case "P1": return pt.orgP1Count ?? pt.p1Count
+                case "P2": return pt.orgP2Count ?? pt.p2Count
+                default: return pt.orgP3Count ?? pt.p3Count
+                }
+            }
+        }
+
+        let transitions: [(timestamp: String, repo: String, before: Int, after: Int, diff: Int)] = {
+            var list: [(String, String, Int, Int, Int)] = []
+            for i in 1..<scopedHist.count {
+                let prev = countForPoint(scopedHist[i - 1])
+                let curr = countForPoint(scopedHist[i])
+                if curr != prev {
+                    list.append((scopedHist[i].timestamp, scopedHist[i].repo, prev, curr, curr - prev))
+                }
+            }
+            return list.reversed()
+        }()
+
+        let deltaStr = ctx.delta < 0 ? "▼\(ctx.delta)" : "▲+\(ctx.delta)"
+        let deltaColor: Color = ctx.delta < 0 ? SemanticColors.role("successText") : SemanticColors.role("dangerText")
+
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(ctx.tier)
+                    .uiFont(.caption.monospaced().bold())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(SemanticColors.tierAccent(ctx.tier).opacity(0.18), in: Capsule())
+                    .foregroundStyle(SemanticColors.tierColor(ctx.tier))
+                Text(deltaStr)
+                    .uiFont(.subheadline.monospacedDigit().bold())
+                    .foregroundStyle(deltaColor)
+                Text(
+                    english
+                        ? "Change Breakdown" + (ctx.repo.map { " · \($0)" } ?? " · All Repositories")
+                        : "変動の内訳" + (ctx.repo.map { " · \($0)" } ?? " · 全リポジトリ")
+                )
+                .uiFont(.headline)
+                .lineLimit(1)
+                Spacer()
+                Button(english ? "Close" : "閉じる") {
+                    tierDeltaSheetContext = nil
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if ctx.delta > 0 {
+                        // 1a. Newly Added Findings (when delta > 0)
+                        GroupBox {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label(
+                                    english
+                                        ? "Newly Detected Findings (\(tierDeltaNewItems.count))"
+                                        : "新しく増えた項目（\(tierDeltaNewItems.count)件）",
+                                    systemImage: "plus.circle.fill"
+                                )
+                                .uiFont(.subheadline.weight(.semibold))
+                                .foregroundStyle(SemanticColors.role("dangerText"))
+
+                                if tierDeltaLoadingNew {
+                                    HStack(spacing: 8) {
+                                        ProgressView().controlSize(.small)
+                                        Text(english ? "Loading new findings…" : "新着項目を読み込み中…")
+                                            .uiFont(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } else if tierDeltaNewItems.isEmpty {
+                                    Text(
+                                        english
+                                            ? "No findings are currently flagged as NEW in this tier. The increase may be from an earlier scan or newly added repository (see timeline below)."
+                                            : "直近スキャンで NEW 印が付いた項目は見つかりませんでした。過去の増分や新規リポジトリ追加による増加の可能性があります（下の推移履歴を参照）。"
+                                    )
+                                    .uiFont(.caption)
+                                    .foregroundStyle(.secondary)
+                                } else {
+                                    ForEach(tierDeltaNewItems.prefix(20)) { item in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                if item.isNew {
+                                                    Text("NEW")
+                                                        .uiFont(.system(size: 9, weight: .bold))
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(SemanticColors.role("dangerText").opacity(0.16), in: Capsule())
+                                                        .foregroundStyle(SemanticColors.role("dangerText"))
+                                                }
+                                                Text(item.repoName)
+                                                    .uiFont(.caption.weight(.semibold))
+                                                Spacer()
+                                                if !item.detectedAt.isEmpty, let d = formattedAnalysisDate(item.detectedAt) {
+                                                    Text(d)
+                                                        .uiFont(.caption2.monospacedDigit())
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
+                                            Text(item.title)
+                                                .uiFont(.caption)
+                                            if !item.file.isEmpty {
+                                                Text(item.file)
+                                                    .uiFont(.caption2.monospaced())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .padding(.vertical, 4)
+                                        Divider()
+                                    }
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        // 1b. Confirmed Resolved Findings (when delta < 0)
+                        GroupBox {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(
+                                english
+                                    ? "Resolved Findings (\(resolvedReqs.count + monitorResolved.count))"
+                                    : "修正・解消が確認された項目（\(resolvedReqs.count + monitorResolved.count)件）",
+                                systemImage: "checkmark.seal.fill"
+                            )
+                            .uiFont(.subheadline.weight(.semibold))
+                            .foregroundStyle(SemanticColors.role("successText"))
+
+                            if resolvedReqs.isEmpty && monitorResolved.isEmpty {
+                                Text(
+                                    english
+                                        ? "No tracked remediation requests were marked resolved in this window. The change may have come from a repository rescan, rule refinement, or untracked fix (see scan timeline below)."
+                                        : "修正依頼トラッカーで解消確認された記録はありません。未依頼での修正、再スキャン、または誤検知除外ルール改善による減少の可能性があります（下の推移履歴を参照）。"
+                                )
+                                .uiFont(.caption)
+                                .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(resolvedReqs) { rec in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(rec.repo)
+                                                .uiFont(.caption.weight(.semibold))
+                                            if let sha = rec.resolvedCommit, !sha.isEmpty {
+                                                Text(String(sha.prefix(7)))
+                                                    .uiFont(.caption2.monospaced())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            if let resAt = rec.resolvedAt, let d = formattedAnalysisDate(resAt) {
+                                                Text(d)
+                                                    .uiFont(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Text(rec.title)
+                                            .uiFont(.caption)
+                                        if !rec.file.isEmpty {
+                                            Text(rec.file)
+                                                .uiFont(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                    Divider()
+                                }
+                                ForEach(Array(monitorResolved.enumerated()), id: \.offset) { _, item in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(item.repo)
+                                                .uiFont(.caption.weight(.semibold))
+                                            if !item.commit.isEmpty {
+                                                Text(String(item.commit.prefix(7)))
+                                                    .uiFont(.caption2.monospaced())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            if let d = formattedAnalysisDate(item.detectedAt) {
+                                                Text(d)
+                                                    .uiFont(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Text(item.title)
+                                            .uiFont(.caption)
+                                        if !item.file.isEmpty {
+                                            Text(item.file)
+                                                .uiFont(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                    Divider()
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    }
+
+                    // 2. Scan History Transitions
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(
+                                english ? "When the Count Changed (Scan Timeline)" : "いつ・どのリポジトリの再スキャンで変動したか",
+                                systemImage: "clock.arrow.circlepath"
+                            )
+                            .uiFont(.subheadline.weight(.semibold))
+
+                            if transitions.isEmpty {
+                                Text(english ? "No intermediate step changes recorded." : "スキャン履歴上の増減ポイントは記録されていません。")
+                                    .uiFont(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(Array(transitions.enumerated()), id: \.offset) { _, tr in
+                                    let c: Color = tr.diff < 0 ? SemanticColors.role("successText") : SemanticColors.role("dangerText")
+                                    let dTxt = tr.diff < 0 ? "\(tr.diff)" : "+\(tr.diff)"
+                                    HStack(spacing: 8) {
+                                        Text("\(tr.before) → \(tr.after)")
+                                            .uiFont(.caption.monospacedDigit().weight(.semibold))
+                                        Text("(\(dTxt))")
+                                            .uiFont(.caption.monospacedDigit().bold())
+                                            .foregroundStyle(c)
+                                        Text(tr.repo.isEmpty ? (english ? "Portfolio" : "全体") : tr.repo)
+                                            .uiFont(.caption)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(formattedAnalysisDate(tr.timestamp) ?? tr.timestamp)
+                                            .uiFont(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .frame(minWidth: 580, minHeight: 420)
+        .task(id: ctx.id) {
+            guard ctx.delta > 0 else {
+                tierDeltaNewItems = []
+                return
+            }
+            tierDeltaLoadingNew = true
+            tierDeltaNewItems = []
+            defer { tierDeltaLoadingNew = false }
+            guard let state = try? await requestJSON("/api/state"),
+                  let diagrams = state["diagrams"] as? [[String: Any]] else { return }
+            let increasedRepos = Set(transitions.filter { $0.diff > 0 }.map(\.repo))
+            var newOnly: [DrilldownFindingItem] = []
+            var fallbackFromIncreasedRepos: [DrilldownFindingItem] = []
+            for d in diagrams {
+                if (d["is_root"] as? Bool) == true { continue }
+                let repoName = (d["repo"] as? String) ?? (d["github_url"] as? String) ?? ""
+                if let targetRepo = ctx.repo, !targetRepo.isEmpty, repoName != targetRepo { continue }
+                let did = (d["id"] as? String) ?? ""
+                let repoTs = (d["analyzed_at"] as? String) ?? (d["updatedAt"] as? String) ?? ""
+                let cr = d["coderabbit"] as? [String: Any]
+                let actions = cr?["action_items"] as? [[String: Any]] ?? []
+                var seen = Set<String>()
+                for it in actions {
+                    if (it["suppressed"] as? Bool) == true { continue }
+                    let t = ((it["priority_tier"] as? String) ?? "P2").uppercased()
+                    if t != ctx.tier { continue }
+                    let titleStr = (it["title"] as? String) ?? ""
+                    let fileStr = ((it["file"] as? String) ?? "").components(separatedBy: " (Target:").first ?? ""
+                    let key = "\(did)|\(titleStr)|\(fileStr)"
+                    if seen.contains(key) { continue }
+                    seen.insert(key)
+                    let isNewFlag = (it["is_new"] as? Bool) ?? false
+                    let detAt = (it["detected_at"] as? String) ?? (it["first_seen"] as? String) ?? repoTs
+                    let item = DrilldownFindingItem(
+                        id: key,
+                        diagramId: did,
+                        repoName: repoName,
+                        tier: t,
+                        title: titleStr,
+                        file: fileStr,
+                        reason: (it["priority_reason"] as? String) ?? "",
+                        fingerprint: (it["fingerprint"] as? String) ?? "",
+                        detectedAt: detAt,
+                        isNew: isNewFlag
+                    )
+                    if isNewFlag {
+                        newOnly.append(item)
+                    } else if increasedRepos.contains(repoName) {
+                        fallbackFromIncreasedRepos.append(item)
+                    }
+                }
+            }
+            let chosen = !newOnly.isEmpty ? newOnly : fallbackFromIncreasedRepos
+            tierDeltaNewItems = chosen.sorted { $0.detectedAt > $1.detectedAt }
         }
     }
 
@@ -3293,6 +4108,7 @@ struct MainContentView: View {
         showReverify: Bool = true,
         onReverify: (() -> Void)? = nil,
         isReverifyingOverride: Bool = false,
+        repoScope: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         let effectiveAccent = count > 0 ? accent : Color.secondary
@@ -3308,13 +4124,13 @@ struct MainContentView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(tier)
-                        .font(.caption.monospaced().bold())
+                        .uiFont(.caption.monospaced().bold())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
                         .background(effectiveAccent.opacity(0.18), in: Capsule())
                         .foregroundStyle(effectiveText)
                     Text(title)
-                        .font(.caption.weight(.semibold))
+                        .uiFont(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -3331,9 +4147,9 @@ struct MainContentView: View {
                             } else {
                                 HStack(spacing: 3) {
                                     Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 9, weight: .semibold))
+                                        .uiFont(.system(size: 9, weight: .semibold))
                                     Text(english ? "Re-verify" : "再検査")
-                                        .font(.system(size: 10, weight: .medium))
+                                        .uiFont(.system(size: 10, weight: .medium))
                                 }
                                 .foregroundStyle(.secondary)
                             }
@@ -3344,22 +4160,22 @@ struct MainContentView: View {
                         .help(english ? "Force re-scan repositories with \(tier) findings" : "\(tier) 指摘のあるリポジトリを強制再検査")
                     }
                     Image(systemName: symbol)
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(effectiveText.opacity(0.9))
                 }
                 Button(action: action) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text("\(count)")
-                                .font(.system(size: 28, weight: .bold).monospacedDigit())
+                                .uiFont(.system(size: 28, weight: .bold).monospacedDigit())
                                 .foregroundStyle(count > 0 ? .primary : .secondary)
                             Text(String(format: "%.0f%%", sharePct))
-                                .font(.caption2.monospacedDigit())
+                                .uiFont(.caption2.monospacedDigit())
                                 .foregroundStyle(.tertiary)
                             Spacer(minLength: 0)
                             if let badge = statusBadge {
                                 Text(badge)
-                                    .font(.caption2.weight(.semibold))
+                                    .uiFont(.caption2.weight(.semibold))
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
                                     .background(badgeTint.opacity(0.16), in: Capsule())
@@ -3435,20 +4251,36 @@ struct MainContentView: View {
                                     ? SemanticColors.role("successText")
                                     : (delta > 0 ? SemanticColors.role("dangerText") : Color.secondary)
                                 let deltaText = delta < 0 ? "▼\(delta)" : (delta > 0 ? "▲+\(delta)" : "±0")
-                                Text(deltaText)
-                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(deltaColor)
+                                        Text(deltaText)
+                                            .uiFont(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(deltaColor)
+                                            .padding(.horizontal, delta != 0 ? 5 : 0)
+                                            .padding(.vertical, delta != 0 ? 1.5 : 0)
+                                            .background(delta != 0 ? deltaColor.opacity(0.14) : Color.clear, in: Capsule())
+                                            .contentShape(Capsule())
+                                            .onTapGesture {
+                                                if delta != 0 {
+                                                    tierDeltaSheetContext = TierDeltaContext(tier: tier, repo: repoScope, delta: delta)
+                                                } else {
+                                                    action()
+                                                }
+                                            }
+                                            .help(
+                                                delta != 0
+                                                    ? (english ? "Click to see what changed (\(deltaText))" : "クリックして \(deltaText) の内訳（修正済・推移）を確認")
+                                                    : ""
+                                            )
                             }
                         }
 
                         HStack(spacing: 4) {
                             Text(subtitle)
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -3476,28 +4308,28 @@ struct MainContentView: View {
         let content = VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(title)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
                 Image(systemName: symbol)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(tint)
             }
             Text(value)
-                .font(.headline.bold().monospacedDigit())
+                .uiFont(.headline.bold().monospacedDigit())
                 .foregroundStyle(highlightTint ?? .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             HStack(spacing: 4) {
                 Text(subtitle)
-                    .font(.caption2)
+                    .uiFont(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if action != nil {
                     Spacer()
                     Image(systemName: "chevron.right")
-                        .font(.caption2)
+                        .uiFont(.caption2)
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -3531,12 +4363,12 @@ struct MainContentView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
-                        Text(english ? "Saved analyses" : "保存済みの解析").font(.headline)
+                        Text(english ? "Saved analyses" : "保存済みの解析").uiFont(.headline)
                         Text("\(dashboardRepositories.count)").foregroundStyle(.secondary)
                         Spacer()
                         if !listRefreshNote.isEmpty {
                             Text(listRefreshNote)
-                                .font(.caption)
+                                .uiFont(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         Picker(english ? "Sort" : "並び替え", selection: $dashboardSortOrderRaw) {
@@ -3567,46 +4399,46 @@ struct MainContentView: View {
                     HStack(spacing: 12) {
                         HStack(spacing: 4) {
                             Text("P0")
-                                .font(.caption2.bold())
+                                .uiFont(.caption2.bold())
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color(red: 0.92, green: 0.24, blue: 0.28).opacity(0.22), in: Capsule())
                                 .foregroundStyle(Color(red: 0.92, green: 0.24, blue: 0.28))
                             Text(english ? "Critical (Secrets/Malware)" : "緊急（シークレット漏洩等）")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         HStack(spacing: 4) {
                             Text("P1")
-                                .font(.caption2.bold())
+                                .uiFont(.caption2.bold())
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color.orange.opacity(0.18), in: Capsule())
                                 .foregroundStyle(.orange)
                             Text(english ? "High (Immediate Fix)" : "高（重大脆弱性・即時対応）")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         HStack(spacing: 4) {
                             Text("P2")
-                                .font(.caption2.bold())
+                                .uiFont(.caption2.bold())
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color.yellow.opacity(0.18), in: Capsule())
                                 .foregroundStyle(.yellow)
                             Text(english ? "Medium (Planned Fix)" : "中（一般的な脆弱性）")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         HStack(spacing: 4) {
                             Text("P3")
-                                .font(.caption2.bold())
+                                .uiFont(.caption2.bold())
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(SemanticColors.role("infoText").opacity(0.18), in: Capsule())
                                 .foregroundStyle(SemanticColors.role("infoText"))
                             Text(english ? "Low (Info)" : "低（軽微・情報）")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -3632,7 +4464,7 @@ struct MainContentView: View {
                         HStack(spacing: 12) {
                             HStack(spacing: 6) {
                                 Text(english ? "Per page" : "表示件数")
-                                    .font(.caption)
+                                    .uiFont(.caption)
                                     .foregroundStyle(.secondary)
                                 Picker(english ? "Per page" : "表示件数", selection: $dashboardPageSize) {
                                     ForEach([10, 20, 30, 40, 50], id: \.self) { size in
@@ -3647,7 +4479,7 @@ struct MainContentView: View {
                             Text(english
                                  ? "Page \(currentPage) of \(dashboardPageCount) (\(dashboardRepositories.count) items)"
                                  : "\(currentPage) / \(dashboardPageCount) ページ（全 \(dashboardRepositories.count) 件）")
-                                .font(.caption)
+                                .uiFont(.caption)
                                 .foregroundStyle(.secondary)
                             HStack(spacing: 6) {
                                 Button {
@@ -3668,7 +4500,7 @@ struct MainContentView: View {
                     }
                     Text(english ? "Counts reflect saved findings. Open a repository to inspect evidence and scan details." :
                             "件数は保存済みの指摘です。根拠や解析の詳細は各リポジトリで確認できます。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .uiFont(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding(.top, 14)
@@ -3734,7 +4566,7 @@ struct MainContentView: View {
                         }
                     }()
                     Text(aspm.releaseGate)
-                        .font(.caption.monospaced().bold())
+                        .uiFont(.caption.monospaced().bold())
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .background(gateTint.opacity(0.18), in: Capsule())
@@ -3742,7 +4574,7 @@ struct MainContentView: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(repo.name)
-                        .font(.title2.bold())
+                        .uiFont(.title2.bold())
                         .lineLimit(1)
                     HStack(spacing: 8) {
                         if !repo.commit.isEmpty {
@@ -3753,11 +4585,21 @@ struct MainContentView: View {
                             Text(english ? "Analyzed: \(analyzedLabel)" : "解析日時: \(analyzedLabel)")
                         }
                     }
-                    .font(.caption.monospaced())
+                    .uiFont(.caption.monospaced())
                     .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 10)
                 HStack(spacing: 8) {
+                    Button {
+                        clientReportStudioInitialRepo = repo.name
+                        showClientReportStudio = true
+                    } label: {
+                        Label(english ? "Client Report" : "顧客提出レポート", systemImage: "doc.richtext")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!backend.isReady)
+
                     Button {
                         Task { await rescanSingleRepository(repo) }
                     } label: {
@@ -3847,7 +4689,8 @@ struct MainContentView: View {
                     isSelected: repoAuditTierFilter == "P0",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
-                    isReverifyingOverride: repoAuditRescanning
+                    isReverifyingOverride: repoAuditRescanning,
+                    repoScope: repo.name
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P0" ? "ALL" : "P0"
                 }
@@ -3868,7 +4711,8 @@ struct MainContentView: View {
                     isSelected: repoAuditTierFilter == "P1",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
-                    isReverifyingOverride: repoAuditRescanning
+                    isReverifyingOverride: repoAuditRescanning,
+                    repoScope: repo.name
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P1" ? "ALL" : "P1"
                 }
@@ -3889,7 +4733,8 @@ struct MainContentView: View {
                     isSelected: repoAuditTierFilter == "P2",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
-                    isReverifyingOverride: repoAuditRescanning
+                    isReverifyingOverride: repoAuditRescanning,
+                    repoScope: repo.name
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P2" ? "ALL" : "P2"
                 }
@@ -3910,7 +4755,8 @@ struct MainContentView: View {
                     isSelected: repoAuditTierFilter == "P3",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
-                    isReverifyingOverride: repoAuditRescanning
+                    isReverifyingOverride: repoAuditRescanning,
+                    repoScope: repo.name
                 ) {
                     repoAuditTierFilter = repoAuditTierFilter == "P3" ? "ALL" : "P3"
                 }
@@ -4050,7 +4896,7 @@ struct MainContentView: View {
                     }
                     Spacer()
                 }
-                .font(.caption2)
+                .uiFont(.caption2)
                 .foregroundStyle(.secondary)
             }
 
@@ -4074,17 +4920,17 @@ struct MainContentView: View {
                                 let badge = rec.indexCode.isEmpty ? rec.tier : rec.indexCode
                                 HStack(alignment: .top, spacing: 10) {
                                     Text(badge)
-                                        .font(.caption2.monospaced().bold())
+                                        .uiFont(.caption2.monospaced().bold())
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(SemanticColors.role("successText").opacity(0.18), in: Capsule())
                                         .foregroundStyle(SemanticColors.role("successText"))
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(localizedFindingTitle(rec.title))
-                                            .font(.subheadline.weight(.semibold))
+                                            .uiFont(.subheadline.weight(.semibold))
                                             .lineLimit(2)
                                         Text(rec.file)
-                                            .font(.caption.monospaced())
+                                            .uiFont(.caption.monospaced())
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                     }
@@ -4136,11 +4982,11 @@ struct MainContentView: View {
                                     } label: {
                                         HStack(spacing: 6) {
                                             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                                .font(.caption.weight(.semibold))
+                                                .uiFont(.caption.weight(.semibold))
                                                 .foregroundStyle(.secondary)
                                                 .frame(width: 12)
                                             Text(group.tier)
-                                                .font(.caption2.bold())
+                                                .uiFont(.caption2.bold())
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
                                                 .background(group.tierColor.opacity(0.18), in: Capsule())
@@ -4154,11 +5000,11 @@ struct MainContentView: View {
                                     } label: {
                                         HStack(spacing: 5) {
                                             Text(localizedFindingTitle(group.title))
-                                                .font(.subheadline.weight(.semibold))
+                                                .uiFont(.subheadline.weight(.semibold))
                                                 .lineLimit(2)
                                                 .multilineTextAlignment(.leading)
                                             Image(systemName: "info.circle")
-                                                .font(.caption)
+                                                .uiFont(.caption)
                                                 .foregroundStyle(SemanticColors.role("infoText"))
                                         }
                                     }
@@ -4183,14 +5029,14 @@ struct MainContentView: View {
                                             ? (maxElapsed >= 1 ? (english ? "Requested (\(maxElapsed)d)" : "依頼済 (\(maxElapsed)日)") : (english ? "Requested" : "依頼済"))
                                             : (english ? "\(reqMatches.count)/\(group.items.count) req" : "\(reqMatches.count)/\(group.items.count) 依頼済")
                                         Text(badgeText)
-                                            .font(.caption2.bold())
+                                            .uiFont(.caption2.bold())
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 2)
                                             .background(badgeColor.opacity(0.18), in: Capsule())
                                             .foregroundStyle(badgeColor)
                                     }
                                     Text(english ? "\(group.items.count) items" : "\(group.items.count)件")
-                                        .font(.caption.monospacedDigit())
+                                        .uiFont(.caption.monospacedDigit())
                                         .foregroundStyle(.secondary)
 
                                     Button {
@@ -4278,7 +5124,7 @@ struct MainContentView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(SemanticColors.role("successText"))
                     Text(notice)
-                        .font(.caption.weight(.medium))
+                        .uiFont(.caption.weight(.medium))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -4304,14 +5150,14 @@ struct MainContentView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(item.indexCode.isEmpty ? item.tier : item.indexCode)
-                            .font(.caption2.monospaced().bold())
+                            .uiFont(.caption2.monospaced().bold())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(item.tierColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
                             .foregroundStyle(item.tierColor)
                         if showTitle {
                             Text(localizedFindingTitle(item.title))
-                                .font(.subheadline.weight(.semibold))
+                                .uiFont(.subheadline.weight(.semibold))
                                 .lineLimit(2)
                         }
                         if let rec, isReq {
@@ -4319,7 +5165,7 @@ struct MainContentView: View {
                             Text(rec.elapsedDays >= 1
                                 ? (english ? "Requested \(rec.elapsedDays)d ago" : "依頼済 \(rec.elapsedDays)日経過")
                                 : (english ? "Requested" : "依頼済"))
-                                .font(.caption2.bold())
+                                .uiFont(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(col.opacity(0.16), in: Capsule())
@@ -4327,12 +5173,12 @@ struct MainContentView: View {
                         }
                     }
                     Text(item.file.isEmpty ? item.title : item.file)
-                        .font(.caption.monospaced())
+                        .uiFont(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if !item.reason.isEmpty {
                         Text(localizedPriorityReason(item.reason))
-                            .font(.caption2)
+                            .uiFont(.caption2)
                             .foregroundStyle(.tertiary)
                             .lineLimit(2)
                     }
@@ -4409,20 +5255,60 @@ struct MainContentView: View {
     @ViewBuilder
     private func inlineFindingDetailBlock(_ item: DrilldownFindingItem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !item.verificationStatus.isEmpty || !item.nextVerificationStep.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        if !item.originalPriority.isEmpty {
+                            Text(english ? "Scanner: \(item.originalPriority)" : "元優先度: \(item.originalPriority)")
+                                .uiFont(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                        }
+                        if !item.verificationStatus.isEmpty {
+                            Text(english ? "Status: \(item.verificationStatus)" : "検証状況: \(item.verificationStatus)")
+                                .uiFont(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        }
+                        if !item.reachabilityStatus.isEmpty {
+                            Text(english ? "Reachability: \(item.reachabilityStatus)" : "到達性: \(item.reachabilityStatus)")
+                                .uiFont(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !item.verificationEvidence.isEmpty {
+                        Text((english ? "Evidence: " : "根拠: ") + item.verificationEvidence.joined(separator: " · "))
+                            .uiFont(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    if !item.nextVerificationStep.isEmpty {
+                        Text((english ? "Next check: " : "次に確認すること: ") + item.nextVerificationStep)
+                            .uiFont(.caption2)
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+            }
             if !item.description.isEmpty {
                 Text(item.description)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             } else {
                 Text(english ? "No additional details recorded." : "追加の詳細情報は記録されていません。")
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(.tertiary)
             }
             if !item.fixCommand.isEmpty {
                 HStack(spacing: 8) {
                     Text(item.fixCommand)
-                        .font(.caption.monospaced())
+                        .uiFont(.caption.monospaced())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
@@ -4506,7 +5392,12 @@ struct MainContentView: View {
                     reason: (it["priority_reason"] as? String) ?? "",
                     fingerprint: (it["fingerprint"] as? String) ?? "",
                     description: (it["desc"] as? String) ?? (it["description"] as? String) ?? "",
-                    fixCommand: (it["fix_cmd"] as? String) ?? (it["fix_command"] as? String) ?? ""
+                    fixCommand: (it["fix_cmd"] as? String) ?? (it["fix_command"] as? String) ?? "",
+                    originalPriority: (it["original_priority"] as? String) ?? "",
+                    verificationStatus: (it["verification_status"] as? String) ?? "",
+                    verificationEvidence: (it["verification_evidence"] as? [String]) ?? [],
+                    nextVerificationStep: (it["next_verification_step"] as? String) ?? "",
+                    reachabilityStatus: (it["reachability_status"] as? String) ?? ""
                 )
                 collected.append((finding, kRank, cRank, sRank, epssVal))
             }
@@ -4540,7 +5431,12 @@ struct MainContentView: View {
                 description: entry.item.description,
                 fixCommand: entry.item.fixCommand,
                 detectedAt: entry.item.detectedAt,
-                isNew: entry.item.isNew
+                isNew: entry.item.isNew,
+                originalPriority: entry.item.originalPriority,
+                verificationStatus: entry.item.verificationStatus,
+                verificationEvidence: entry.item.verificationEvidence,
+                nextVerificationStep: entry.item.nextVerificationStep,
+                reachabilityStatus: entry.item.reachabilityStatus
             )
         }
         await MainActor.run {
@@ -4587,17 +5483,17 @@ struct MainContentView: View {
                                 }
                             }()
                             Text(aspm.releaseGate)
-                                .font(.caption2.monospaced().bold())
+                                .uiFont(.caption2.monospaced().bold())
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .frame(minWidth: 50)
                                 .background(gateTint.opacity(0.16), in: Capsule())
                                 .foregroundStyle(gateTint)
                         } else {
-                            Image(systemName: "folder").font(.title3).foregroundStyle(.secondary)
+                            Image(systemName: "folder").uiFont(.title3).foregroundStyle(.secondary)
                         }
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(repo.name).font(.body.weight(.medium)).lineLimit(1)
+                            Text(repo.name).uiFont(.body.weight(.medium)).lineLimit(1)
                             HStack(spacing: 6) {
                                 Text(repo.commit.isEmpty ? (english ? "Commit not recorded" : "コミット未記録") : String(repo.commit.prefix(10)))
                                 Text("·")
@@ -4609,7 +5505,7 @@ struct MainContentView: View {
                                     Text(english ? "Analysis date not recorded" : "解析日時未記録")
                                 }
                             }
-                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .uiFont(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 10)
                     }
@@ -4643,7 +5539,7 @@ struct MainContentView: View {
                 } else {
                     Label(english ? "\(repo.findings) findings" : "指摘 \(repo.findings)件",
                           systemImage: SemanticColors.severitySymbol(repo.severity))
-                        .font(.callout).foregroundStyle(SemanticColors.severityColor(repo.severity))
+                        .uiFont(.callout).foregroundStyle(SemanticColors.severityColor(repo.severity))
                 }
 
                 Button {
@@ -4651,7 +5547,7 @@ struct MainContentView: View {
                     selection = ["repo:" + repo.id]
                     coordinator.page = .audit
                 } label: {
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").uiFont(.caption).foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
             }
@@ -4659,10 +5555,10 @@ struct MainContentView: View {
             if showCoverage, let aspm, !aspm.coverageCompact.isEmpty {
                 HStack(spacing: 8) {
                     Text(english ? "Coverage:" : "監査カバレッジ:")
-                        .font(.caption2)
+                        .uiFont(.caption2)
                         .foregroundStyle(.tertiary)
                     Text(aspm.coverageCompact)
-                        .font(.caption2.monospaced())
+                        .uiFont(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer()
@@ -4680,7 +5576,7 @@ struct MainContentView: View {
     private func savedAnalysisTierPill(label: String, count: Int, color: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text("\(label): \(count)")
-                .font(.caption2.bold().monospacedDigit())
+                .uiFont(.caption2.bold().monospacedDigit())
                 .foregroundStyle(color)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
@@ -4875,10 +5771,10 @@ struct MainContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(english ? "Auto Commit Monitor" : "新着コミット監視")
-                            .font(.subheadline.weight(.semibold))
+                            .uiFont(.subheadline.weight(.semibold))
                         if monitorEnabled && monitorLaunchdInstalled {
                             Text(english ? "Background (launchd)" : "アプリ未起動時も監視 (launchd)")
-                                .font(.caption2.weight(.semibold))
+                                .uiFont(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(SemanticColors.role("successText").opacity(0.14), in: Capsule())
@@ -4890,7 +5786,7 @@ struct MainContentView: View {
                                     ? "Last checked: \(monitorLastCheckTime)"
                                     : "最終確認: \(monitorLastCheckTime)"
                             )
-                            .font(.caption.monospacedDigit())
+                            .uiFont(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         }
                     }
@@ -4901,12 +5797,12 @@ struct MainContentView: View {
                                 ? "Checking repository \(monitorCheckCurrent) / \(monitorCheckTotal)\(repoSuffix)"
                                 : "リポジトリ確認中: \(monitorCheckCurrent) / \(monitorCheckTotal)\(repoSuffix)"
                         )
-                        .font(.caption.monospacedDigit())
+                        .uiFont(.caption.monospacedDigit())
                         .foregroundStyle(SemanticColors.role("infoText"))
                         .lineLimit(1)
                     } else if !monitorSummary.isEmpty {
                         Text(monitorSummary)
-                            .font(.caption)
+                            .uiFont(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     } else {
@@ -4915,7 +5811,7 @@ struct MainContentView: View {
                                 ? "Checks GitHub HEAD commits periodically and re-audits only updated repositories."
                                 : "定期的に GitHub の HEAD コミットを確認し、更新があったリポジトリだけ自動再監査します。"
                         )
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     }
@@ -4936,14 +5832,14 @@ struct MainContentView: View {
                     if let latest = latestCommitCandidate {
                         HStack(spacing: 6) {
                             Image(systemName: "clock.arrow.circlepath")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                             Text(
                                 english
                                     ? "Latest commit: \(latest.repo) (\(latest.time))"
                                     : "最終コミット: \(latest.repo) (\(latest.time))"
                             )
-                            .font(.caption2.monospacedDigit())
+                            .uiFont(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         }
@@ -5024,7 +5920,7 @@ struct MainContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Label(english ? "Notification Settings" : "通知設定（macOS / Google Chat）", systemImage: "bell.badge.fill")
-                    .font(.headline)
+                    .uiFont(.headline)
                 Spacer()
                 Button(english ? "Close" : "閉じる") {
                     showNotificationSettingsSheet = false
@@ -5036,7 +5932,7 @@ struct MainContentView: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(english ? "Channels" : "通知先チャネル")
-                        .font(.subheadline.weight(.semibold))
+                        .uiFont(.subheadline.weight(.semibold))
 
                     HStack {
                         Toggle(english ? "macOS Desktop Notifications" : "macOS デスクトップ通知（アプリ未起動時も有効）", isOn: $notifMacosEnabled)
@@ -5061,10 +5957,10 @@ struct MainContentView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Google Chat Incoming Webhook URL")
-                                .font(.subheadline.weight(.medium))
+                                .uiFont(.subheadline.weight(.medium))
                             if notifGoogleChatConfigured {
                                 Text(english ? "Configured" : "設定済み")
-                                    .font(.caption2.weight(.semibold))
+                                    .uiFont(.caption2.weight(.semibold))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
@@ -5098,13 +5994,13 @@ struct MainContentView: View {
                             text: $notifGoogleChatWebhookInput
                         )
                         .textFieldStyle(.roundedBorder)
-                        .font(.caption.monospaced())
+                        .uiFont(.caption.monospaced())
                         Text(
                             english
                                 ? "Create an Incoming Webhook in your Google Chat space (Space settings → Apps & integrations → Webhooks) and paste the URL here."
                                 : "Google Chat のスペース設定 →「アプリと統合」→「Webhook」から発行した URL を貼り付けてください。"
                         )
-                        .font(.caption2)
+                        .uiFont(.caption2)
                         .foregroundStyle(.secondary)
                     }
                 }
@@ -5114,25 +6010,25 @@ struct MainContentView: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(english ? "Notify me when..." : "通知するタイミング（複数選択可）")
-                        .font(.subheadline.weight(.semibold))
+                        .uiFont(.subheadline.weight(.semibold))
 
                     Toggle(isOn: $notifEventNewP0) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(english ? "New P0 Critical finding detected" : "🚨 新規 P0（緊急：シークレット漏洩・マルウェア等）が検出されたとき")
-                                .font(.subheadline)
+                                .uiFont(.subheadline)
                         }
                     }
                     Toggle(isOn: $notifEventNewP1) {
                         Text(english ? "New P1 High-priority finding detected" : "⚠️ 新規 P1（最優先：KEV / RCE / 認証バイパス等）が検出されたとき")
-                            .font(.subheadline)
+                            .uiFont(.subheadline)
                     }
                     Toggle(isOn: $notifEventResolved) {
                         Text(english ? "Existing findings are resolved by a commit" : "✅ 新着コミットで既存指摘が解消されたとき")
-                            .font(.subheadline)
+                            .uiFont(.subheadline)
                     }
                     Toggle(isOn: $notifEventNewCommit) {
                         Text(english ? "Any new commit is detected & re-audited" : "🔄 新着コミットを検知して再監査したとき（すべて）")
-                            .font(.subheadline)
+                            .uiFont(.subheadline)
                     }
                 }
                 .padding(10)
@@ -5140,7 +6036,7 @@ struct MainContentView: View {
 
             if !notifStatusMessage.isEmpty {
                 Text(notifStatusMessage)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(notifStatusIsError ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
             }
 
@@ -5416,7 +6312,7 @@ struct MainContentView: View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Text(english ? "Show:" : "表示件数:")
-                    .font(.caption2)
+                    .uiFont(.caption2)
                     .foregroundStyle(.secondary)
                 Picker("", selection: Binding(
                     get: { clampedSelection },
@@ -5443,7 +6339,7 @@ struct MainContentView: View {
                 .disabled(safePage <= 0)
 
                 Text("\(safePage + 1) / \(safeTotal)")
-                    .font(.caption2.monospacedDigit())
+                    .uiFont(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 40)
 
@@ -5480,21 +6376,21 @@ struct MainContentView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: monitorUpdatesCardCollapsed ? "chevron.right" : "chevron.down")
-                                .font(.caption.weight(.semibold))
+                                .uiFont(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 12)
                             Label(
                                 english ? "Resolved Risks from New Commits" : "新着コミットで解消された監査結果",
                                 systemImage: "checkmark.seal.fill"
                             )
-                            .font(.subheadline.weight(.semibold))
+                            .uiFont(.subheadline.weight(.semibold))
                             .foregroundStyle(SemanticColors.role("successText"))
                             Text(english ? "(\(totalCount))" : "(\(totalCount)件)")
-                                .font(.caption.monospacedDigit())
+                                .uiFont(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                             ForEach(totalTierPills, id: \.tier) { pill in
                                 Text(english ? "\(pill.tier): \(pill.count)" : "\(pill.tier): \(pill.count)件")
-                                    .font(.caption2.monospacedDigit().bold())
+                                    .uiFont(.caption2.monospacedDigit().bold())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1)
                                     .background(pill.color.opacity(0.16), in: Capsule())
@@ -5529,17 +6425,17 @@ struct MainContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(upd.repo)
-                    .font(.subheadline.weight(.semibold))
+                    .uiFont(.subheadline.weight(.semibold))
                 if !upd.oldCommit.isEmpty || !upd.newCommit.isEmpty {
                     Text("\(upd.oldCommit) → \(upd.newCommit)")
-                        .font(.caption.monospaced())
+                        .uiFont(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
                 if !upd.detectedAt.isEmpty {
                     let timeLabel = formattedAnalysisDate(upd.detectedAt) ?? upd.detectedAt
                     let relSuffix = relativeTimeLabel(upd.detectedAt).map { " (\($0))" } ?? ""
                     Text("· \(timeLabel)\(relSuffix)")
-                        .font(.caption.monospacedDigit())
+                        .uiFont(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
@@ -5548,14 +6444,14 @@ struct MainContentView: View {
                     HStack(spacing: 5) {
                         ForEach(rowTierPills, id: \.tier) { pill in
                             Text(english ? "\(pill.tier): \(pill.count)" : "\(pill.tier): \(pill.count)件")
-                                .font(.caption2.monospacedDigit().bold())
+                                .uiFont(.caption2.monospacedDigit().bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(pill.color.opacity(0.16), in: Capsule())
                                 .foregroundStyle(pill.color)
                         }
                         Text(english ? "✓ \(upd.resolvedCount) resolved" : "✓ \(upd.resolvedCount)件解消")
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
                             .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
@@ -5563,7 +6459,7 @@ struct MainContentView: View {
                     }
                 } else {
                     Text(english ? "Remaining: \(upd.findings)" : "残存指摘: \(upd.findings)件")
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -5573,7 +6469,7 @@ struct MainContentView: View {
                         ? "No previously flagged findings were removed in this commit."
                         : "このコミットで解消された既存指摘はありません（現在の指摘: \(upd.findings)件）。"
                 )
-                .font(.caption)
+                .uiFont(.caption)
                 .foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -5582,7 +6478,7 @@ struct MainContentView: View {
                     }
                     if upd.resolvedCount > 8 {
                         Text(english ? "…and \(upd.resolvedCount - 8) more resolved" : "…ほか \(upd.resolvedCount - 8) 件解消")
-                            .font(.caption2)
+                            .uiFont(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -5613,30 +6509,31 @@ struct MainContentView: View {
             if !idxBadge.isEmpty {
                 let badgeTint = SemanticColors.tierColor(String(idxBadge.prefix(2)))
                 Text(idxBadge)
-                    .font(.caption2.monospaced().bold())
+                    .uiFont(.caption2.monospaced().bold())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(badgeTint.opacity(0.18), in: Capsule())
                     .foregroundStyle(badgeTint)
+            } else {
+                Text(tier)
+                    .uiFont(.caption2.monospaced().weight(.bold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(tierTint.opacity(0.16), in: Capsule())
+                    .foregroundStyle(tierTint)
             }
-            Text(item.severity.uppercased())
-                .font(.caption2.weight(.bold))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(tierTint.opacity(0.16), in: Capsule())
-                .foregroundStyle(tierTint)
             Text(localizedFindingTitle(item.title))
-                .font(.caption)
+                .uiFont(.caption)
                 .lineLimit(1)
             if !item.file.isEmpty {
                 Text("(\(item.file))")
-                    .font(.caption2.monospaced())
+                    .uiFont(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             if item.requiresRevoke {
                 Text(english ? "Verify Revoked" : "要Revoke確認")
-                    .font(.caption2.weight(.semibold))
+                    .uiFont(.caption2.weight(.semibold))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(SemanticColors.role("warningText").opacity(0.18), in: Capsule())
@@ -5657,7 +6554,7 @@ struct MainContentView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: revocationCardCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 12)
                         Image(systemName: pendingCount > 0 ? "key.fill" : "checkmark.shield.fill")
@@ -5667,14 +6564,14 @@ struct MainContentView: View {
                                 ? "Git History & Provider Key Revocation Checklist"
                                 : "Git 履歴残存・キー失効（Revoke / Rotate）確認"
                         )
-                        .font(.subheadline.weight(.semibold))
+                        .uiFont(.subheadline.weight(.semibold))
                         Spacer()
                         Text(
                             pendingCount > 0
                                 ? (english ? "\(pendingCount) pending" : "未確認 \(pendingCount)件")
                                 : (english ? "All verified" : "すべて確認済み")
                         )
-                        .font(.caption.weight(.semibold))
+                        .uiFont(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
                         .background(
@@ -5694,7 +6591,7 @@ struct MainContentView: View {
                                 ? "Even after removal from HEAD, keys remain in Git commit history. Confirm that each key has been revoked/rotated in AWS IAM, OpenAI, or RDS."
                                 : "HEAD から削除されても過去コミット履歴にはキーが残るため、AWS IAM / OpenAI / RDS 等での無効化・変更が完了したらチェックを入れてください。"
                         )
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         let batchTargets = pendingCount > 0 ? revocationChecks.filter { !$0.revokedConfirmed } : revocationChecks
@@ -5728,7 +6625,7 @@ struct MainContentView: View {
                 Task { await toggleRevocationConfirmation(key: rev.id, confirmed: !rev.revokedConfirmed) }
             } label: {
                 Image(systemName: rev.revokedConfirmed ? "checkmark.square.fill" : "square")
-                    .font(.title3)
+                    .uiFont(.title3)
                     .foregroundStyle(rev.revokedConfirmed ? SemanticColors.role("successText") : .secondary)
             }
             .buttonStyle(.plain)
@@ -5738,42 +6635,42 @@ struct MainContentView: View {
                     let revBadge = remediationIndexBadge(repo: rev.repo, file: rev.file, title: rev.title)
                     if !revBadge.isEmpty {
                         Text(revBadge)
-                            .font(.caption2.monospaced().bold())
+                            .uiFont(.caption2.monospaced().bold())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(Color(red: 0.92, green: 0.24, blue: 0.28).opacity(0.18), in: Capsule())
                             .foregroundStyle(Color(red: 0.92, green: 0.24, blue: 0.28))
                     }
                     Text(rev.repo)
-                        .font(.caption.weight(.semibold))
+                        .uiFont(.caption.weight(.semibold))
                     if !rev.newCommit.isEmpty {
                         Text("HEAD: \(rev.newCommit)")
-                            .font(.caption2.monospaced())
+                            .uiFont(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                     }
                     if !rev.file.isEmpty {
                         Text(rev.file)
-                            .font(.caption2.monospaced())
+                            .uiFont(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     if rev.historyStatus == "purged_from_history" {
                         Text(english ? "✓ Purged from Git history" : "✓ 履歴からも完全削除済")
-                            .font(.caption2.bold())
+                            .uiFont(.caption2.bold())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
                             .foregroundStyle(SemanticColors.role("successText"))
                     } else if rev.historyStatus == "head_removed_in_history" {
                         Text(english ? "Removed from HEAD · In Git history (\(rev.historyCommitCount))" : "HEAD削除済・履歴に残存 (\(rev.historyCommitCount)コミット)")
-                            .font(.caption2.bold())
+                            .uiFont(.caption2.bold())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(SemanticColors.role("warningText").opacity(0.16), in: Capsule())
                             .foregroundStyle(SemanticColors.role("warningText"))
                     } else if rev.historyStatus == "still_in_head" {
                         Text(english ? "Still in HEAD" : "HEAD に残存")
-                            .font(.caption2.bold())
+                            .uiFont(.caption2.bold())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(SemanticColors.role("dangerText").opacity(0.16), in: Capsule())
@@ -5781,7 +6678,7 @@ struct MainContentView: View {
                     }
                 }
                 Text(rev.title)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .strikethrough(rev.revokedConfirmed, color: .secondary)
                     .foregroundStyle(rev.revokedConfirmed ? .secondary : .primary)
                     .lineLimit(1)
@@ -5794,7 +6691,7 @@ struct MainContentView: View {
                         }
                     }()
                     Text(rev.liveCheckMessage)
-                        .font(.caption2.weight(rev.liveCheckStatus == "active" ? .bold : .medium))
+                        .uiFont(.caption2.weight(rev.liveCheckStatus == "active" ? .bold : .medium))
                         .foregroundStyle(msgColor)
                         .lineLimit(2)
                 }
@@ -5832,7 +6729,7 @@ struct MainContentView: View {
 
                 if rev.revokedConfirmed {
                     Text(english ? "Revoked ✓" : "Revoke済み ✓")
-                        .font(.caption.weight(.semibold))
+                        .uiFont(.caption.weight(.semibold))
                         .foregroundStyle(SemanticColors.role("successText"))
                 } else {
                     Button {
@@ -6116,13 +7013,13 @@ struct MainContentView: View {
                             ? (english ? "Live Security Audit Progress" : "リアルタイム監査ログ・進捗")
                             : (english ? "Audit Run Summary" : "今回の監査実行ログ")
                     )
-                    .font(.subheadline.weight(.semibold))
+                    .uiFont(.subheadline.weight(.semibold))
                     Spacer()
                     Text("\(progress.completed) / \(max(1, progress.total))")
-                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .uiFont(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(SemanticColors.role("actionText"))
                     Text("· \(etaLabel)")
-                        .font(.caption.monospacedDigit())
+                        .uiFont(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
 
@@ -6136,12 +7033,12 @@ struct MainContentView: View {
                     HStack(spacing: 6) {
                         if !progress.currentRepo.isEmpty {
                             Text(progress.currentRepo)
-                                .font(.caption.monospaced().weight(.semibold))
+                                .uiFont(.caption.monospaced().weight(.semibold))
                                 .lineLimit(1)
                         }
                         if !progress.currentStage.isEmpty {
                             Text("— \(progress.currentStage)")
-                                .font(.caption)
+                                .uiFont(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -6154,7 +7051,7 @@ struct MainContentView: View {
                             LazyVStack(alignment: .leading, spacing: 3) {
                                 ForEach(Array(progress.logs.enumerated()), id: \.offset) { idx, line in
                                     Text(line)
-                                        .font(.caption2.monospaced())
+                                        .uiFont(.caption2.monospaced())
                                         .foregroundStyle(.secondary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .id(idx)
@@ -6340,12 +7237,18 @@ struct MainContentView: View {
             if client {
                 let combined = PDFDocument()
                 for data in rendered {
-                    guard let doc = PDFDocument(data: data), doc.pageCount == 1, let page = doc.page(at: 0) else {
+                    guard let doc = PDFDocument(data: data), doc.pageCount > 0 else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
-                    combined.insert(page, at: combined.pageCount)
+                    for pageIdx in 0..<doc.pageCount {
+                        if let page = doc.page(at: pageIdx) {
+                            combined.insert(page, at: combined.pageCount)
+                        }
+                    }
                 }
-                guard let data = combined.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
+                guard combined.pageCount > 0, let data = combined.dataRepresentation() else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
                 pdfData = data
             } else {
                 pdfData = rendered[0]
@@ -6364,6 +7267,36 @@ struct MainContentView: View {
             try pdfData.write(to: targetURL, options: .atomic)
             NSWorkspace.shared.activateFileViewerSelecting([targetURL])
             highRiskCopyStatus = english ? "✓ Saved PDF report" : "✓ PDF報告書を保存しました"
+        } catch {
+            highRiskCopyStatus = error.localizedDescription
+        }
+    }
+
+    private func exportMaskedFindings(format: String) async {
+        guard !copyingHighRiskReport else { return }
+        copyingHighRiskReport = true
+        highRiskCopyStatus = nil
+        defer { copyingHighRiskReport = false }
+
+        do {
+            let fmt = format.lowercased() == "csv" ? "csv" : "json"
+            guard let reqURL = URL(string: "http://127.0.0.1:\(backend.port)/api/findings/export?format=\(fmt)") else { return }
+            let (data, resp) = try await URLSession.shared.data(from: reqURL)
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                highRiskCopyStatus = english ? "Export failed (HTTP \(http.statusCode))" : "エクスポートに失敗しました (HTTP \(http.statusCode))"
+                return
+            }
+            let saveURL: URL? = await MainActor.run {
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = fmt == "csv" ? [.commaSeparatedText] : [.json]
+                panel.nameFieldStringValue = "RepoAUDT-Findings-Masked.\(fmt)"
+                panel.canCreateDirectories = true
+                return panel.runModal() == .OK ? panel.url : nil
+            }
+            guard let targetURL = saveURL else { return }
+            try data.write(to: targetURL, options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+            highRiskCopyStatus = english ? "✓ Saved masked \(fmt.uppercased())" : "✓ マスク済み \(fmt.uppercased()) を保存しました"
         } catch {
             highRiskCopyStatus = error.localizedDescription
         }
@@ -6862,6 +7795,8 @@ struct MainContentView: View {
                     if let filterTier = tier {
                         if filterTier == "HIGH_CRIT" {
                             if t != "P0" && t != "P1" { continue }
+                        } else if filterTier == "P2_P3" {
+                            if t != "P2" && t != "P3" { continue }
                         } else if t != filterTier {
                             continue
                         }
@@ -6903,7 +7838,12 @@ struct MainContentView: View {
                         description: (it["desc"] as? String) ?? (it["description"] as? String) ?? "",
                         fixCommand: (it["fix_cmd"] as? String) ?? (it["fix_command"] as? String) ?? "",
                         detectedAt: detAt,
-                        isNew: isNewFlag
+                        isNew: isNewFlag,
+                        originalPriority: (it["original_priority"] as? String) ?? "",
+                        verificationStatus: (it["verification_status"] as? String) ?? "",
+                        verificationEvidence: (it["verification_evidence"] as? [String]) ?? [],
+                        nextVerificationStep: (it["next_verification_step"] as? String) ?? "",
+                        reachabilityStatus: (it["reachability_status"] as? String) ?? ""
                     )
                     collected.append((finding, kRank, cRank, sRank, epssVal))
                 }
@@ -7064,6 +8004,17 @@ struct MainContentView: View {
                     "セキュリティテスト用の検体等で誤検知と確認できた場合は、その旨を記録しテストフィクスチャを整理してください。"
                 ]
         }
+        if group.tier != "P0" && (hasDep || lowTitle.contains("osv") || lowTitle.contains("依存関係")) {
+            return isEnglish
+                ? [
+                    "Upgrade the affected package(s) to the fixed version(s) and regenerate the lockfile.",
+                    "Run build and regression tests to confirm there are no breaking changes."
+                ]
+                : [
+                    "対象パッケージを修正済みバージョンへ更新し、ロックファイルを再生成してください。",
+                    "ビルドおよびテストを実行し、既存機能に破壊的変更がないことを確認してください。"
+                ]
+        }
         if group.tier == "P0" || lowTitle.contains("secret") || lowTitle.contains("シークレット")
             || lowTitle.contains("gitleaks") || lowTitle.contains("trufflehog") || lowTitle.contains("credential") {
             return isEnglish
@@ -7091,6 +8042,39 @@ struct MainContentView: View {
                     "リポジトリ内の固定文言・翻訳テキストは、可能な限り `dangerouslySetInnerHTML` を使わず通常の React JSX で描画してください。"
                 ]
         }
+        if lowTitle.contains("artipacked") {
+            return isEnglish
+                ? [
+                    "Add `persist-credentials: false` to `actions/checkout` steps so `GITHUB_TOKEN` is not persisted inside `.git/config` or uploaded artifacts.",
+                    "If a later step explicitly pushes commits or tags, keep credentials only on that specific step and verify CI still succeeds."
+                ]
+                : [
+                    "`actions/checkout` ステップに `persist-credentials: false` を追加し、`.git/config` やアップロード成果物に `GITHUB_TOKEN` が残らないようにしてください。",
+                    "後続ステップで git push / タグ作成が必要な箇所のみ認証を保持し、CI が正常動作することを確認してください。"
+                ]
+        }
+        if lowTitle.contains("archived-uses") {
+            return isEnglish
+                ? [
+                    "Replace the archived third-party GitHub Action with an actively maintained alternative (or official action) pinned to a full commit SHA.",
+                    "Run the workflow to verify no behavior regressions."
+                ]
+                : [
+                    "アーカイブ済みのサードパーティ GitHub Action を、現在メンテナンスされている代替 Action（または公式 Action）へ置き換え、可能ならフルコミット SHA で固定してください。",
+                    "ワークフローを実行し、通知や検証処理に回帰がないことを確認してください。"
+                ]
+        }
+        if lowTitle.contains("shellcheck") {
+            return isEnglish
+                ? [
+                    "Quote shell variable expansions (`\"$VAR\"`) to prevent word splitting/globbing (SC2086), and remove or export unused shell variables (SC2034).",
+                    "Verify the workflow script still runs cleanly with `actionlint` / `shellcheck`."
+                ]
+                : [
+                    "シェルスクリプト内の変数展開をダブルクォート（`\"$VAR\"`）で囲んで単語分割・グロブ展開を防ぎ（SC2086）、未使用変数を整理（SC2034）してください。",
+                    "修正後に `actionlint` / `shellcheck` またはワークフロー実行で問題がないことを確認してください。"
+                ]
+        }
         if hasWorkflow || lowTitle.contains("zizmor") || lowTitle.contains("github actions") {
             return isEnglish
                 ? [
@@ -7100,17 +8084,6 @@ struct MainContentView: View {
                 : [
                     "`${{ github.head_ref }}` 等の外部入力を `run:` / `github-script` 内に直接展開せず、ステップの `env:` 経由で参照するよう修正してください。",
                     "必要に応じて `permissions:` の最小権限化およびサードパーティ Action のコミット SHA 固定を行ってください。"
-                ]
-        }
-        if hasDep || lowTitle.contains("osv") || lowTitle.contains("依存関係") {
-            return isEnglish
-                ? [
-                    "Upgrade the affected package(s) to the fixed version(s) and regenerate the lockfile.",
-                    "Run build and regression tests to confirm there are no breaking changes."
-                ]
-                : [
-                    "対象パッケージを修正済みバージョンへ更新し、ロックファイルを再生成してください。",
-                    "ビルドおよびテストを実行し、既存機能に破壊的変更がないことを確認してください。"
                 ]
         }
         if hasIaC || lowTitle.contains("hadolint") || lowTitle.contains("trivy") {
@@ -7471,10 +8444,11 @@ struct MainContentView: View {
                     dastError = ""
                     showDastSheet = true
                     Task { await loadDastState() }
+                },
+                action: {
+                    Task { await updateAuditEngine(target: "nuclei") }
                 }
-            ) {
-                Task { await updateAuditEngine(target: "nuclei") }
-            }
+            )
 
             liveEngineCard(
                 id: "codeql",
@@ -7554,17 +8528,17 @@ struct MainContentView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
-                    .font(.subheadline)
+                    .uiFont(.subheadline)
                     .foregroundStyle(tint)
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .uiFont(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 if !helpBullets.isEmpty {
                     Button {
                         selectedEngineInfoId = (selectedEngineInfoId == id) ? nil : id
                     } label: {
                         Image(systemName: "questionmark.circle")
-                            .font(.caption)
+                            .uiFont(.caption)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -7581,17 +8555,17 @@ struct MainContentView: View {
                                 Image(systemName: symbol)
                                     .foregroundStyle(tint)
                                 Text(title)
-                                    .font(.caption.bold())
+                                    .uiFont(.caption.bold())
                             }
                             Divider()
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(Array(helpBullets.enumerated()), id: \.offset) { _, line in
                                     HStack(alignment: .top, spacing: 6) {
                                         Text("•")
-                                            .font(.caption.bold())
+                                            .uiFont(.caption.bold())
                                             .foregroundStyle(tint)
                                         Text(line)
-                                            .font(.caption)
+                                            .uiFont(.caption)
                                             .foregroundStyle(.primary)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
@@ -7601,10 +8575,10 @@ struct MainContentView: View {
                                 Divider()
                                 HStack(alignment: .top, spacing: 6) {
                                     Image(systemName: "lock.shield.fill")
-                                        .font(.caption2)
+                                        .uiFont(.caption2)
                                         .foregroundStyle(SemanticColors.role("successText"))
                                     Text(helpPrivacy)
-                                        .font(.caption2)
+                                        .uiFont(.caption2)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -7620,7 +8594,7 @@ struct MainContentView: View {
                         .fill(active ? SemanticColors.role("successText") : SemanticColors.tierColor("P3"))
                         .frame(width: 6, height: 6)
                     Text(active ? (english ? "Active" : "稼働中") : (english ? "Standby" : "待機"))
-                        .font(.caption2.weight(.semibold))
+                        .uiFont(.caption2.weight(.semibold))
                         .foregroundStyle(active ? SemanticColors.role("successText") : .secondary)
                 }
                 if let label = actionLabel, let action {
@@ -7644,17 +8618,17 @@ struct MainContentView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(statusText)
-                            .font(.caption2.monospaced())
+                            .uiFont(.caption2.monospaced())
                             .foregroundStyle(.primary.opacity(0.85))
                             .lineLimit(1)
                         Text("·").foregroundStyle(.tertiary)
                         Text(freshnessText)
-                            .font(.caption2.monospacedDigit())
+                            .uiFont(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Text(summary)
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -7669,13 +8643,13 @@ struct MainContentView: View {
                         onOpen?()
                     } label: {
                         Text(footer)
-                            .font(.caption2.weight(.semibold))
+                            .uiFont(.caption2.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
                 } else if totalFound == 0 {
                     Label(cleanLabel ?? (english ? "0 findings (Clean)" : "0件（クリーン）"), systemImage: "checkmark.circle.fill")
-                        .font(.caption2.weight(.semibold))
+                        .uiFont(.caption2.weight(.semibold))
                         .foregroundStyle(SemanticColors.role("successText"))
                 } else {
                     ForEach([("P0", p0c), ("P1", p1c), ("P2", p2c), ("P3", p3c)], id: \.0) { tier, cnt in
@@ -7689,7 +8663,7 @@ struct MainContentView: View {
                                 }
                             } label: {
                                 Text("\(tier): \(cnt)")
-                                    .font(.caption2.monospacedDigit().bold())
+                                    .uiFont(.caption2.monospacedDigit().bold())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
                                     .background(col.opacity(0.16), in: Capsule())
@@ -7707,9 +8681,9 @@ struct MainContentView: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text(rightLabel)
-                                .font(.caption2.weight(.semibold))
+                                .uiFont(.caption2.weight(.semibold))
                             Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
+                                .uiFont(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 7)
@@ -7723,10 +8697,10 @@ struct MainContentView: View {
                     } label: {
                         HStack(spacing: 2) {
                             Text(english ? "Inspect" : "内訳を見る")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                             Image(systemName: "chevron.right")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -7759,7 +8733,7 @@ struct MainContentView: View {
                     english ? "External Surface DAST (Nuclei)" : "外形診断 DAST（Nuclei）",
                     systemImage: "globe.badge.chevron.backward"
                 )
-                .font(.headline)
+                .uiFont(.headline)
                 Spacer()
                 if dastScanning {
                     Button {
@@ -7778,7 +8752,7 @@ struct MainContentView: View {
                     ? "Save your authorized staging/production URLs (not github.com), edit or delete them anytime, and run safe non-destructive Nuclei probes (20 req/s) in the background."
                     : "自社所有・診断許可済みの公開 Web URL（GitHub URL ではなくデプロイ先 URL）を登録・編集・削除でき、バックグラウンドで安全に外形診断します（1 URL あたり約 30〜60 秒）。"
             )
-            .font(.caption)
+            .uiFont(.caption)
             .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
@@ -7807,21 +8781,21 @@ struct MainContentView: View {
                     : "この URL は自社所有または診断許可済みであり、非破壊検査の実行権限があることを確認しました。",
                 isOn: $dastAuthorized
             )
-            .font(.caption)
+            .uiFont(.caption)
 
             if dastScanning {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(dastJobStage.isEmpty ? (english ? "Running Nuclei probes…" : "Nuclei 非破壊プローブ実行中…") : dastJobStage)
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                         Spacer()
                         Text(
                             english
                                 ? "Elapsed \(formatDurationShort(dastJobElapsed)) · ~\(formatDurationShort(dastJobEta)) left"
                                 : "経過 \(formatDurationShort(dastJobElapsed)) · 残り約 \(formatDurationShort(dastJobEta))"
                         )
-                        .font(.caption2.monospacedDigit())
+                        .uiFont(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                     }
                     ProgressView(value: max(0.05, min(0.98, dastJobProgress)))
@@ -7829,13 +8803,13 @@ struct MainContentView: View {
                     if !dastJobTarget.isEmpty {
                         HStack {
                             Text(dastJobTarget)
-                                .font(.caption2.monospaced())
+                                .uiFont(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
                             Text(english ? "You can close this window and keep working." : "この画面を閉じても裏で診断が続きます")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -7849,7 +8823,7 @@ struct MainContentView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(english ? "Saved Authorized URLs (\(dastTargets.count))" : "登録済みの診断対象 URL（\(dastTargets.count)件）")
-                        .font(.caption.bold())
+                        .uiFont(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
@@ -7874,7 +8848,7 @@ struct MainContentView: View {
 
                 if dastTargets.isEmpty {
                     Text(english ? "No URLs saved yet. Register a staging/production URL above." : "まだ URL が登録されていません。上の入力欄から公開 Web サイトの URL を登録してください。")
-                        .font(.caption2)
+                        .uiFont(.caption2)
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 4)
                 } else {
@@ -7883,12 +8857,12 @@ struct MainContentView: View {
                             ForEach(dastTargets, id: \.self) { target in
                                 HStack(spacing: 8) {
                                     Image(systemName: "globe")
-                                        .font(.caption2)
+                                        .uiFont(.caption2)
                                         .foregroundStyle(.secondary)
                                     if dastEditingUrl == target {
                                         TextField("https://...", text: $dastEditDraft)
                                             .textFieldStyle(.roundedBorder)
-                                            .font(.caption.monospaced())
+                                            .uiFont(.caption.monospaced())
                                         Button(english ? "Save" : "保存") {
                                             Task { await saveEditedDastTarget(oldUrl: target, newUrl: dastEditDraft) }
                                         }
@@ -7903,7 +8877,7 @@ struct MainContentView: View {
                                         .controlSize(.mini)
                                     } else {
                                         Text(target)
-                                            .font(.caption.monospaced())
+                                            .uiFont(.caption.monospaced())
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         Spacer()
@@ -7911,7 +8885,7 @@ struct MainContentView: View {
                                             Task { await runDastScan(scanAll: false, specificUrl: target, alreadyAuthorized: true) }
                                         } label: {
                                             Label(english ? "Scan" : "診断", systemImage: "play.fill")
-                                                .font(.caption2.weight(.semibold))
+                                                .uiFont(.caption2.weight(.semibold))
                                         }
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
@@ -7923,7 +8897,7 @@ struct MainContentView: View {
                                             dastEditDraft = target
                                         } label: {
                                             Image(systemName: "pencil")
-                                                .font(.caption2)
+                                                .uiFont(.caption2)
                                                 .foregroundStyle(.secondary)
                                         }
                                         .buttonStyle(.plain)
@@ -7934,7 +8908,7 @@ struct MainContentView: View {
                                             Task { await removeDastTarget(target) }
                                         } label: {
                                             Image(systemName: "trash")
-                                                .font(.caption2)
+                                                .uiFont(.caption2)
                                                 .foregroundStyle(.secondary)
                                         }
                                         .buttonStyle(.plain)
@@ -7954,7 +8928,7 @@ struct MainContentView: View {
 
             if !dastError.isEmpty {
                 Text(dastError)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(SemanticColors.role("dangerText"))
             }
 
@@ -7965,12 +8939,12 @@ struct MainContentView: View {
                     Image(systemName: "checkmark.shield.fill")
                         .foregroundStyle(SemanticColors.role("successText"))
                     Text(english ? "0 medium/high/critical issues detected (\(dastScannedAt))." : "中〜重大レベルの外形不備は検出されませんでした（\(dastScannedAt)）。")
-                        .font(.caption.weight(.medium))
+                        .uiFont(.caption.weight(.medium))
                 }
                 .padding(.vertical, 6)
             } else if !dastResults.isEmpty {
                 Text(english ? "Findings (\(dastResults.count)) · \(dastScannedAt)" : "検出結果（\(dastResults.count)件）· \(dastScannedAt)")
-                    .font(.caption.bold())
+                    .uiFont(.caption.bold())
                     .foregroundStyle(.secondary)
                 List(Array(dastResults.enumerated()), id: \.offset) { _, item in
                     let tier = item["tier"] ?? ((item["severity"] ?? "") == "critical" ? "P0" : "P1")
@@ -7978,22 +8952,22 @@ struct MainContentView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(tier)
-                                .font(.caption2.bold())
+                                .uiFont(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(tierCol.opacity(0.18), in: Capsule())
                                 .foregroundStyle(tierCol)
                             Text((item["severity"] ?? "medium").uppercased())
-                                .font(.caption2.monospaced())
+                                .uiFont(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                             Text(item["name"] ?? "")
-                                .font(.caption.weight(.semibold))
+                                .uiFont(.caption.weight(.semibold))
                         }
                         if let m = item["matched_at"], !m.isEmpty {
-                            Text(m).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            Text(m).uiFont(.caption2.monospaced()).foregroundStyle(.secondary)
                         }
                         if let desc = item["description"], !desc.isEmpty {
-                            Text(desc).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            Text(desc).uiFont(.caption2).foregroundStyle(.secondary).lineLimit(2)
                         }
                     }
                     .padding(.vertical, 2)
@@ -8210,7 +9184,7 @@ struct MainContentView: View {
                     english ? "Deep Cross-File SAST (CodeQL)" : "ディープ SAST（CodeQL 深掘り解析）",
                     systemImage: "waveform.path.ecg.rectangle.fill"
                 )
-                .font(.headline)
+                .uiFont(.headline)
                 Spacer()
                 if codeqlScanning {
                     Button {
@@ -8229,7 +9203,7 @@ struct MainContentView: View {
                     ? "Creates temporary local CodeQL databases to trace cross-file dataflows (SQLi, auth bypass, etc.). Works 100% locally in the background (~1–2 min/repo)."
                     : "ローカル一時 CodeQL DB を生成し、複数ファイルにまたがるデータフロー（SQLi・認証バイパス等）を深掘り解析します。Private リポジトリも完全ローカル・バックグラウンドで実行できます（1リポジトリ約1〜2分）。"
             )
-            .font(.caption)
+            .uiFont(.caption)
             .foregroundStyle(.secondary)
 
             if codeqlScanning {
@@ -8237,14 +9211,14 @@ struct MainContentView: View {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(codeqlJobStage.isEmpty ? (english ? "Analyzing with CodeQL…" : "CodeQL 深掘り解析中…") : codeqlJobStage)
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                         Spacer()
                         Text(
                             english
                                 ? "Elapsed \(formatDurationShort(codeqlJobElapsed)) · ~\(formatDurationShort(codeqlJobEta)) left"
                                 : "経過 \(formatDurationShort(codeqlJobElapsed)) · 残り約 \(formatDurationShort(codeqlJobEta))"
                         )
-                        .font(.caption2.monospacedDigit())
+                        .uiFont(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                     }
                     ProgressView(value: max(0.05, min(0.98, codeqlJobProgress)))
@@ -8252,13 +9226,13 @@ struct MainContentView: View {
                     if !codeqlJobTarget.isEmpty {
                         HStack {
                             Text(codeqlJobTarget)
-                                .font(.caption2.monospaced())
+                                .uiFont(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
                             Text(english ? "You can close this window and keep working." : "この画面を閉じても裏で解析が続きます")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -8293,7 +9267,7 @@ struct MainContentView: View {
                             ? "Select Repositories (up to 5): \(codeqlSelectedRepoIds.count) / 5"
                             : "深掘り対象を選択（最大5件）：\(codeqlSelectedRepoIds.count) / 5 件選択中"
                     )
-                    .font(.caption.bold())
+                    .uiFont(.caption.bold())
                     .foregroundStyle(.secondary)
                     Spacer()
                     Button {
@@ -8350,14 +9324,14 @@ struct MainContentView: View {
                 HStack(spacing: 8) {
                     TextField(english ? "Filter repositories by name…" : "リポジトリ名で絞り込み（全\(repositories.count)件）…", text: $codeqlRepoSearch)
                         .textFieldStyle(.roundedBorder)
-                        .font(.caption)
+                        .uiFont(.caption)
                     if !codeqlScannedRepos.isEmpty {
                         Text(
                             english
                                 ? "Last: \(codeqlScannedRepos.count) repo(s)"
                                 : "前回: \(codeqlScannedRepos.count)件"
                         )
-                        .font(.caption2)
+                        .uiFont(.caption2)
                         .foregroundStyle(.secondary)
                     }
                 }
@@ -8380,16 +9354,16 @@ struct MainContentView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                                        .font(.caption)
+                                        .uiFont(.caption)
                                         .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                                     Text(r.name)
-                                        .font(.caption.monospaced())
+                                        .uiFont(.caption.monospaced())
                                         .foregroundStyle(atLimit ? .tertiary : .primary)
                                         .lineLimit(1)
                                     Spacer()
                                     if p0 > 0 {
                                         Text("P0: \(p0)")
-                                            .font(.caption2.monospacedDigit().bold())
+                                            .uiFont(.caption2.monospacedDigit().bold())
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(SemanticColors.tierColor("P0").opacity(0.18), in: Capsule())
@@ -8397,14 +9371,14 @@ struct MainContentView: View {
                                     }
                                     if p1 > 0 {
                                         Text("P1: \(p1)")
-                                            .font(.caption2.monospacedDigit().bold())
+                                            .uiFont(.caption2.monospacedDigit().bold())
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(SemanticColors.tierColor("P1").opacity(0.18), in: Capsule())
                                             .foregroundStyle(SemanticColors.tierColor("P1"))
                                     }
                                     Text("Risk \(risk)")
-                                        .font(.caption2.monospacedDigit())
+                                        .uiFont(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                         .frame(width: 48, alignment: .trailing)
                                 }
@@ -8429,7 +9403,7 @@ struct MainContentView: View {
 
             if !codeqlError.isEmpty {
                 Text(codeqlError)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .foregroundStyle(SemanticColors.role("dangerText"))
             }
 
@@ -8440,12 +9414,12 @@ struct MainContentView: View {
                     Image(systemName: "checkmark.shield.fill")
                         .foregroundStyle(SemanticColors.role("successText"))
                     Text(english ? "0 cross-file issues found by CodeQL (\(codeqlScannedAt))." : "CodeQL によるファイル横断の脆弱性は検出されませんでした（\(codeqlScannedAt)）。")
-                        .font(.caption.weight(.medium))
+                        .uiFont(.caption.weight(.medium))
                 }
                 .padding(.vertical, 8)
             } else if !codeqlResults.isEmpty {
                 Text(english ? "CodeQL Findings (\(codeqlResults.count)) · \(codeqlScannedAt)" : "CodeQL 検出結果（\(codeqlResults.count)件）· \(codeqlScannedAt)")
-                    .font(.caption.bold())
+                    .uiFont(.caption.bold())
                     .foregroundStyle(.secondary)
                 List(Array(codeqlResults.enumerated()), id: \.offset) { _, item in
                     let tier = item["tier"] ?? ((item["severity"] ?? "") == "high" ? "P1" : "P2")
@@ -8453,24 +9427,24 @@ struct MainContentView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(tier)
-                                .font(.caption2.bold())
+                                .uiFont(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(tierCol.opacity(0.18), in: Capsule())
                                 .foregroundStyle(tierCol)
                             if let repo = item["repo"], !repo.isEmpty {
                                 Text(repo)
-                                    .font(.caption2.weight(.semibold))
+                                    .uiFont(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
                             }
                             Text(item["rule_id"] ?? "")
-                                .font(.caption.monospaced().bold())
+                                .uiFont(.caption.monospaced().bold())
                         }
                         if let f = item["file"], !f.isEmpty {
-                            Text(f).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            Text(f).uiFont(.caption2.monospaced()).foregroundStyle(.secondary)
                         }
                         if let m = item["message"], !m.isEmpty {
-                            Text(m).font(.caption2).foregroundStyle(.primary).lineLimit(3)
+                            Text(m).uiFont(.caption2).foregroundStyle(.primary).lineLimit(3)
                         }
                     }
                     .padding(.vertical, 2)
@@ -8703,7 +9677,7 @@ struct MainContentView: View {
                                 : "一部取得失敗: \(threatFeedSourceWarnings.joined(separator: ", "))",
                             systemImage: "exclamationmark.triangle.fill"
                         )
-                        .font(.caption2.bold())
+                        .uiFont(.caption2.bold())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(SemanticColors.role("warningText").opacity(0.16), in: Capsule())
@@ -8712,7 +9686,7 @@ struct MainContentView: View {
 
                     if !threatFeedStacks.isEmpty {
                         Text(english ? "Loaded Repo Stacks:" : "読込済リポジトリ構成:")
-                            .font(.caption2.weight(.semibold))
+                            .uiFont(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -8722,9 +9696,9 @@ struct MainContentView: View {
                                     } label: {
                                         HStack(spacing: 4) {
                                             Text(st.name)
-                                                .font(.caption2.monospaced().weight(.medium))
+                                                .uiFont(.caption2.monospaced().weight(.medium))
                                             Text("\(st.repos.count)")
-                                                .font(.caption2.monospacedDigit().bold())
+                                                .uiFont(.caption2.monospacedDigit().bold())
                                                 .foregroundStyle(.secondary)
                                         }
                                         .padding(.horizontal, 7)
@@ -8745,7 +9719,7 @@ struct MainContentView: View {
                                         VStack(alignment: .leading, spacing: 8) {
                                             HStack {
                                                 Text(english ? "\(st.name) — \(st.repos.count) repositories" : "\(st.name) を使用中のリポジトリ（\(st.repos.count)件）")
-                                                    .font(.caption.bold())
+                                                    .uiFont(.caption.bold())
                                                 Spacer()
                                             }
                                             Divider()
@@ -8760,15 +9734,15 @@ struct MainContentView: View {
                                                         } label: {
                                                             HStack(spacing: 6) {
                                                                 Image(systemName: "folder.fill")
-                                                                    .font(.caption2)
+                                                                    .uiFont(.caption2)
                                                                     .foregroundStyle(.secondary)
                                                                 Text(r.repo)
-                                                                    .font(.caption.monospaced())
+                                                                    .uiFont(.caption.monospaced())
                                                                     .foregroundStyle(.primary)
                                                                     .lineLimit(1)
                                                                 Spacer()
                                                                 Image(systemName: "arrow.up.right")
-                                                                    .font(.caption2)
+                                                                    .uiFont(.caption2)
                                                                     .foregroundStyle(.tertiary)
                                                             }
                                                             .padding(.horizontal, 6)
@@ -8836,7 +9810,7 @@ struct MainContentView: View {
                     if loadingThreatFeed && threatFeedItems.isEmpty {
                         ProgressView().controlSize(.small)
                         Text(english ? "Fetching CISA KEV & GHSA Critical feeds..." : "CISA KEV / GHSA 公式フィードを取得・照合中…")
-                            .font(.caption)
+                            .uiFont(.caption)
                             .foregroundStyle(.secondary)
                     } else if visibleItems.isEmpty {
                         Image(systemName: "checkmark.shield.fill")
@@ -8846,16 +9820,16 @@ struct MainContentView: View {
                                 ? "Matched 0 of \(threatFeedItems.count) recent KEV/GHSA threats across \(threatFeedScannedRepos) repos."
                                 : "緊急脅威 \(threatFeedItems.count)件を読込済 \(threatFeedScannedRepos)リポジトリと照合済 — 該当なし"
                         )
-                        .font(.caption.weight(.medium))
+                        .uiFont(.caption.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     } else {
                         Image(systemName: "clock.badge.checkmark")
-                            .font(.caption)
+                            .uiFont(.caption)
                             .foregroundStyle(.secondary)
                         if !compactFreshnessText.isEmpty {
                             Text(compactFreshnessText)
-                                .font(.caption2.monospacedDigit())
+                                .uiFont(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -8866,10 +9840,10 @@ struct MainContentView: View {
                     if visibleItems.isEmpty && !compactFreshnessText.isEmpty {
                         HStack(spacing: 4) {
                             Image(systemName: "clock")
-                                .font(.caption2)
+                                .uiFont(.caption2)
                                 .foregroundStyle(.tertiary)
                             Text(compactFreshnessText)
-                                .font(.caption2.monospacedDigit())
+                                .uiFont(.caption2.monospacedDigit())
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)
                         }
@@ -8898,7 +9872,7 @@ struct MainContentView: View {
                                     ? (english ? "CONFIRMED" : "脆弱性該当")
                                     : (isStack ? (english ? "STACK MATCH" : "利用技術該当") : (english ? "SAFE" : "該当なし"))
                                 Text(badgeLabel)
-                                    .font(.caption2.bold())
+                                    .uiFont(.caption2.bold())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(badgeColor.opacity(0.16), in: Capsule())
@@ -8911,7 +9885,7 @@ struct MainContentView: View {
                                         let hasRegisteredFinding = item.matchedRepos.contains { !$0.findingRefs.isEmpty }
                                         if hasRegisteredFinding {
                                             Text(item.priorityTier)
-                                                .font(.caption2.monospaced().bold())
+                                                .uiFont(.caption2.monospaced().bold())
                                                 .padding(.horizontal, 5)
                                                 .padding(.vertical, 1)
                                                 .background(tierColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
@@ -8919,7 +9893,7 @@ struct MainContentView: View {
                                                 .help(english ? "Registered in the \(item.priorityTier) findings list" : "\(item.priorityTier) 一覧に登録済みの指摘です")
                                         } else {
                                             Text(english ? "\(item.priorityTier)-equiv." : "参考 \(item.priorityTier)相当")
-                                                .font(.caption2.bold())
+                                                .uiFont(.caption2.bold())
                                                 .padding(.horizontal, 5)
                                                 .padding(.vertical, 1)
                                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(tierColor.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
@@ -8929,20 +9903,20 @@ struct MainContentView: View {
                                                     : "公開脅威の重大度による参考表示です。リポジトリの監査で検出されていないため、\(item.priorityTier) 一覧には登録されていません。")
                                         }
                                         Text(item.source)
-                                            .font(.caption2.bold())
+                                            .uiFont(.caption2.bold())
                                             .foregroundStyle(item.source == "CISA KEV" ? SemanticColors.role("dangerText") : SemanticColors.role("infoText"))
                                         if !item.cve.isEmpty {
                                             Text(item.cve)
-                                                .font(.caption2.monospaced().weight(.semibold))
+                                                .uiFont(.caption2.monospaced().weight(.semibold))
                                         }
                                         if !item.published.isEmpty {
                                             Text(item.published)
-                                                .font(.caption2.monospaced())
+                                                .uiFont(.caption2.monospaced())
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }
                                     Text(item.title)
-                                        .font(.caption.weight(.medium))
+                                        .uiFont(.caption.weight(.medium))
                                         .lineLimit(2)
                                     if !item.matchedRepos.isEmpty {
                                         VStack(alignment: .leading, spacing: 4) {
@@ -8957,7 +9931,7 @@ struct MainContentView: View {
                                                                 jumpToThreatFinding(diagramId: mr.diagramId, ref: rf)
                                                             } label: {
                                                                 Text("\(rf.indexCode) ↗")
-                                                                    .font(.caption2.monospaced().bold())
+                                                                    .uiFont(.caption2.monospaced().bold())
                                                                     .padding(.horizontal, 6)
                                                                     .padding(.vertical, 1)
                                                                     .background(pillColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
@@ -8968,7 +9942,7 @@ struct MainContentView: View {
                                                         }
                                                     } else {
                                                         Text(english ? "No P0–P3 finding" : "監査指摘なし")
-                                                            .font(.caption2)
+                                                            .uiFont(.caption2)
                                                             .padding(.horizontal, 5)
                                                             .padding(.vertical, 1)
                                                             .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
@@ -8984,7 +9958,7 @@ struct MainContentView: View {
                                                         }
                                                     } label: {
                                                         Text(mr.evidence.isEmpty ? "\(mr.repo) ↗" : "\(mr.repo) (\(mr.evidence)) ↗")
-                                                            .font(.caption2.monospaced())
+                                                            .uiFont(.caption2.monospaced())
                                                             .foregroundStyle(badgeColor)
                                                             .lineLimit(1)
                                                     }
@@ -9028,7 +10002,7 @@ struct MainContentView: View {
                                             NSWorkspace.shared.open(url)
                                         } label: {
                                             Image(systemName: "arrow.up.right.square")
-                                                .font(.caption)
+                                                .uiFont(.caption)
                                         }
                                         .buttonStyle(.borderless)
                                         .help(item.url)
@@ -9162,7 +10136,16 @@ struct MainContentView: View {
                 channel: (d["channel"] as? String) ?? "slack",
                 note: (d["note"] as? String) ?? "",
                 issueUrl: (d["issue_url"] as? String) ?? "",
-                elapsedDays: (d["elapsed_days"] as? Int) ?? 0
+                elapsedDays: (d["elapsed_days"] as? Int) ?? 0,
+                diagramId: (d["diagram_id"] as? String) ?? "",
+                description: (d["desc"] as? String) ?? "",
+                priorityReason: (d["priority_reason"] as? String) ?? "",
+                fixCommand: (d["fix_cmd"] as? String) ?? "",
+                originalPriority: (d["original_priority"] as? String) ?? "",
+                verificationStatus: (d["verification_status"] as? String) ?? "",
+                verificationEvidence: (d["verification_evidence"] as? [String]) ?? [],
+                nextVerificationStep: (d["next_verification_step"] as? String) ?? "",
+                reachabilityStatus: (d["reachability_status"] as? String) ?? ""
             )
         }
         let reqCnt = (json["requested_count"] as? Int) ?? parsed.values.filter { $0.status == "requested" }.count
@@ -9200,6 +10183,12 @@ struct MainContentView: View {
             ]
         }
         guard !payloadItems.isEmpty else { return }
+        let snapshotBeforeUnmark: [RemediationRequestRecord] = !requested
+            ? payloadItems.compactMap { dict in
+                guard let fp = dict["fingerprint"] as? String else { return nil }
+                return remediationRequests[fp]
+            }
+            : []
         do {
             let json = try await requestJSON("/api/remediation/requests", body: [
                 "items": payloadItems,
@@ -9208,9 +10197,68 @@ struct MainContentView: View {
             ])
             await applyRemediationSummary(json)
             await MainActor.run {
-                let notice = requested
-                    ? (english ? "Marked \(payloadItems.count) item(s) as requested" : "\(payloadItems.count)件を依頼済みに記録しました")
-                    : (english ? "Unmarked \(payloadItems.count) item(s)" : "\(payloadItems.count)件の依頼済みを解除しました")
+                if !requested && !snapshotBeforeUnmark.isEmpty {
+                    let token = UUID()
+                    undoUnmarkToken = token
+                    lastUnmarkedRecords = snapshotBeforeUnmark
+                    drilldownCopyNotice = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) {
+                        if undoUnmarkToken == token {
+                            lastUnmarkedRecords = []
+                        }
+                    }
+                } else {
+                    let notice = requested
+                        ? (english ? "Marked \(payloadItems.count) item(s) as requested" : "\(payloadItems.count)件を依頼済みに記録しました")
+                        : (english ? "Unmarked \(payloadItems.count) item(s)" : "\(payloadItems.count)件の依頼済みを解除しました")
+                    drilldownCopyNotice = notice
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        if drilldownCopyNotice == notice { drilldownCopyNotice = nil }
+                    }
+                }
+            }
+        } catch {
+            await MainActor.run {
+                drilldownCopyNotice = error.localizedDescription
+            }
+        }
+    }
+
+    private func undoLastUnmark() async {
+        let records = await MainActor.run { () -> [RemediationRequestRecord] in
+            let snap = lastUnmarkedRecords
+            lastUnmarkedRecords = []
+            return snap
+        }
+        guard !records.isEmpty else { return }
+        let payloadItems: [[String: Any]] = records.map { rec in
+            var dict: [String: Any] = [
+                "fingerprint": rec.fingerprint,
+                "index_code": rec.indexCode,
+                "repo": rec.repo,
+                "title": rec.title,
+                "file": rec.file,
+                "tier": rec.tier,
+                "status": rec.status,
+                "requested_at": rec.requestedAt,
+                "channel": rec.channel,
+                "note": rec.note,
+                "issue_url": rec.issueUrl
+            ]
+            if let ra = rec.resolvedAt { dict["resolved_at"] = ra }
+            if let rc = rec.resolvedCommit { dict["resolved_commit"] = rc }
+            return dict
+        }
+        do {
+            let json = try await requestJSON("/api/remediation/requests", body: [
+                "items": payloadItems,
+                "requested": true
+            ])
+            await applyRemediationSummary(json)
+            await MainActor.run {
+                let notice = english
+                    ? "Restored \(records.count) requested item(s)"
+                    : "\(records.count)件の依頼済みを元に戻しました"
                 drilldownCopyNotice = notice
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                     if drilldownCopyNotice == notice { drilldownCopyNotice = nil }
@@ -9223,13 +10271,61 @@ struct MainContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func undoUnmarkToastBar() -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.uturn.backward.circle.fill")
+                .foregroundStyle(SemanticColors.role("warningText"))
+            Text(
+                english
+                    ? "Unmarked \(lastUnmarkedRecords.count) requested item(s)"
+                    : "\(lastUnmarkedRecords.count)件の依頼済みを解除しました"
+            )
+            .uiFont(.caption.weight(.semibold))
+            Button {
+                Task { await undoLastUnmark() }
+            } label: {
+                Text(english ? "Undo" : "元に戻す")
+                    .uiFont(.caption.weight(.bold))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            Button {
+                lastUnmarkedRecords = []
+            } label: {
+                Image(systemName: "xmark")
+                    .uiFont(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(SemanticColors.role("warningText").opacity(0.5), lineWidth: 1))
+        .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+        .padding(.bottom, 16)
+        .transition(.opacity)
+    }
+
     private func clearRemediationRecord(_ record: RemediationRequestRecord) async {
+        let snapshot = [record]
         do {
             let json = try await requestJSON("/api/remediation/requests", body: [
                 "items": [["fingerprint": record.fingerprint]],
                 "requested": false
             ])
             await applyRemediationSummary(json)
+            await MainActor.run {
+                let token = UUID()
+                undoUnmarkToken = token
+                lastUnmarkedRecords = snapshot
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) {
+                    if undoUnmarkToken == token {
+                        lastUnmarkedRecords = []
+                    }
+                }
+            }
         } catch {
             // Ignore non-fatal clear error
         }
@@ -9302,6 +10398,9 @@ struct MainContentView: View {
         let resolvedRecords = remediationRequests.values
             .filter { $0.status == "resolved" }
             .sorted { lhs, rhs in
+                let lAt = lhs.resolvedAt ?? ""
+                let rAt = rhs.resolvedAt ?? ""
+                if lAt != rAt { return lAt > rAt }
                 if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
                 return lhs.indexCode < rhs.indexCode
             }
@@ -9341,19 +10440,19 @@ struct MainContentView: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: remediationTrackerCardCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.caption.weight(.semibold))
+                            .uiFont(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 12)
                         Image(systemName: "paperplane.circle.fill")
-                            .font(.title3)
+                            .uiFont(.title3)
                             .foregroundStyle(SemanticColors.role("infoText"))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(english ? "Remediation Request Tracker" : "修正依頼トラッカー（Slack / GitHub Issue）")
-                                .font(.subheadline.weight(.semibold))
+                                .uiFont(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                             HStack(spacing: 10) {
                                 Text(english ? "Pending: \(remediationRequestedCount)" : "対応待ち: \(remediationRequestedCount)件")
-                                    .font(.caption.monospacedDigit().weight(.medium))
+                                    .uiFont(.caption.monospacedDigit().weight(.medium))
                                     .foregroundStyle(SemanticColors.role("infoText"))
                                 if remediationResolvedCount > 0 {
                                     Text(
@@ -9361,7 +10460,7 @@ struct MainContentView: View {
                                             ? "✅ Resolved: \(remediationResolvedCount)\(resolvedBreakdownText)"
                                             : "✅ 修正確認済み: \(remediationResolvedCount)件\(resolvedBreakdownText)"
                                     )
-                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .uiFont(.caption.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(SemanticColors.role("successText"))
                                 }
                             }
@@ -9370,12 +10469,12 @@ struct MainContentView: View {
                         if !pendingElapsedPills.isEmpty {
                             HStack(spacing: 6) {
                                 Image(systemName: "alarm.fill")
-                                    .font(.caption)
+                                    .uiFont(.caption)
                                     .foregroundStyle(SemanticColors.role("warningText"))
                                 ForEach(pendingElapsedPills, id: \.tier) { pill in
                                     let tint = SemanticColors.tierColor(pill.tier)
                                     Text(pill.text)
-                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .uiFont(.caption.monospacedDigit().weight(.semibold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(tint.opacity(0.16), in: Capsule())
@@ -9461,7 +10560,7 @@ struct MainContentView: View {
                             remediationTrackerPageIndex = 0
                         } label: {
                             Text(english ? "All (\(baseRecords.count))" : "すべて (\(baseRecords.count))")
-                                .font(.caption.monospacedDigit().weight(allSelected ? .bold : .medium))
+                                .uiFont(.caption.monospacedDigit().weight(allSelected ? .bold : .medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(
@@ -9484,7 +10583,7 @@ struct MainContentView: View {
                                 remediationTrackerPageIndex = 0
                             } label: {
                                 Text("\(tier) (\(count))")
-                                    .font(.caption.monospacedDigit().weight(isSelected ? .bold : .medium))
+                                    .uiFont(.caption.monospacedDigit().weight(isSelected ? .bold : .medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
                                     .background(
@@ -9508,7 +10607,7 @@ struct MainContentView: View {
                                     ? (english ? "No pending remediation requests." : "現在「対応待ち」の修正依頼はありません。")
                                     : (english ? "No pending \(remediationTrackerTierFilter) remediation requests." : "現在「対応待ち」の \(remediationTrackerTierFilter) 修正依頼はありません。")
                             )
-                                .font(.caption)
+                                .uiFont(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 6)
                         } else {
@@ -9522,57 +10621,97 @@ struct MainContentView: View {
                                         ? (english ? "\(rec.elapsedDays)d elapsed" : "\(rec.elapsedDays)日経過")
                                         : (english ? "Requested \(reqDateStr) · \(rec.elapsedDays)d elapsed" : "\(reqDateStr) 依頼 · \(rec.elapsedDays)日経過")
 
-                                    HStack(spacing: 10) {
-                                        Text(rec.indexCode.isEmpty ? rec.tier : rec.indexCode)
-                                            .font(.caption2.monospaced().bold())
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(tierTint.opacity(0.18), in: Capsule())
-                                            .foregroundStyle(tierTint)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(localizedFindingTitle(rec.title))
-                                                .font(.caption.weight(.semibold))
-                                                .lineLimit(1)
-                                            HStack(spacing: 8) {
-                                                Text("\(rec.repo) · \(rec.file)")
-                                                    .font(.caption2.monospaced())
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                                Text(statusText)
-                                                    .font(.caption2.monospacedDigit().weight(.semibold))
-                                                    .foregroundStyle(elapsedTint)
+                                    let isExpanded = expandedTrackerIds.contains(rec.id)
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                withAnimation(.easeInOut(duration: 0.16)) {
+                                                    if isExpanded {
+                                                        expandedTrackerIds.remove(rec.id)
+                                                    } else {
+                                                        expandedTrackerIds.insert(rec.id)
+                                                    }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 10) {
+                                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                                        .uiFont(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.secondary)
+                                                        .frame(width: 10)
+                                                    Text(rec.indexCode.isEmpty ? rec.tier : rec.indexCode)
+                                                        .uiFont(.caption2.monospaced().bold())
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(tierTint.opacity(0.18), in: Capsule())
+                                                        .foregroundStyle(tierTint)
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(localizedFindingTitle(rec.title))
+                                                            .uiFont(.caption.weight(.semibold))
+                                                            .foregroundStyle(.primary)
+                                                            .lineLimit(isExpanded ? nil : 1)
+                                                        HStack(spacing: 8) {
+                                                            Text("\(rec.repo) · \(rec.file)")
+                                                                .uiFont(.caption2.monospaced())
+                                                                .foregroundStyle(.secondary)
+                                                                .lineLimit(1)
+                                                            Text(statusText)
+                                                                .uiFont(.caption2.monospacedDigit().weight(.semibold))
+                                                                .foregroundStyle(elapsedTint)
+                                                        }
+                                                    }
+                                                    Spacer(minLength: 0)
+                                                }
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            HStack(spacing: 6) {
+                                                Button {
+                                                    copyTrackerRemediationRequest(records: [rec], feedbackKey: "tracker_\(rec.id)")
+                                                } label: {
+                                                    Label(
+                                                        copiedRevocationKey == "tracker_\(rec.id)"
+                                                            ? (english ? "Copied" : "コピー済")
+                                                            : (english ? "Copy" : "依頼コピー"),
+                                                        systemImage: copiedRevocationKey == "tracker_\(rec.id)" ? "checkmark" : "doc.on.doc"
+                                                    )
+                                                    .foregroundStyle(.primary)
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.small)
+
+                                                Button {
+                                                    pendingUnmarkItems = [
+                                                        DrilldownFindingItem(
+                                                            id: rec.fingerprint,
+                                                            diagramId: rec.diagramId,
+                                                            repoName: rec.repo,
+                                                            tier: rec.tier,
+                                                            title: rec.title,
+                                                            file: rec.file,
+                                                            reason: rec.priorityReason,
+                                                            fingerprint: rec.fingerprint,
+                                                            indexCode: rec.indexCode
+                                                        )
+                                                    ]
+                                                } label: {
+                                                    Text(english ? "Unmark" : "解除")
+                                                        .foregroundStyle(.primary)
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.small)
                                             }
                                         }
-                                        Spacer(minLength: 0)
-                                        HStack(spacing: 6) {
-                                            Button {
-                                                copyTrackerRemediationRequest(records: [rec], feedbackKey: "tracker_\(rec.id)")
-                                            } label: {
-                                                Label(
-                                                    copiedRevocationKey == "tracker_\(rec.id)"
-                                                        ? (english ? "Copied" : "コピー済")
-                                                        : (english ? "Copy" : "依頼コピー"),
-                                                    systemImage: copiedRevocationKey == "tracker_\(rec.id)" ? "checkmark" : "doc.on.doc"
-                                                )
-                                                .foregroundStyle(.primary)
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.small)
 
-                                            Button {
-                                                Task { await clearRemediationRecord(rec) }
-                                            } label: {
-                                                Text(english ? "Unmark" : "解除")
-                                                    .foregroundStyle(.primary)
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.small)
+                                        if isExpanded {
+                                            Divider().padding(.vertical, 6)
+                                            remediationTrackerDetailBlock(rec)
                                         }
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.4)))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(isExpanded ? tierTint.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.4)))
                                 }
                             }
                         }
@@ -9583,55 +10722,97 @@ struct MainContentView: View {
                                     ? (english ? "No resolved findings recorded yet." : "修正確認済みの項目はまだありません。")
                                     : (english ? "No resolved \(remediationTrackerTierFilter) findings recorded yet." : "\(remediationTrackerTierFilter) の修正確認済み項目はまだありません。")
                             )
-                                .font(.caption)
+                                .uiFont(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 6)
                         } else {
                             let resolvedSlice = trStart < trEnd ? Array(filteredResolvedRecords[trStart..<trEnd]) : []
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(resolvedSlice) { rec in
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(SemanticColors.role("successText"))
-                                        if !rec.indexCode.isEmpty {
-                                            let badgeTint = SemanticColors.tierColor(rec.tier)
-                                            Text(rec.indexCode)
-                                                .font(.caption2.monospaced().bold())
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(badgeTint.opacity(0.18), in: Capsule())
-                                                .foregroundStyle(badgeTint)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(localizedFindingTitle(rec.title))
-                                                .font(.caption.weight(.semibold))
-                                                .lineLimit(1)
-                                            HStack(spacing: 8) {
-                                                Text("\(rec.repo) · \(rec.file)")
-                                                    .font(.caption2.monospaced())
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                                if let sha = rec.resolvedCommit, !sha.isEmpty {
-                                                    Text(english ? "Fixed at \(sha)" : "コミット \(sha) で解消確認")
-                                                        .font(.caption2.monospaced())
-                                                        .foregroundStyle(SemanticColors.role("successText"))
+                                    let isExpanded = expandedTrackerIds.contains(rec.id)
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                withAnimation(.easeInOut(duration: 0.16)) {
+                                                    if isExpanded {
+                                                        expandedTrackerIds.remove(rec.id)
+                                                    } else {
+                                                        expandedTrackerIds.insert(rec.id)
+                                                    }
                                                 }
+                                            } label: {
+                                                HStack(spacing: 10) {
+                                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                                        .uiFont(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.secondary)
+                                                        .frame(width: 10)
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .foregroundStyle(SemanticColors.role("successText"))
+                                                    if !rec.indexCode.isEmpty {
+                                                        let badgeTint = SemanticColors.tierColor(rec.tier)
+                                                        Text(rec.indexCode)
+                                                            .uiFont(.caption2.monospaced().bold())
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(badgeTint.opacity(0.18), in: Capsule())
+                                                            .foregroundStyle(badgeTint)
+                                                    }
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(localizedFindingTitle(rec.title))
+                                                            .uiFont(.caption.weight(.semibold))
+                                                            .foregroundStyle(.primary)
+                                                            .lineLimit(isExpanded ? nil : 1)
+                                                        HStack(spacing: 8) {
+                                                            Text("\(rec.repo) · \(rec.file)")
+                                                                .uiFont(.caption2.monospaced())
+                                                                .foregroundStyle(.secondary)
+                                                                .lineLimit(1)
+                                                            let resDateStr = rec.resolvedAt.flatMap { formattedAnalysisDate($0) } ?? ""
+                                                            let sha = rec.resolvedCommit ?? ""
+                                                            if !resDateStr.isEmpty || !sha.isEmpty {
+                                                                let resolvedLabel: String = {
+                                                                    if !resDateStr.isEmpty && !sha.isEmpty {
+                                                                        return english
+                                                                            ? "\(resDateStr) · Fixed at \(sha)"
+                                                                            : "\(resDateStr) · コミット \(sha) で解消確認"
+                                                                    } else if !resDateStr.isEmpty {
+                                                                        return english ? "Fixed \(resDateStr)" : "\(resDateStr) 解消確認"
+                                                                    } else {
+                                                                        return english ? "Fixed at \(sha)" : "コミット \(sha) で解消確認"
+                                                                    }
+                                                                }()
+                                                                Text(resolvedLabel)
+                                                                    .uiFont(.caption2.monospaced())
+                                                                    .foregroundStyle(SemanticColors.role("successText"))
+                                                                    .lineLimit(1)
+                                                            }
+                                                        }
+                                                    }
+                                                    Spacer(minLength: 0)
+                                                }
+                                                .contentShape(Rectangle())
                                             }
+                                            .buttonStyle(.plain)
+
+                                            Button {
+                                                Task { await clearRemediationRecord(rec) }
+                                            } label: {
+                                                Text(english ? "Dismiss" : "クリア")
+                                                    .foregroundStyle(.primary)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
                                         }
-                                        Spacer(minLength: 0)
-                                        Button {
-                                            Task { await clearRemediationRecord(rec) }
-                                        } label: {
-                                            Text(english ? "Dismiss" : "クリア")
-                                                .foregroundStyle(.primary)
+
+                                        if isExpanded {
+                                            Divider().padding(.vertical, 6)
+                                            remediationTrackerDetailBlock(rec)
                                         }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.4)))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(isExpanded ? SemanticColors.role("successText").opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.4)))
                                 }
                             }
                         }
@@ -9640,6 +10821,124 @@ struct MainContentView: View {
             }
             .padding(12)
         }
+    }
+
+    @ViewBuilder
+    private func remediationTrackerDetailBlock(_ rec: RemediationRequestRecord) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !rec.priorityReason.isEmpty || !rec.verificationStatus.isEmpty || !rec.reachabilityStatus.isEmpty {
+                HStack(spacing: 6) {
+                    if !rec.priorityReason.isEmpty {
+                        Text(rec.priorityReason)
+                            .uiFont(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(SemanticColors.tierColor(rec.tier).opacity(0.14), in: Capsule())
+                            .foregroundStyle(SemanticColors.tierColor(rec.tier))
+                    }
+                    if !rec.verificationStatus.isEmpty {
+                        Text(english ? "Status: \(rec.verificationStatus)" : "検証: \(rec.verificationStatus)")
+                            .uiFont(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    if !rec.reachabilityStatus.isEmpty {
+                        Text(english ? "Reachability: \(rec.reachabilityStatus)" : "到達性: \(rec.reachabilityStatus)")
+                            .uiFont(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if !rec.description.isEmpty {
+                Text(rec.description)
+                    .uiFont(.caption)
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .textSelection(.enabled)
+            } else {
+                Text(english ? "No additional description recorded for this item." : "この項目の詳細説明は記録されていません。")
+                    .uiFont(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+
+            if !rec.verificationEvidence.isEmpty {
+                Text((english ? "Evidence: " : "根拠: ") + rec.verificationEvidence.joined(separator: " · "))
+                    .uiFont(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            if !rec.nextVerificationStep.isEmpty {
+                Text((english ? "Next check: " : "次に確認すること: ") + rec.nextVerificationStep)
+                    .uiFont(.caption2)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            if !rec.fixCommand.isEmpty {
+                HStack(spacing: 8) {
+                    Text(rec.fixCommand)
+                        .uiFont(.caption2.monospaced())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                        .textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(rec.fixCommand, forType: .string)
+                        copiedRevocationKey = "cmd_\(rec.id)"
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                            if copiedRevocationKey == "cmd_\(rec.id)" { copiedRevocationKey = nil }
+                        }
+                    } label: {
+                        Image(systemName: copiedRevocationKey == "cmd_\(rec.id)" ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+
+            if !rec.note.isEmpty {
+                Text((english ? "Note: " : "メモ: ") + rec.note)
+                    .uiFont(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 10) {
+                if !rec.channel.isEmpty {
+                    Label(rec.channel.uppercased(), systemImage: "paperplane")
+                        .uiFont(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let resolvedAt = rec.resolvedAt, !resolvedAt.isEmpty {
+                    let resDateStr = formattedAnalysisDate(resolvedAt) ?? resolvedAt
+                    Text(english ? "Resolved: \(resDateStr)" : "解消確認: \(resDateStr)")
+                        .uiFont(.caption2.monospacedDigit())
+                        .foregroundStyle(SemanticColors.role("successText"))
+                }
+                if !rec.issueUrl.isEmpty, let url = URL(string: rec.issueUrl) {
+                    Link(destination: url) {
+                        Label(english ? "Open Issue" : "Issue を開く", systemImage: "arrow.up.right.square")
+                            .uiFont(.caption2)
+                    }
+                }
+                Spacer()
+                if !rec.diagramId.isEmpty {
+                    Button {
+                        selection = ["repo:\(rec.diagramId)"]
+                    } label: {
+                        Label(english ? "Open Repository" : "リポジトリを開く", systemImage: "arrow.right.circle")
+                            .uiFont(.caption2)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+        }
+        .padding(.leading, 20)
+        .padding(.bottom, 4)
     }
 
     private func runCrossCheck(for item: DrilldownFindingItem) {
@@ -9797,40 +11096,40 @@ struct MainContentView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text(item.tier)
-                    .font(.caption2.bold())
+                    .uiFont(.caption2.bold())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(item.tierColor.opacity(0.18), in: Capsule())
                     .foregroundStyle(item.tierColor)
                 Text(english ? "Risk & Impact Guide" : "この指摘の危険性・影響")
-                    .font(.headline)
+                    .uiFont(.headline)
                 Spacer()
                 Text(english ? "\(itemCount) items · \(repoCount) repos" : "\(itemCount)件 · \(repoCount)リポジトリ")
-                    .font(.caption2.monospacedDigit())
+                    .uiFont(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             Text(item.title)
-                .font(.subheadline.weight(.semibold))
+                .uiFont(.subheadline.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
 
             Divider()
 
             VStack(alignment: .leading, spacing: 4) {
                 Label(english ? "What could go wrong?" : "どういう危険があるか", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption.bold())
+                    .uiFont(.caption.bold())
                     .foregroundStyle(item.tierColor)
                 Text(summary.impact)
-                    .font(.callout)
+                    .uiFont(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if !item.reason.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(english ? "Why this priority?" : "優先度の根拠")
-                        .font(.caption.bold())
+                        .uiFont(.caption.bold())
                         .foregroundStyle(.secondary)
                     Text(item.reason)
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -9838,14 +11137,14 @@ struct MainContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Label(english ? "Recommended fix" : "推奨される対処方法", systemImage: "wrench.and.screwdriver.fill")
-                    .font(.caption.bold())
+                    .uiFont(.caption.bold())
                     .foregroundStyle(SemanticColors.role("infoText"))
                 Text(summary.action)
-                    .font(.caption)
+                    .uiFont(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                 if !item.fixCommand.isEmpty {
                     Text(item.fixCommand)
-                        .font(.caption2.monospaced())
+                        .uiFont(.caption2.monospaced())
                         .padding(6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
@@ -9857,10 +11156,10 @@ struct MainContentView: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 3) {
                     Text(english ? "Technical details" : "技術詳細")
-                        .font(.caption.bold())
+                        .uiFont(.caption.bold())
                         .foregroundStyle(.secondary)
                     Text(String(item.description.prefix(420)))
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -9875,10 +11174,10 @@ struct MainContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label(english ? "AI Cross-Check" : "AI クロスチェック検証", systemImage: "checkmark.seal.fill")
-                    .font(.title3.bold())
+                    .uiFont(.title3.bold())
                 if !item.indexCode.isEmpty {
                     Text(item.indexCode)
-                        .font(.caption.monospaced().bold())
+                        .uiFont(.caption.monospaced().bold())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(item.tierColor.opacity(0.18), in: Capsule())
@@ -9891,9 +11190,9 @@ struct MainContentView: View {
                 .keyboardShortcut(.cancelAction)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.subheadline.weight(.semibold))
+                Text(item.title).uiFont(.subheadline.weight(.semibold))
                 Text("\(item.repoName) · \(item.file)")
-                    .font(.caption.monospaced())
+                    .uiFont(.caption.monospaced())
                     .foregroundStyle(.secondary)
             }
             Divider()
@@ -9901,7 +11200,7 @@ struct MainContentView: View {
                 VStack(spacing: 10) {
                     ProgressView()
                     Text(english ? "Verifying actual code with configured AI model(s)…" : "設定済みの AI モデルで実コードの到達可能性を検証中…")
-                        .font(.callout)
+                        .uiFont(.callout)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -9920,7 +11219,7 @@ struct MainContentView: View {
                 HStack(spacing: 8) {
                     Image(systemName: res.mode == "dual_ai" ? "person.2.fill" : "cpu")
                     Text(res.consensusLabel.isEmpty ? res.consensus : res.consensusLabel)
-                        .font(.subheadline.bold())
+                        .uiFont(.subheadline.bold())
                     Spacer()
                     Label(
                         res.codeContextLoaded
@@ -9928,7 +11227,7 @@ struct MainContentView: View {
                             : (english ? "Metadata Only" : "実コード未取得（メタ情報のみ）"),
                         systemImage: res.codeContextLoaded ? "doc.text.magnifyingglass" : "exclamationmark.triangle"
                     )
-                    .font(.caption2.bold())
+                    .uiFont(.caption2.bold())
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(
@@ -9944,7 +11243,7 @@ struct MainContentView: View {
                 .background(bannerColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
 
                 if !res.note.isEmpty {
-                    Text(res.note).font(.callout).foregroundStyle(.secondary)
+                    Text(res.note).uiFont(.callout).foregroundStyle(.secondary)
                 }
 
                 HStack(alignment: .top, spacing: 12) {
@@ -9977,25 +11276,25 @@ struct MainContentView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(title).uiFont(.caption.bold()).foregroundStyle(.secondary)
                     Spacer()
                     Text(vLabel)
-                        .font(.caption2.bold())
+                        .uiFont(.caption2.bold())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(vColor.opacity(0.16), in: Capsule())
                         .foregroundStyle(vColor)
                 }
                 Text("\(side.provider) · \(side.model)")
-                    .font(.caption2.monospaced())
+                    .uiFont(.caption2.monospaced())
                     .foregroundStyle(.tertiary)
                 Text(side.summary)
-                    .font(.callout)
+                    .uiFont(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 if !side.action.isEmpty {
                     Divider()
                     Text(side.action)
-                        .font(.caption.weight(.medium))
+                        .uiFont(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -10010,7 +11309,7 @@ struct MainContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label(english ? "Add Repository" : "リポジトリを追加", systemImage: "plus.circle.fill")
-                    .font(.title3.bold())
+                    .uiFont(.title3.bold())
                 Spacer()
                 Button(english ? "Close" : "閉じる") {
                     if !addingRepo {
@@ -10025,7 +11324,7 @@ struct MainContentView: View {
                     ? "Enter a GitHub repository URL or owner/repo (supports /tree/<branch> or /commit/<sha>)."
                     : "GitHub リポジトリ URL または owner/repo を入力してください（/tree/<ブランチ> や /commit/<SHA> も指定可能）。"
             )
-            .font(.caption)
+            .uiFont(.caption)
             .foregroundStyle(.secondary)
 
             TextField(
@@ -10043,7 +11342,7 @@ struct MainContentView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                     Text(err)
                 }
-                .font(.caption)
+                .uiFont(.caption)
                 .foregroundStyle(SemanticColors.role("dangerText"))
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -10052,7 +11351,7 @@ struct MainContentView: View {
                 if addingRepo {
                     ProgressView().controlSize(.small)
                     Text(english ? "Cloning and running security audit…" : "取得・セキュリティ監査を実行中…")
-                        .font(.caption)
+                        .uiFont(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -10090,19 +11389,19 @@ struct MainContentView: View {
                     ? progress.currentStage
                     : "\(progress.currentRepo) · \(progress.currentStage)"
             )
-            .font(.caption.weight(.medium))
+            .uiFont(.caption.weight(.medium))
             .lineLimit(1)
             .truncationMode(.middle)
             if isRunning && progress.total > 0 {
                 ProgressView(value: pct)
                     .frame(width: 90)
                 Text("\(progress.completed)/\(progress.total)")
-                    .font(.caption2.monospacedDigit())
+                    .uiFont(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             if isRunning, let eta = progress.etaSeconds, eta > 0 {
                 Text(english ? "ETA ~\(formatEta(eta))" : "残り約 \(formatEta(eta))")
-                    .font(.caption2.monospacedDigit())
+                    .uiFont(.caption2.monospacedDigit())
                     .foregroundStyle(SemanticColors.role("infoText"))
             }
             Spacer(minLength: 4)
@@ -10111,7 +11410,7 @@ struct MainContentView: View {
                     syncProgress = nil
                 }
                 .buttonStyle(.borderless)
-                .font(.caption2)
+                .uiFont(.caption2)
             }
         }
         .padding(.horizontal, 14)
@@ -10249,10 +11548,10 @@ struct MainContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(english ? "Remediation Request Tracker" : "修正依頼トラッカー（対応待ち・修正確認済み）")
-                    .font(.title3.bold())
+                    .uiFont(.title3.bold())
                 Spacer()
                 Text(english ? "Pending \(allPending.count) · Resolved \(allResolved.count)" : "対応待ち \(allPending.count)件 · 解消済 \(allResolved.count)件")
-                    .font(.caption.monospacedDigit())
+                    .uiFont(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Button(english ? "Close" : "閉じる") {
                     showRemediationTrackerSheet = false
@@ -10260,13 +11559,24 @@ struct MainContentView: View {
                 .keyboardShortcut(.cancelAction)
             }
             if !allRecords.isEmpty {
-                HStack(spacing: 6) {
+                let activeTabRecords = remediationTrackerStatusTab == "pending" ? allPending : allResolved
+                HStack(spacing: 10) {
+                    Picker("", selection: $remediationTrackerStatusTab) {
+                        Text(english ? "Pending (\(allPending.count))" : "対応待ち (\(allPending.count))").tag("pending")
+                        Text(english ? "Resolved (\(allResolved.count))" : "修正済み (\(allResolved.count))").tag("resolved")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+
+                    Divider().frame(height: 16)
+
                     let allSelected = remediationTrackerTierFilter == "ALL"
                     Button {
                         remediationTrackerTierFilter = "ALL"
                     } label: {
-                        Text(english ? "All (\(allPending.count))" : "すべて (\(allPending.count))")
-                            .font(.caption.monospacedDigit().weight(allSelected ? .bold : .medium))
+                        Text(english ? "All (\(activeTabRecords.count))" : "すべて (\(activeTabRecords.count))")
+                            .uiFont(.caption.monospacedDigit().weight(allSelected ? .bold : .medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
                             .background(allSelected ? Color.accentColor.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
@@ -10276,14 +11586,14 @@ struct MainContentView: View {
                     .buttonStyle(.plain)
 
                     ForEach(tierOrder, id: \.self) { tier in
-                        let count = allPending.filter { $0.tier.uppercased() == tier }.count
+                        let count = activeTabRecords.filter { $0.tier.uppercased() == tier }.count
                         let isSelected = remediationTrackerTierFilter == tier
                         let tint = SemanticColors.tierColor(tier)
                         Button {
                             remediationTrackerTierFilter = tier
                         } label: {
                             Text("\(tier) (\(count))")
-                                .font(.caption.monospacedDigit().weight(isSelected ? .bold : .medium))
+                                .uiFont(.caption.monospacedDigit().weight(isSelected ? .bold : .medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(isSelected ? tint.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
@@ -10301,21 +11611,31 @@ struct MainContentView: View {
                     english ? "No tracked requests yet" : "記録された修正依頼はまだありません",
                     systemImage: "paperplane"
                 )
+            } else if remediationTrackerStatusTab == "pending" && pending.isEmpty {
+                ContentUnavailableView(
+                    english ? "No pending remediation requests" : "該当する対応待ちの修正依頼はありません",
+                    systemImage: "checkmark.circle"
+                )
+            } else if remediationTrackerStatusTab == "resolved" && resolved.isEmpty {
+                ContentUnavailableView(
+                    english ? "No resolved items yet" : "該当する修正済みの項目はありません",
+                    systemImage: "checkmark.seal"
+                )
             } else {
                 List {
-                    if !pending.isEmpty {
+                    if remediationTrackerStatusTab == "pending" && !pending.isEmpty {
                         Section {
                             ForEach(pending) { rec in
                                 HStack(alignment: .top, spacing: 10) {
                                     Text(rec.indexCode.isEmpty ? rec.tier : rec.indexCode)
-                                        .font(.caption2.monospaced().bold())
+                                        .uiFont(.caption2.monospaced().bold())
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(SemanticColors.role(rec.tier == "P0" ? "dangerText" : "warningText").opacity(0.18), in: Capsule())
                                         .foregroundStyle(SemanticColors.role(rec.tier == "P0" ? "dangerText" : "warningText"))
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(localizedFindingTitle(rec.title)).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                        Text("\(rec.repo) · \(rec.file)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(localizedFindingTitle(rec.title)).uiFont(.subheadline.weight(.semibold)).lineLimit(2)
+                                        Text("\(rec.repo) · \(rec.file)").uiFont(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                                         HStack(spacing: 8) {
                                             let col: Color = rec.elapsedDays >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
                                             let reqDateStr = formattedAnalysisDate(rec.requestedAt).map { String($0.prefix(10)) } ?? ""
@@ -10328,12 +11648,12 @@ struct MainContentView: View {
                                                     : "\(reqDateStr) 依頼 · \(rec.elapsedDays)日経過"
                                             }()
                                             Text(statusText)
-                                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                                .uiFont(.caption2.monospacedDigit().weight(.semibold))
                                                 .foregroundStyle(col)
                                             if !rec.issueUrl.isEmpty, let url = URL(string: rec.issueUrl) {
                                                 Button("GitHub Issue ↗") { NSWorkspace.shared.open(url) }
                                                     .buttonStyle(.link)
-                                                    .font(.caption2)
+                                                    .uiFont(.caption2)
                                             }
                                         }
                                     }
@@ -10385,7 +11705,7 @@ struct MainContentView: View {
                             }
                         }
                     }
-                    if !resolved.isEmpty {
+                    if remediationTrackerStatusTab == "resolved" && !resolved.isEmpty {
                         Section(english ? "Verified Resolved on Rescan (\(resolved.count))" : "再スキャンで修正確認済み（\(resolved.count)件）") {
                             ForEach(resolved) { rec in
                                 HStack(alignment: .top, spacing: 10) {
@@ -10393,18 +11713,18 @@ struct MainContentView: View {
                                         .foregroundStyle(SemanticColors.role("successText"))
                                     if !rec.indexCode.isEmpty {
                                         Text(rec.indexCode)
-                                            .font(.caption2.monospaced().bold())
+                                            .uiFont(.caption2.monospaced().bold())
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
                                             .foregroundStyle(SemanticColors.role("successText"))
                                     }
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(localizedFindingTitle(rec.title)).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                        Text("\(rec.repo) · \(rec.file)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(localizedFindingTitle(rec.title)).uiFont(.subheadline.weight(.semibold)).lineLimit(2)
+                                        Text("\(rec.repo) · \(rec.file)").uiFont(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                                         if let sha = rec.resolvedCommit, !sha.isEmpty {
                                             Text(english ? "Verified fixed at commit \(sha)" : "コミット \(sha) で解消を確認")
-                                                .font(.caption2)
+                                                .uiFont(.caption2)
                                                 .foregroundStyle(SemanticColors.role("successText"))
                                         }
                                     }
@@ -10597,6 +11917,15 @@ private struct RemediationRequestRecord: Identifiable {
     let note: String
     let issueUrl: String
     let elapsedDays: Int
+    var diagramId: String = ""
+    var description: String = ""
+    var priorityReason: String = ""
+    var fixCommand: String = ""
+    var originalPriority: String = ""
+    var verificationStatus: String = ""
+    var verificationEvidence: [String] = []
+    var nextVerificationStep: String = ""
+    var reachabilityStatus: String = ""
 }
 
 private struct DashboardDrilldownFilter: Identifiable {
@@ -10639,6 +11968,11 @@ private struct DrilldownFindingItem: Identifiable {
     var fixCommand: String = ""
     var detectedAt: String = ""
     var isNew: Bool = false
+    var originalPriority: String = ""
+    var verificationStatus: String = ""
+    var verificationEvidence: [String] = []
+    var nextVerificationStep: String = ""
+    var reachabilityStatus: String = ""
 
     var tierColor: Color {
         switch tier {
@@ -10648,6 +11982,13 @@ private struct DrilldownFindingItem: Identifiable {
         default: return SemanticColors.role("infoText")
         }
     }
+}
+
+private struct TierDeltaContext: Identifiable {
+    let id = UUID()
+    let tier: String
+    let repo: String?
+    let delta: Int
 }
 
 private struct AspmHistoryPoint: Identifiable {
