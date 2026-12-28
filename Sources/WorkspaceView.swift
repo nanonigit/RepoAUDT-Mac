@@ -121,6 +121,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 }
 
 struct MainContentView: View {
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @ObservedObject var backend = BackendServerManager.shared
     @ObservedObject var coordinator: WebViewCoordinator
     @AppStorage("workspaceLanguage") private var language = "ja"
@@ -574,7 +575,7 @@ struct MainContentView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $selection) {
                 Section(english ? "Workspace" : "ワークスペース") {
                     let visibleWorkspacePages: [WorkspacePage] = dashboardLayoutStyle == "simple"
@@ -666,6 +667,7 @@ struct MainContentView: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .top, spacing: 0) { ProductIdentityHeader(product: .audit, japanese: !english).frame(maxWidth: .infinity, alignment: .leading) }
             .safeAreaInset(edge: .bottom) {
                 if dashboardLayoutStyle == "simple" {
                     VStack(spacing: 0) {
@@ -727,6 +729,7 @@ struct MainContentView: View {
             }
             .navigationTitle(page.title(english: english))
             .toolbar {
+                if columnVisibility == .detailOnly { ToolbarItem(placement: .navigation) { ProductIdentityHeader(product: .audit, japanese: !english, compact: true) } }
                 if page != .dashboard {
                     ToolbarItem(placement: .navigation) {
                         let backToAuditList = (page == .audit && hasSelectedRepository && !repoAuditReturnToDashboard)
