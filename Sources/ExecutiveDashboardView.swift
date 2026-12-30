@@ -76,7 +76,7 @@ struct ExecutiveDashboardSnapshot {
     let monitorIntervalSec: Int
     let monitorChecking: Bool
     let monitorSummary: String
-    let monitorCheckCurrent: Int
+    let monitorProgressLabel: String
     let monitorCheckTotal: Int
 }
 
@@ -415,8 +415,7 @@ struct ExecutiveDashboardView: View {
                     Circle()
                         .fill(snapshot.monitorEnabled ? SemanticColors.role("successText") : Color.secondary.opacity(0.5))
                         .frame(width: 7, height: 7)
-                    Text(t("監視確認中 \(snapshot.monitorCheckCurrent)/\(snapshot.monitorCheckTotal)",
-                           "Checking \(snapshot.monitorCheckCurrent)/\(snapshot.monitorCheckTotal)"))
+                    Text(snapshot.monitorProgressLabel)
                         .uiFont(.caption.monospacedDigit())
                         .foregroundStyle(SemanticColors.role("infoText"))
                         .lineLimit(1)

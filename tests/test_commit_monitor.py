@@ -65,7 +65,15 @@ class TestCommitMonitor(unittest.TestCase):
                     ]
                 }
 
+                progress = []
+
+                def record_progress():
+                    state = daemon.status_dict()
+                    progress.append((state["check_progress_current"], state["check_progress_total"],
+                                     state["reaudit_current"], state["reaudit_total"]))
+
                 def fake_repo_status(root: str, saved: str):
+                    record_progress()
                     if root == "repos/example-org/unchanged":
                         return {"head": "1" * 40, "same_head": True}
                     return {"head": "3" * 40, "same_head": False}
@@ -73,6 +81,7 @@ class TestCommitMonitor(unittest.TestCase):
                 analyzed_urls = []
 
                 def fake_analyze(url: str):
+                    record_progress()
                     analyzed_urls.append(url)
                     return {
                         "diagram": {
@@ -93,10 +102,13 @@ class TestCommitMonitor(unittest.TestCase):
 
                 with mock.patch.object(server.analyzer, "load_saved_analyses", return_value=saved_state), \
                      mock.patch.object(server.audit_evidence, "repository_status", side_effect=fake_repo_status), \
+                     mock.patch.object(server.audit_evidence, "monitor_history", return_value=([], False)), \
                      mock.patch.object(server.analyzer, "analyze_any_github_target", side_effect=fake_analyze), \
                      mock.patch.object(server.analyzer, "save_analysis_result") as mock_save:
                     status = daemon.check_once()
 
+                self.assertEqual(progress, [(1, 2, 0, 0), (2, 2, 0, 0), (2, 2, 1, 1)])
+                self.assertEqual((status["reaudit_current"], status["reaudit_total"]), (0, 0))
                 self.assertEqual(analyzed_urls, ["https://github.com/example-org/updated"])
                 mock_save.assert_called_once()
                 self.assertEqual(len(status["detected_updates"]), 1)
@@ -117,7 +129,7 @@ class TestCommitMonitor(unittest.TestCase):
                 updated_status = daemon.confirm_revocation(rev_key, True)
                 self.assertTrue(updated_status["revocation_checks"][0]["revoked_confirmed"])
                 self.assertIn("2件確認", status["last_check_summary"])
-                self.assertIn("1件の新着コミット", status["last_check_summary"])
+                self.assertIn("1リポジトリを再監査", status["last_check_summary"])
 
     def test_configure_persists_enabled_and_interval(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

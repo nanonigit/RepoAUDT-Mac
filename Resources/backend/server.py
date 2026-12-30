@@ -223,6 +223,7 @@ class SyncDaemon:
         self.last_check_summary: str = ""
         self.checking: bool = False
         self.check_progress_current: int = 0
+        self.reaudit_current = self.reaudit_total = 0
         self.check_progress_total: int = 0
         self.check_current_repo: str = ""
         self.detected_updates: List[Dict[str, Any]] = []
@@ -479,6 +480,8 @@ class SyncDaemon:
                 "enabled": self.enabled,
                 "running": self.running,
                 "checking": self.checking,
+                "reaudit_current": self.reaudit_current,
+                "reaudit_total": self.reaudit_total,
                 "check_progress_current": self.check_progress_current,
                 "check_progress_total": self.check_progress_total,
                 "check_current_repo": self.check_current_repo,
@@ -607,9 +610,10 @@ class SyncDaemon:
                         sync_status="timeout" if "timed out" in str(exc).lower() else "error",
                         last_sync_error=str(exc))
 
-            for d, url, slug, saved_commit, latest_sha, event in queue:
+            for position, (d, url, slug, saved_commit, latest_sha, event) in enumerate(queue, 1):
                 try:
                     with self._lock:
+                        self.reaudit_current, self.reaudit_total = position, len(queue)
                         self.check_current_repo = slug
                     event["phase"] = "running"
                     self._publish_events([event])
@@ -695,6 +699,7 @@ class SyncDaemon:
             with self._lock:
                 self.checking = False
                 self.check_progress_current = 0
+                self.reaudit_current = self.reaudit_total = 0
                 self.check_progress_total = 0
                 self.check_current_repo = ""
                 self.last_check_time = now_local
