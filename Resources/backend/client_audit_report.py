@@ -1347,9 +1347,11 @@ def _build_review_pages(draft, lang="ja", *, final=False, now=None, font_preset=
     accounting = draft.get("candidate_accounting") if isinstance(draft.get("candidate_accounting"), dict) else {}
     test_fix_n = int(accounting.get("test_fixture_candidates") or 0)
     note_extra = t(f"（うちテスト用データ候補 {test_fix_n} 件は本番リスクと分別）", f" ({test_fix_n} test-fixture items separated)") if test_fix_n > 0 else ""
+    pending_count = states.get("pending", 0)
+    reviewed_count = len(findings) - pending_count
     summary_note = t(
-        f"全 {len(findings)} 件の検出項目を精査し、是正対応が必要 {len(confirmed)} 件・仕様/実環境の確認が必要 {states.get('needs_review', 0)} 件に整理しています{note_extra}。",
-        f"Reviewed {len(findings)} findings: {len(confirmed)} require remediation and {states.get('needs_review', 0)} require operational/spec verification{note_extra}.",
+        f"全 {len(findings)} 件中、判定済み {reviewed_count} 件・未判定 {pending_count} 件。是正対応が必要 {len(confirmed)} 件・仕様/実環境の確認が必要 {states.get('needs_review', 0)} 件に整理しています{note_extra}。",
+        f"Reviewed {reviewed_count} of {len(findings)} findings ({pending_count} pending): {len(confirmed)} require remediation and {states.get('needs_review', 0)} require operational/spec verification{note_extra}.",
     )
     exec_body = "".join([
         f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'

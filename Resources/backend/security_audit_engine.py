@@ -2388,39 +2388,49 @@ def _detect_stack_context(repo_dir: Path) -> Tuple[str, str]:
     )
 
 
-def _parse_deep_audit_items(raw: str) -> List[Dict[str, Any]]:
+def _parse_deep_audit_items(raw: str, *, strict: bool = False) -> List[Dict[str, Any]]:
     """Extract a list of finding dicts from JSON array or wrapped object output."""
+    def invalid():
+        if strict:
+            raise ValueError("Invalid audit response")
+        return []
     cleaned = str(raw or "").strip()
     if not cleaned:
-        return []
+        return invalid()
     fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
     if fence:
         cleaned = fence.group(1).strip()
     if not cleaned:
-        return []
+        return invalid()
 
     parsed: Any = None
     try:
         parsed = json.loads(cleaned)
     except Exception:
+        if strict:
+            return invalid()
         arr_match = re.search(r"\[.*\]", cleaned, re.DOTALL)
         obj_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
         candidate = arr_match.group(0) if arr_match else (obj_match.group(0) if obj_match else "")
         if not candidate:
-            return []
+            return invalid()
         try:
             parsed = json.loads(candidate)
         except Exception:
-            return []
+            return invalid()
 
     if isinstance(parsed, list):
+        if strict and any(not isinstance(x, dict) for x in parsed):
+            return invalid()
         return [x for x in parsed if isinstance(x, dict)]
     if isinstance(parsed, dict):
         for key in ("findings", "items", "results", "issues"):
             val = parsed.get(key)
             if isinstance(val, list):
+                if strict and any(not isinstance(x, dict) for x in val):
+                    return invalid()
                 return [x for x in val if isinstance(x, dict)]
-    return []
+    return invalid()
 
 
 def run_llm_deep_vulnerability_audit(
@@ -2499,7 +2509,7 @@ def run_llm_deep_vulnerability_audit_with_status(
                 break
         if not str(raw or "").strip():
             return [], f"{provider.upper()} ({model})", "skipped"
-        items = _parse_deep_audit_items(raw)
+        items = _parse_deep_audit_items(raw, strict=True)
         valid_items: List[Dict[str, Any]] = []
         allowed_severities = {"critical", "high", "medium", "low", "info"}
         for it in items[:6]:
@@ -2549,6 +2559,8 @@ def run_llm_deep_vulnerability_audit_with_status(
             if isinstance(advisory_url, str) and advisory_url.startswith(("https://", "http://")):
                 entry["official_source"] = advisory_url
             valid_items.append(entry)
+        if items and not valid_items:
+            return [], f"{provider.upper()} ({model})", "skipped"
         return valid_items, f"{provider.upper()} ({model})", "completed"
     except Exception as exc:
         print(f"Notice: LLM deep audit skipped/failed for {repo_name}: {exc}", file=sys.stderr)

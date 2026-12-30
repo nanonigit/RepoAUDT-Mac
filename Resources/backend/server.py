@@ -1471,10 +1471,9 @@ def update_dast_targets(*, add_url: str = "", remove_url: str = "", old_url: str
 
 def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan_all: bool = False, async_mode: bool = False) -> Dict[str, Any]:
     """Safe, opt-in Nuclei external surface scan (single URL or all saved authorized targets)."""
-    with _DAST_JOB_LOCK:
-        if _DAST_JOB.get("running"):
-            st_cur = get_dast_state()
-            return {"ok": True, "already_running": True, "targets": st_cur.get("targets") or [], "job": st_cur["job"]}
+    st_cur = get_dast_state()
+    if st_cur["job"]["running"]:
+        return {"ok": True, "already_running": True, "targets": st_cur.get("targets") or [], "job": st_cur["job"]}
 
     st = get_dast_state()
     urls_to_scan: List[str] = []
@@ -1534,11 +1533,15 @@ def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan
                 try:
                     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, env=env)
                 except subprocess.TimeoutExpired:
+                    last_err = "Nuclei timed out"
                     continue
                 except OSError as exc:
                     last_err = f"Nuclei 実行エラー: {exc}"
                     continue
 
+                if proc.returncode != 0:
+                    last_err = f"Nuclei exited with status {proc.returncode}"
+                    continue
                 for line in (proc.stdout or "").splitlines():
                     line = line.strip()
                     if not line or not line.startswith("{"):
@@ -1546,6 +1549,7 @@ def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan
                     try:
                         obj = json.loads(line)
                     except json.JSONDecodeError:
+                        last_err = "Unreadable diagnostic result"
                         continue
                     info = obj.get("info") if isinstance(obj.get("info"), dict) else {}
                     sev = str(info.get("severity") or "medium").lower()
@@ -1564,6 +1568,10 @@ def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan
                     if len(findings) >= 80:
                         break
 
+            if last_err:
+                with _DAST_JOB_LOCK:
+                    _DAST_JOB["error"] = last_err
+                return {"ok": False, "error": last_err}
             scanned_at = datetime.now().strftime("%Y/%m/%d %H:%M")
             tier_counts = _count_tiers_from_list(findings)
             latest_st = _load_json_state("dast_state.json", {"targets": st.get("targets") or []})
@@ -1588,19 +1596,26 @@ def run_nuclei_dast_scan(target_url: str = "", *, authorized: bool = False, scan
             with _DAST_JOB_LOCK:
                 _DAST_JOB["running"] = False
 
+    with _DAST_JOB_LOCK:
+        if _DAST_JOB.get("running"):
+            return {"ok": True, "already_running": True, **st_cur, "job": dict(_DAST_JOB)}
+        _DAST_JOB.update({
+            "running": True,
+            "started_at": time.time(),
+            "total": len(urls_to_scan),
+            "completed": 0,
+            "current_target": urls_to_scan[0],
+            "stage": "Nuclei 非破壊プローブを開始しています…",
+            "est_per_item": 45,
+            "error": "",
+        })
     if async_mode:
-        with _DAST_JOB_LOCK:
-            _DAST_JOB.update({
-                "running": True,
-                "started_at": time.time(),
-                "total": len(urls_to_scan),
-                "completed": 0,
-                "current_target": urls_to_scan[0],
-                "stage": "Nuclei 非破壊プローブを開始しています…",
-                "est_per_item": 45,
-                "error": "",
-            })
-        threading.Thread(target=_execute, daemon=True, name="repoaudt-dast-scan").start()
+        try:
+            threading.Thread(target=_execute, daemon=True, name="repoaudt-dast-scan").start()
+        except Exception:
+            with _DAST_JOB_LOCK:
+                _DAST_JOB.update(running=False, error="Worker start failed")
+            raise
         return {
             "ok": True,
             "started": True,
@@ -1621,10 +1636,9 @@ def run_codeql_deep_scan(
     import tempfile
     from aspm_engine import compute_risk_score as _compute_risk_score
 
-    with _CODEQL_JOB_LOCK:
-        if _CODEQL_JOB.get("running"):
-            st_cur = get_codeql_state()
-            return {"ok": True, "already_running": True, "job": st_cur["job"]}
+    st_cur = get_codeql_state()
+    if st_cur["job"]["running"]:
+        return {"ok": True, "already_running": True, "job": st_cur["job"]}
 
     env = os.environ.copy()
     extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin")]
@@ -1774,7 +1788,7 @@ def run_codeql_deep_scan(
                         if len(all_findings) >= 80:
                             break
 
-            if not scanned_repos and last_err:
+            if last_err:
                 with _CODEQL_JOB_LOCK:
                     _CODEQL_JOB["error"] = last_err
                 return {"ok": False, "error": last_err}
@@ -1803,20 +1817,27 @@ def run_codeql_deep_scan(
             with _CODEQL_JOB_LOCK:
                 _CODEQL_JOB["running"] = False
 
+    first_repo = str(targets[0].get("repo") or targets[0].get("id") or "Repository")
+    with _CODEQL_JOB_LOCK:
+        if _CODEQL_JOB.get("running"):
+            return {"ok": True, "already_running": True, **st_cur, "job": dict(_CODEQL_JOB)}
+        _CODEQL_JOB.update({
+            "running": True,
+            "started_at": time.time(),
+            "total": len(targets),
+            "completed": 0,
+            "current_target": first_repo,
+            "stage": "CodeQL DB 作成準備中…",
+            "est_per_item": 90,
+            "error": "",
+        })
     if async_mode:
-        first_repo = str(targets[0].get("repo") or targets[0].get("id") or "Repository")
-        with _CODEQL_JOB_LOCK:
-            _CODEQL_JOB.update({
-                "running": True,
-                "started_at": time.time(),
-                "total": len(targets),
-                "completed": 0,
-                "current_target": first_repo,
-                "stage": "CodeQL DB 作成準備中…",
-                "est_per_item": 90,
-                "error": "",
-            })
-        threading.Thread(target=_execute, daemon=True, name="repoaudt-codeql-scan").start()
+        try:
+            threading.Thread(target=_execute, daemon=True, name="repoaudt-codeql-scan").start()
+        except Exception:
+            with _CODEQL_JOB_LOCK:
+                _CODEQL_JOB.update(running=False, error="Worker start failed")
+            raise
         return {
             "ok": True,
             "started": True,
@@ -2467,6 +2488,9 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 else:
                     method = "tools/call" if self.path.endswith("/call") else "tools/list"
                     result = mcp_client.run_operation(config, method, body.get("params"))
+                    if method == "tools/call" and result["result"].get("isError") is True:
+                        self._send_json(502, {"ok": False, "error": "MCP tool reported an error"})
+                        return
                 self._send_json(200, {"ok": True, "data": result})
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
@@ -2809,7 +2833,6 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                     started_epoch = time.time()
                     total_items = len(batch_items)
                     now_local, now_utc = analyzer.now_timestamps()
-                    _SYNC_DAEMON.last_sync_time = now_local
                     scope_prefix = f"[{target_tier} 再検査] " if target_tier else ""
                     initial_logs = [
                         f"[{datetime.now().strftime('%H:%M:%S')}] ▶ {scope_prefix}解析開始: 全 {total_items} 件のリポジトリ"
@@ -2821,13 +2844,13 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                         "status": "running" if batch_items else "completed",
                         "ok": True,
                         "total": total_items,
-                        "completed": 0,
+                        "completed": 0, "succeeded": 0, "failed": 0, "skipped": 0,
                         "current_repo": synced_targets[0] if synced_targets else "",
                         "current_stage": "準備中 / Preparing…" if batch_items else "",
                         "eta_seconds": (total_items * 4) if batch_items else 0,
                         "logs": initial_logs,
-                        "last_sync_time": now_local,
-                        "last_sync_time_utc": now_utc,
+                        "last_sync_time": None,
+                        "last_sync_time_utc": None,
                         "synced_targets": synced_targets,
                     }
                     with _SYNC_JOBS_LOCK:
@@ -2848,7 +2871,7 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
 
                     def _run_batch_sync(items: List[Dict[str, Any]], jid: str, t0: float) -> None:
                         total = len(items)
-                        completed_counter = {"n": 0}
+                        completed_counter = {"n": 0, "skipped": 0, "succeeded": 0}
                         counter_lock = threading.Lock()
 
                         def _sync_one(idx: int, d: Dict[str, Any]) -> None:
@@ -2860,6 +2883,7 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                                 skip, reason = should_skip_unchanged_repo(d, force=force_rescan)
                                 if skip:
                                     with counter_lock:
+                                        completed_counter["skipped"] += 1
                                         completed_counter["n"] += 1
                                         done_n = completed_counter["n"]
                                     elapsed_now = max(0.1, time.time() - t0)
@@ -2885,6 +2909,7 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                                 cr = (res.get("diagram") or {}).get("coderabbit") or {}
                                 findings_cnt = len(cr.get("action_items") or [])
                                 with counter_lock:
+                                    completed_counter["succeeded"] += 1
                                     completed_counter["n"] += 1
                                     done_n = completed_counter["n"]
                                 elapsed_now = max(0.1, time.time() - t0)
@@ -2921,17 +2946,19 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                             concurrent.futures.wait(futures)
 
                         done_local, done_utc = analyzer.now_timestamps()
-                        _SYNC_DAEMON.last_sync_time = done_local
+                        succeeded = completed_counter["succeeded"]
+                        skipped = completed_counter["skipped"]
+                        failed = total - succeeded - skipped
+                        if succeeded:
+                            _SYNC_DAEMON.last_sync_time = done_local
+                        summary = f"解析 {succeeded}件・スキップ {skipped}件・失敗 {failed}件"
                         _append_job_log(
-                            jid,
-                            f"[{datetime.now().strftime('%H:%M:%S')}] 🎉 全 {total} 件の監査が完了しました ({done_local})",
-                            status="completed",
-                            completed=total,
-                            current_repo="",
-                            current_stage="完了 / Completed",
-                            eta_seconds=0,
-                            last_sync_time=done_local,
-                            last_sync_time_utc=done_utc,
+                            jid, summary, status="error" if failed else "completed",
+                            ok=not failed, completed=total, succeeded=succeeded,
+                            failed=failed, skipped=skipped, current_repo="",
+                            current_stage=summary, eta_seconds=0,
+                            last_sync_time=done_local if succeeded else None,
+                            last_sync_time_utc=done_utc if succeeded else None,
                         )
 
                     if batch_items:
@@ -3340,8 +3367,14 @@ def run_monitor_once_cli(port: int) -> None:
         )
         with urllib.request.urlopen(req, timeout=2):
             return
-    except Exception:
-        pass
+    except urllib.error.URLError as exc:
+        # Only a refused connection establishes that no app accepted this job.
+        if not isinstance(exc.reason, ConnectionRefusedError):
+            print("Monitor request unconfirmed; skipping duplicate run.", file=sys.stderr)
+            return
+    except (TimeoutError, OSError):
+        print("Monitor request interrupted; skipping duplicate run.", file=sys.stderr)
+        return
 
     daemon = SyncDaemon()
     if not daemon.enabled:

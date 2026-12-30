@@ -2945,7 +2945,7 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
         if not isinstance(d, dict) or d.get("is_root"):
             continue
         repo_name = str(d.get("repo") or "").strip()
-        if str(d.get("sync_status") or "").lower() == "error" or d.get("error"):
+        if str(d.get("sync_status") or "ok").lower() != "ok" or d.get("error"):
             if repo_name:
                 errored_repos.add(repo_name)
             continue
@@ -2995,7 +2995,7 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
             continue
 
         # Only mark resolved if the repository still exists in saved analyses
-        if status == "requested" and (not repo_name or repo_name in repo_commits):
+        if status == "requested" and repo_name and repo_commits.get(repo_name):
             rec["status"] = "resolved"
             rec["resolved_at"] = now_iso
             rec["resolved_commit"] = repo_commits.get(repo_name, "")

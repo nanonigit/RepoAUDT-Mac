@@ -7159,8 +7159,8 @@ struct MainContentView: View {
                     if isRunning {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(SemanticColors.role("successText"))
+                        Image(systemName: progress.status == "completed" ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(SemanticColors.role(progress.status == "completed" ? "successText" : "dangerText"))
                     }
                     Text(
                         isRunning
@@ -7181,7 +7181,7 @@ struct MainContentView: View {
                     value: Double(min(progress.completed, max(1, progress.total))),
                     total: Double(max(1, progress.total))
                 )
-                .tint(isRunning ? SemanticColors.role("actionText") : SemanticColors.role("successText"))
+                .tint(SemanticColors.role(isRunning ? "actionText" : progress.status == "completed" ? "successText" : "dangerText"))
 
                 if !progress.currentRepo.isEmpty || !progress.currentStage.isEmpty {
                     HStack(spacing: 6) {
@@ -7269,6 +7269,7 @@ struct MainContentView: View {
             }
             let syncResp = try await requestJSON("/api/sync", body: payload)
             let jobId = syncResp["job_id"] as? String ?? ""
+            var summary: String?
             if !jobId.isEmpty {
                 listRefreshNote = english ? "Analyzing repositories…" : "全リポジトリを解析中…"
                 var attempt = 0
@@ -7289,7 +7290,7 @@ struct MainContentView: View {
                     let currentStage = statusResp["current_stage"] as? String ?? ""
                     let etaSeconds = statusResp["eta_seconds"] as? Int
                     let logs = statusResp["logs"] as? [String] ?? []
-                    if let syncTime = statusResp["last_sync_time"] as? String, !syncTime.isEmpty {
+                    if status == "completed", let syncTime = statusResp["last_sync_time"] as? String, !syncTime.isEmpty {
                         lastCompletedSyncAt = syncTime
                     }
                     syncProgress = SyncProgressInfo(
@@ -7304,11 +7305,27 @@ struct MainContentView: View {
                     if attempt % 3 == 2 {
                         coordinator.send("refresh")
                     }
-                    if status == "completed" || status == "error" || status == "idle" {
+                    if status == "completed" || status == "error" {
+                        if let ok = statusResp["succeeded"] as? Int,
+                           let skipped = statusResp["skipped"] as? Int,
+                           let failed = statusResp["failed"] as? Int {
+                            summary = english ? "Audited \(ok) · Skipped \(skipped) · Failed \(failed)"
+                                : "解析 \(ok)件・スキップ \(skipped)件・失敗 \(failed)件"
+                        }
+                        break
+                    }
+                    if status != "running" {
                         break
                     }
                 }
             }
+            guard let summary else {
+                syncProgress = nil
+                listRefreshNote = english ? "Unable to confirm analysis status." : "解析の終了を確認できませんでした。"
+                coordinator.send("refresh")
+                return
+            }
+            let successful = syncProgress?.status == "completed"
             await withCheckedContinuation { continuation in
                 coordinator.send("refresh") {
                     continuation.resume()
@@ -7321,22 +7338,11 @@ struct MainContentView: View {
             if let activeFilter = drilldownFilter {
                 openDrilldown(tier: activeFilter.tier, title: activeFilter.title)
             }
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
-            let time = formatter.string(from: Date())
-            if lastCompletedSyncAt == nil {
-                let fullFmt = DateFormatter()
-                fullFmt.dateFormat = "yyyy/MM/dd HH:mm:ss"
-                lastCompletedSyncAt = fullFmt.string(from: Date())
-            }
-            listRefreshNote = english
-                ? "Analyzed \(time) · \(dashboardRepositories.count) items"
-                : "解析完了 \(time) · \(dashboardRepositories.count)件"
+            listRefreshNote = summary
             AppNotificationManager.sendAnalysisCompleted(
-                title: english ? "Analysis Complete" : "RepoAUDT Mac 解析完了",
-                body: english
-                    ? "Finished analyzing \(dashboardRepositories.count) repositories."
-                    : "\(dashboardRepositories.count)件のリポジトリの解析が完了しました。"
+                title: successful ? (english ? "Analysis Complete" : "RepoAUDT Mac 解析完了")
+                    : (english ? "Analysis errors" : "RepoAUDT Mac 解析に失敗した項目があります"),
+                body: summary
             )
             Task {
                 try? await Task.sleep(for: .seconds(6))

@@ -6402,6 +6402,20 @@
         });
         const data = await res.json();
         if (res.ok && (data.status === 'success' || data.ok)) {
+          if (!targetUrl) {
+            const unknown = currentLang === 'en' ? 'Analysis status unknown' : '解析の終了を確認できませんでした';
+            if (!data.job_id) throw new Error(unknown);
+            while (true) {
+              await new Promise(resolve => setTimeout(resolve, 1500));
+              const response = await fetch('/api/sync/status?job_id=' + encodeURIComponent(data.job_id), {cache: 'no-store'});
+              if (!response.ok) throw new Error(unknown);
+              const job = await response.json();
+              if (job.status === 'running') continue;
+              if (job.status !== 'completed' || job.ok !== true) throw new Error(job.current_stage || unknown);
+              data.last_sync_time = job.last_sync_time;
+              break;
+            }
+          }
           const syncTime = data.last_sync_time || new Date().toLocaleString('ja-JP');
           const timeEl = document.getElementById('portal-sync-time');
           if (timeEl) timeEl.textContent = syncTime;
