@@ -485,12 +485,20 @@ class SyncDaemon:
                 }
         return sigs
 
-    def check_once(self) -> Dict[str, Any]:
+    def _claim_check(self) -> bool:
+        # Reserve the run before starting a worker. status_dict takes this same lock.
         with self._lock:
             if self.checking:
-                return self.status_dict()
+                return False
             self.checking = True
+            return True
 
+    def check_once(self) -> Dict[str, Any]:
+        if not self._claim_check():
+            return self.status_dict()
+        return self._run_claimed_check()
+
+    def _run_claimed_check(self) -> Dict[str, Any]:
         checked_count = 0
         updated_items: List[Dict[str, Any]] = []
         try:
@@ -618,10 +626,13 @@ class SyncDaemon:
         return self.status_dict()
 
     def trigger_check_async(self) -> Dict[str, Any]:
-        with self._lock:
-            already = self.checking
-        if not already:
-            threading.Thread(target=self.check_once, name="RepoAUDTCommitCheck", daemon=True).start()
+        if self._claim_check():
+            try:
+                threading.Thread(target=self._run_claimed_check, name="RepoAUDTCommitCheck", daemon=True).start()
+            except Exception:
+                with self._lock:
+                    self.checking = False
+                raise
         return self.status_dict()
 
     def _run_loop(self) -> None:
