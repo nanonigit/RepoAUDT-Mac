@@ -28,6 +28,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+# Keep Python caches out of the signed app bundle during monitoring.
+sys.dont_write_bytecode = True
 BACKEND_DIR = Path(__file__).resolve().parent
 WEBUI_DIR = BACKEND_DIR.parent / "webui"
 MAX_REQUEST_BODY_BYTES = 20 * 1024 * 1024
