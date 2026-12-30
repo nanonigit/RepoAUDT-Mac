@@ -8,6 +8,8 @@ Enter a GitHub repository URL or `owner/repo`, analyze the code, and inspect fin
 
 When a scheduled and a manual commit check overlap in the app, both use the same active check. Progress counts the repository currently being checked, including any re-audit.
 
+During a batch audit, click the progress count in the toolbar to see the live log and estimated time. Monitoring and batch analysis share an audit already running for the same repository.
+
 ## Features
 
 - **Client report kit (01 + 02):** From the selected repository’s audit toolbar, open **Evidence & reports** to review finding evidence, verify remediation, and open the report kit. Edit and locally save a customer report from one saved audit pinned to a full commit SHA. Keep scanner candidates, human review decisions, internal P0–P3 priority, and customer severity separate; add evidence IDs, impact, remediation, completion criteria, owner, and due date. Export a clearly marked review PDF, or a delivery copy only after required fields and the pre-delivery checklist are complete. No new scan or AI request is made, and raw evidence and secret values are excluded.

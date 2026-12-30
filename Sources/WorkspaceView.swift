@@ -139,6 +139,7 @@ struct MainContentView: View {
     @State private var applyingAppUpdate = false
     @State private var appUpdatePrompt: AppUpdateInfo?
     @State private var appUpdateStatusMessage: String?
+    @State private var showingAuditLog = false
     @State private var refreshingList = false
     @State private var listRefreshNote = ""
     @State private var syncProgress: SyncProgressInfo?
@@ -2004,20 +2005,19 @@ struct MainContentView: View {
                                 )
                             }
                         } label: {
-                            if refreshingList {
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.small)
-                                    Text(english ? "Analyzing…" : "解析中…")
-                                }
-                            } else {
-                                Label(english ? "Analyze All" : "全リポジトリを解析", systemImage: "play.fill")
-                            }
+                            Label(english ? "Analyze All" : "全リポジトリを解析", systemImage: "play.fill")
                         } primaryAction: {
                             Task { await reloadAndAnalyzeRepositories(force: false) }
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(refreshingList || !backend.isReady || allRepos.isEmpty)
                         .help(english ? "Click to analyze updated repos, or open menu to force full re-analysis" : "クリックで変更ありを解析、右のメニューから「強制的に全リポジトリを再解析」を選択できます")
+                        .opacity(syncProgress == nil ? 1 : 0)
+                        .accessibilityHidden(syncProgress != nil)
+                        .allowsHitTesting(syncProgress == nil)
+                        .overlay {
+                            if let progress = syncProgress { auditProgressButton(progress) }
+                        }
                         Button {
                             addRepoError = nil
                             showAddRepoSheet = true
@@ -2030,6 +2030,8 @@ struct MainContentView: View {
                         .help(english ? "Analyze a GitHub URL" : "GitHub URL を指定して解析")
                         Divider()
                             .frame(height: 18)
+                    } else if let progress = syncProgress {
+                        auditProgressButton(progress).frame(width: 136)
                     }
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(appVersionLabel)
@@ -2131,9 +2133,7 @@ struct MainContentView: View {
                         .padding(14)
                     }
                 }
-                if let progress = syncProgress {
-                    liveSyncProgressCard(progress)
-                }
+
 
                 let p0Total = aspmRepos.reduce(0) { $0 + $1.p0 }
                 let p1Total = aspmRepos.reduce(0) { $0 + $1.p1 }
@@ -7042,11 +7042,59 @@ struct MainContentView: View {
         monitorChecking = false
     }
 
+    private func auditProgressButton(_ progress: SyncProgressInfo) -> some View {
+        let running = progress.status == "running"
+        let done = progress.status == "completed"
+        let label = running ? (english ? "Analyzing" : "解析中")
+            : done ? (english ? "Done" : "完了") : (english ? "Stopped" : "停止")
+        return Button {
+            showingAuditLog.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Text(label)
+                Text("\(progress.completed)/\(progress.total)").monospacedDigit()
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .font(.callout.weight(.medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 24)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .bottom) {
+                if running {
+                    ProgressView(value: Double(max(0, min(progress.completed, progress.total))),
+                                 total: Double(max(1, progress.total)))
+                        .progressViewStyle(.linear).controlSize(.mini)
+                        .padding(.horizontal, 5)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(english ? "Show audit log and estimated time" : "監査ログと残り時間を表示")
+        .popover(isPresented: $showingAuditLog, arrowEdge: .bottom) {
+            VStack(alignment: .trailing) {
+                liveSyncProgressCard(progress)
+                if !running {
+                    Button(english ? "Dismiss" : "閉じる") {
+                        showingAuditLog = false
+                        syncProgress = nil
+                    }
+                }
+            }.frame(width: 440).padding(12)
+        }
+        .onChange(of: showingAuditLog) { _, open in
+            if !open && syncProgress?.status == "completed" { syncProgress = nil }
+        }
+        .onDisappear { showingAuditLog = false }
+    }
+
     @ViewBuilder
     private func liveSyncProgressCard(_ progress: SyncProgressInfo) -> some View {
-        let isRunning = progress.status != "completed"
+        let isRunning = progress.status == "running"
         let etaLabel: String = {
             guard isRunning else {
+                if progress.status != "completed" { return english ? "Stopped" : "停止" }
                 return english ? "Completed" : "完了"
             }
             guard let eta = progress.etaSeconds, eta > 0 else {
@@ -7247,13 +7295,14 @@ struct MainContentView: View {
             )
             Task {
                 try? await Task.sleep(for: .seconds(6))
-                if syncProgress?.status == "completed" {
+                if syncProgress?.status == "completed" && !showingAuditLog {
                     withAnimation(.easeOut(duration: 0.25)) {
                         syncProgress = nil
                     }
                 }
             }
         } catch {
+            syncProgress = nil
             listRefreshNote = error.localizedDescription
         }
     }
@@ -11604,9 +11653,9 @@ struct MainContentView: View {
                 if !finalDiagramId.isEmpty {
                     selection = ["repo:\(finalDiagramId)"]
                 }
-                if syncProgress?.status == "completed" {
+                if syncProgress?.status == "completed" && !showingAuditLog {
                     try? await Task.sleep(for: .seconds(6))
-                    if syncProgress?.status == "completed" {
+                    if syncProgress?.status == "completed" && !showingAuditLog {
                         withAnimation(.easeOut(duration: 0.25)) {
                             syncProgress = nil
                         }

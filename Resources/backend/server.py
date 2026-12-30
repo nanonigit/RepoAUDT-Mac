@@ -174,6 +174,39 @@ def _is_secret_finding(title: str) -> bool:
     )
 
 
+_ACTIVE_AUDITS: Dict[str, concurrent.futures.Future] = {}
+_ACTIVE_AUDITS_LOCK = threading.Lock()
+
+
+def _shared_repo_audit(url: str) -> Dict[str, Any]:
+    """Share one analysis and save while monitor and batch work overlap."""
+    key = url.rstrip("/")
+    if re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", key):
+        key = key.lower().removesuffix(".git")
+    with _ACTIVE_AUDITS_LOCK:
+        pending = _ACTIVE_AUDITS.get(key)
+        if pending is None:
+            pending = concurrent.futures.Future()
+            _ACTIVE_AUDITS[key] = pending
+            owner = True
+        else:
+            owner = False
+    # Never hold the registry lock during I/O or while waiting for another worker.
+    if not owner:
+        return pending.result()
+    try:
+        result = analyzer.analyze_any_github_target(url)
+        analyzer.save_analysis_result(result, respect_deleted=True)
+        pending.set_result(result)
+        return result
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _ACTIVE_AUDITS_LOCK:
+            del _ACTIVE_AUDITS[key]
+
+
 class SyncDaemon:
     """Background worker that periodically checks HEAD commits and re-audits only changed repos."""
 
@@ -534,8 +567,7 @@ class SyncDaemon:
                     latest_sha = str(head_info.get("head") or "").strip()
                     if latest_sha and not head_info.get("same_head"):
                         before_sigs = self._collect_finding_signatures(d)
-                        res = analyzer.analyze_any_github_target(url)
-                        analyzer.save_analysis_result(res, respect_deleted=True)
+                        res = _shared_repo_audit(url)
                         new_diagram = res.get("diagram") or {}
                         after_sigs = self._collect_finding_signatures(new_diagram)
                         resolved_list = [
@@ -2787,8 +2819,7 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                                     current_repo=repo_label,
                                     current_stage=stage_text,
                                 )
-                                res = analyzer.analyze_any_github_target(url)
-                                analyzer.save_analysis_result(res, respect_deleted=True)
+                                res = _shared_repo_audit(url)
                                 item_dt = time.time() - item_t0
                                 cr = (res.get("diagram") or {}).get("coderabbit") or {}
                                 findings_cnt = len(cr.get("action_items") or [])
