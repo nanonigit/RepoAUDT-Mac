@@ -240,6 +240,10 @@ struct MainContentView: View {
     @State private var codeqlResults: [[String: String]] = []
     @State private var engineAiSummary = ""
     @State private var engineYaraRuleCount = 5
+    @State private var owaspActiveVersion = "2025"
+    @State private var owaspCheckedAt = ""
+    @State private var owaspUpdateAvailable = false
+    @State private var owaspUpstreamVersion = "2025"
     @State private var engineYaraUpdatedAt = ""
     @State private var updatingAuditTarget: String? = nil
     @State private var auditDbUpdateNotice = ""
@@ -1259,6 +1263,20 @@ struct MainContentView: View {
                                                 riskGuidePopoverView(for: rep, itemCount: group.items.count, repoCount: group.repoCount)
                                             }
                                         }
+                                        if let rep = group.items.first, !rep.owaspId.isEmpty {
+                                            let ov = rep.owaspVersion.isEmpty ? owaspActiveVersion : rep.owaspVersion
+                                            Text("OWASP \(rep.owaspId)")
+                                                .uiFont(.caption2.monospaced().weight(.medium))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(.secondary)
+                                                .help(
+                                                    rep.owaspLabel.isEmpty
+                                                        ? "OWASP Top 10:\(ov) — \(rep.owaspId)"
+                                                        : "OWASP Top 10:\(ov) — \(rep.owaspId): \(rep.owaspLabel)"
+                                                )
+                                        }
                                         Spacer()
                                         if !reqMatches.isEmpty {
                                             let badgeColor: Color = maxElapsed >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
@@ -1356,7 +1374,21 @@ struct MainContentView: View {
                                                             }
                                                             Text(item.repoName)
                                                                 .uiFont(.caption.weight(.semibold))
-                                                            if let rec, isReq {
+                                                            if !item.owaspId.isEmpty {
+                                        let ov = item.owaspVersion.isEmpty ? owaspActiveVersion : item.owaspVersion
+                                        Text("OWASP \(item.owaspId)")
+                                            .uiFont(.caption2.monospaced().weight(.medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.secondary)
+                                            .help(
+                                                item.owaspLabel.isEmpty
+                                                    ? "OWASP Top 10:\(ov) — \(item.owaspId)"
+                                                    : "OWASP Top 10:\(ov) — \(item.owaspId): \(item.owaspLabel)"
+                                            )
+                                    }
+                                    if let rec, isReq {
                                                                 let col: Color = rec.elapsedDays >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
                                                                 Text(rec.elapsedDays >= 1
                                                                     ? (english ? "Requested \(rec.elapsedDays)d ago" : "依頼済 \(rec.elapsedDays)日経過")
@@ -1486,6 +1518,20 @@ struct MainContentView: View {
                                         arrowEdge: .bottom
                                     ) {
                                         riskGuidePopoverView(for: item, itemCount: 1, repoCount: 1)
+                                    }
+                                    if !item.owaspId.isEmpty {
+                                        let ov = item.owaspVersion.isEmpty ? owaspActiveVersion : item.owaspVersion
+                                        Text("OWASP \(item.owaspId)")
+                                            .uiFont(.caption2.monospaced().weight(.medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.secondary)
+                                            .help(
+                                                item.owaspLabel.isEmpty
+                                                    ? "OWASP Top 10:\(ov) — \(item.owaspId)"
+                                                    : "OWASP Top 10:\(ov) — \(item.owaspId): \(item.owaspLabel)"
+                                            )
                                     }
                                     if let rec, isReq {
                                         Text(rec.elapsedDays >= 1 ? (english ? "Requested \(rec.elapsedDays)d" : "依頼済 \(rec.elapsedDays)日") : (english ? "Requested" : "依頼済"))
@@ -2152,6 +2198,11 @@ struct MainContentView: View {
                             },
                             onTriggerMonitorCheck: {
                                 Task { await triggerMonitorCheckNow() }
+                            },
+                            onUpdateMonitorConfig: { enabled, intervalSec in
+                                monitorEnabled = enabled
+                                monitorIntervalSec = intervalSec
+                                Task { await updateMonitorConfig(enabled: enabled, intervalSec: intervalSec) }
                             },
                             onOpenAuditList: {
                                 showPage(.audit)
@@ -3044,6 +3095,7 @@ struct MainContentView: View {
             threatTotalCount: threatFeedItems.count,
             latestAnalyzedLabel: latestAnalyzed,
             monitorEnabled: monitorEnabled,
+            monitorIntervalSec: monitorIntervalSec,
             monitorChecking: monitorChecking,
             monitorSummary: monitorSummary,
             monitorCheckCurrent: monitorCheckCurrent,
@@ -4081,7 +4133,10 @@ struct MainContentView: View {
                         reason: (it["priority_reason"] as? String) ?? "",
                         fingerprint: (it["fingerprint"] as? String) ?? "",
                         detectedAt: detAt,
-                        isNew: isNewFlag
+                        isNew: isNewFlag,
+                        owaspId: (it["owasp_id"] as? String) ?? "",
+                        owaspLabel: (english ? (it["owasp_label_en"] as? String) : (it["owasp_label_ja"] as? String)) ?? (it["owasp_label_ja"] as? String) ?? "",
+                        owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion
                     )
                     if isNewFlag {
                         newOnly.append(item)
@@ -5400,7 +5455,10 @@ struct MainContentView: View {
                     verificationStatus: (it["verification_status"] as? String) ?? "",
                     verificationEvidence: (it["verification_evidence"] as? [String]) ?? [],
                     nextVerificationStep: (it["next_verification_step"] as? String) ?? "",
-                    reachabilityStatus: (it["reachability_status"] as? String) ?? ""
+                    reachabilityStatus: (it["reachability_status"] as? String) ?? "",
+                    owaspId: (it["owasp_id"] as? String) ?? "",
+                    owaspLabel: (english ? (it["owasp_label_en"] as? String) : (it["owasp_label_ja"] as? String)) ?? (it["owasp_label_ja"] as? String) ?? "",
+                    owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion
                 )
                 collected.append((finding, kRank, cRank, sRank, epssVal))
             }
@@ -7846,7 +7904,10 @@ struct MainContentView: View {
                         verificationStatus: (it["verification_status"] as? String) ?? "",
                         verificationEvidence: (it["verification_evidence"] as? [String]) ?? [],
                         nextVerificationStep: (it["next_verification_step"] as? String) ?? "",
-                        reachabilityStatus: (it["reachability_status"] as? String) ?? ""
+                        reachabilityStatus: (it["reachability_status"] as? String) ?? "",
+                        owaspId: (it["owasp_id"] as? String) ?? "",
+                        owaspLabel: (english ? (it["owasp_label_en"] as? String) : (it["owasp_label_ja"] as? String)) ?? (it["owasp_label_ja"] as? String) ?? "",
+                        owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion
                     )
                     collected.append((finding, kRank, cRank, sRank, epssVal))
                 }
@@ -8359,7 +8420,24 @@ struct MainContentView: View {
                 title: english ? "SAST, IaC (Checkov) & GitHub Actions" : "コード・IaC (Checkov)・Actions 監査",
                 active: sastCiTools.active,
                 statusText: sastCiTools.text,
-                freshnessText: english ? "\(repositories.count) repos · ASPM gate" : "\(repositories.count) リポジトリ · ASPM ゲート評価",
+                freshnessText: {
+                    let base = english ? "\(repositories.count) repos · ASPM gate" : "\(repositories.count) リポジトリ · ASPM ゲート評価"
+                    let checkedShort = owaspCheckedAt.isEmpty ? "" : String(owaspCheckedAt.prefix(10)).replacingOccurrences(of: "-", with: "/")
+                    let owaspPart: String = {
+                        if owaspUpdateAvailable {
+                            return english
+                                ? "OWASP Top 10:\(owaspActiveVersion) (New \(owaspUpstreamVersion) available)"
+                                : "OWASP Top 10:\(owaspActiveVersion)（新基準 \(owaspUpstreamVersion) 公開あり）"
+                        }
+                        if !checkedShort.isEmpty {
+                            return english
+                                ? "OWASP Top 10:\(owaspActiveVersion) (Checked: \(checkedShort))"
+                                : "OWASP Top 10:\(owaspActiveVersion)（確認: \(checkedShort)）"
+                        }
+                        return "OWASP Top 10:\(owaspActiveVersion)"
+                    }()
+                    return "\(base) · \(owaspPart)"
+                }(),
                 summary: english
                     ? "Semgrep (SQLi/XSS), Checkov (Terraform/AWS/K8s IaC), Ruff, Hadolint, zizmor/actionlint & Risk Score."
                     : "Semgrep（SQLi/XSS）・Checkov（Terraform/AWS/K8s IaC）・Ruff・Hadolint・zizmor / actionlint で包括監査。",
@@ -9607,12 +9685,21 @@ struct MainContentView: View {
             let dastScanned = (json["dast_scanned_count"] as? Int) ?? 0
             let codeqlAt = (json["codeql_scanned_at"] as? String) ?? ""
             let codeqlScanned = (json["codeql_scanned_count"] as? Int) ?? 0
+            let owaspCat = json["owasp_catalog"] as? [String: Any]
+            let owaspVer = (owaspCat?["active_version"] as? String) ?? "2025"
+            let owaspAt = (owaspCat?["checked_at"] as? String) ?? ""
+            let owaspUpd = (owaspCat?["update_available"] as? Bool) ?? false
+            let owaspUpVer = (owaspCat?["upstream_latest_version"] as? String) ?? owaspVer
             await MainActor.run {
                 engineToolVersions = versions
                 engineFindingCounts = fCounts
                 if !eolAt.isEmpty { engineEolDbAt = eolAt }
                 engineAiSummary = aiDesc
                 engineYaraRuleCount = yaraCount
+                owaspActiveVersion = owaspVer
+                owaspCheckedAt = owaspAt
+                owaspUpdateAvailable = owaspUpd
+                owaspUpstreamVersion = owaspUpVer
                 engineYaraUpdatedAt = yaraAt
                 dastScannedAt = dastAt
                 dastTargetCount = dastCnt
@@ -11929,6 +12016,9 @@ private struct RemediationRequestRecord: Identifiable {
     var verificationEvidence: [String] = []
     var nextVerificationStep: String = ""
     var reachabilityStatus: String = ""
+    var owaspId: String = ""
+    var owaspLabel: String = ""
+    var owaspVersion: String = ""
 }
 
 private struct DashboardDrilldownFilter: Identifiable {
@@ -11976,6 +12066,9 @@ private struct DrilldownFindingItem: Identifiable {
     var verificationEvidence: [String] = []
     var nextVerificationStep: String = ""
     var reachabilityStatus: String = ""
+    var owaspId: String = ""
+    var owaspLabel: String = ""
+    var owaspVersion: String = ""
 
     var tierColor: Color {
         switch tier {

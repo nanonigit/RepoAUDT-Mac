@@ -69,6 +69,7 @@ struct ExecutiveDashboardSnapshot {
     let threatTotalCount: Int
     let latestAnalyzedLabel: String
     let monitorEnabled: Bool
+    let monitorIntervalSec: Int
     let monitorChecking: Bool
     let monitorSummary: String
     let monitorCheckCurrent: Int
@@ -80,6 +81,7 @@ struct ExecutiveDashboardActions {
     let onOpenRepo: (_ repoId: String) -> Void
     let onOpenRemediationTracker: () -> Void
     let onTriggerMonitorCheck: () -> Void
+    let onUpdateMonitorConfig: (_ enabled: Bool, _ intervalSec: Int) -> Void
     let onOpenAuditList: () -> Void
     let onSwitchToClassic: (_ targetTab: String?) -> Void
 }
@@ -332,14 +334,37 @@ struct ExecutiveDashboardView: View {
         ]
     }
 
+    private static let monitorIntervalOptions: [(sec: Int, ja: String, en: String)] = [
+        (300, "5分", "5m"),
+        (900, "15分", "15m"),
+        (1800, "30分", "30m"),
+        (3600, "1時間", "1h"),
+        (10800, "3時間", "3h"),
+        (21600, "6時間", "6h"),
+        (86400, "24時間", "24h"),
+    ]
+
+    private func monitorIntervalLabel(_ sec: Int) -> String {
+        if let opt = Self.monitorIntervalOptions.first(where: { $0.sec == sec }) {
+            return english ? opt.en : opt.ja
+        }
+        if sec >= 3600 {
+            let h = max(1, sec / 3600)
+            return english ? "\(h)h" : "\(h)時間"
+        }
+        let m = max(1, sec / 60)
+        return english ? "\(m)m" : "\(m)分"
+    }
+
     // MARK: - Top Common Filter Bar
 
     private var filterBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text(t("対象:", "Scope:"))
                     .uiFont(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                 Picker("", selection: $selectedRepoFilter) {
                     Text(t("全リポジトリ (\(snapshot.repos.count))", "All Repositories (\(snapshot.repos.count))"))
                         .tag("__ALL__")
@@ -348,49 +373,101 @@ struct ExecutiveDashboardView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(minWidth: 180, maxWidth: 260)
+                .controlSize(.small)
+                .frame(minWidth: 155, maxWidth: 225)
             }
 
             if !snapshot.latestAnalyzedLabel.isEmpty {
                 Divider().frame(height: 16)
                 HStack(spacing: 4) {
                     Image(systemName: "clock")
-                        .uiFont(.caption2)
+                        .uiFont(.caption)
                         .foregroundStyle(.tertiary)
                     Text(t("最新解析: \(snapshot.latestAnalyzedLabel)", "Latest: \(snapshot.latestAnalyzedLabel)"))
-                        .uiFont(.caption2.monospacedDigit())
+                        .uiFont(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             if isLayoutCustomized {
                 Button {
                     resetLayout()
                 } label: {
                     Label(t("配置をリセット", "Reset Layout"), systemImage: "arrow.counterclockwise")
-                        .uiFont(.caption2.weight(.medium))
+                        .uiFont(.caption)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
                 .help(t("カードの並び順を初期配置に戻します", "Restore default dashboard layout"))
                 Divider().frame(height: 16)
             }
 
             HStack(spacing: 8) {
-                Circle()
-                    .fill(snapshot.monitorEnabled ? SemanticColors.role("successText") : Color.secondary.opacity(0.5))
-                    .frame(width: 7, height: 7)
                 if snapshot.monitorChecking && snapshot.monitorCheckTotal > 0 {
+                    Circle()
+                        .fill(snapshot.monitorEnabled ? SemanticColors.role("successText") : Color.secondary.opacity(0.5))
+                        .frame(width: 7, height: 7)
                     Text(t("監視確認中 \(snapshot.monitorCheckCurrent)/\(snapshot.monitorCheckTotal)",
                            "Checking \(snapshot.monitorCheckCurrent)/\(snapshot.monitorCheckTotal)"))
-                        .uiFont(.caption2.monospacedDigit())
+                        .uiFont(.caption.monospacedDigit())
                         .foregroundStyle(SemanticColors.role("infoText"))
+                        .lineLimit(1)
+                        .fixedSize()
                 } else {
-                    Text(snapshot.monitorEnabled ? t("コミット監視 ON", "Monitor ON") : t("コミット監視 OFF", "Monitor OFF"))
-                        .uiFont(.caption2)
-                        .foregroundStyle(.secondary)
+                    let intervalText = monitorIntervalLabel(snapshot.monitorIntervalSec)
+                    Menu {
+                        Button {
+                            actions.onUpdateMonitorConfig(!snapshot.monitorEnabled, snapshot.monitorIntervalSec)
+                        } label: {
+                            Label(
+                                snapshot.monitorEnabled
+                                    ? t("コミット監視を OFF にする", "Turn Monitor OFF")
+                                    : t("コミット監視を ON にする", "Turn Monitor ON"),
+                                systemImage: snapshot.monitorEnabled ? "pause.circle" : "play.circle"
+                            )
+                        }
+                        Divider()
+                        ForEach(Self.monitorIntervalOptions, id: \.sec) { opt in
+                            Button {
+                                actions.onUpdateMonitorConfig(snapshot.monitorEnabled, opt.sec)
+                            } label: {
+                                if snapshot.monitorIntervalSec == opt.sec {
+                                    Label(t("\(opt.ja)ごと", "Every \(opt.en)"), systemImage: "checkmark")
+                                } else {
+                                    Text(t("\(opt.ja)ごと", "Every \(opt.en)"))
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(snapshot.monitorEnabled ? SemanticColors.role("successText") : Color.secondary.opacity(0.5))
+                                .frame(width: 7, height: 7)
+                            Text(
+                                snapshot.monitorEnabled
+                                    ? t("コミット監視 ON（\(intervalText)ごと）", "Monitor ON (every \(intervalText))")
+                                    : t("コミット監視 OFF", "Monitor OFF")
+                            )
+                            .uiFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .uiFont(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(t("クリックして監視の ON/OFF やチェック間隔を変更", "Click to toggle commit monitor or change check interval"))
                 }
                 Button {
                     actions.onTriggerMonitorCheck()
@@ -404,6 +481,7 @@ struct ExecutiveDashboardView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
                 .disabled(snapshot.monitorChecking)
             }
         }

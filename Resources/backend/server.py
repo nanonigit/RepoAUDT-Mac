@@ -970,6 +970,20 @@ def _collect_engine_finding_counts() -> Dict[str, Dict[str, int]]:
     return counts
 
 
+def _get_owasp_catalog_status_safe() -> Dict[str, Any]:
+    try:
+        import owasp_mapper
+        return owasp_mapper.get_owasp_catalog_status()
+    except Exception:
+        return {
+            "active_version": "2025",
+            "upstream_latest_version": "2025",
+            "checked_at": "",
+            "update_available": False,
+            "source": "builtin",
+        }
+
+
 def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
     now_ts = time.time()
     with _ENGINE_STATUS_LOCK:
@@ -1056,6 +1070,7 @@ def collect_audit_engines_status(*, force: bool = False) -> Dict[str, Any]:
         "dast_scanned_count": int(dast_st.get("last_scanned_count") or 0),
         "codeql_scanned_at": codeql_st.get("last_scanned_at") or "",
         "codeql_scanned_count": len(codeql_st.get("scanned_repos") or []),
+        "owasp_catalog": _get_owasp_catalog_status_safe(),
         "ai": {
             "active_provider": active_p,
             "secondary_provider": sec_p,
@@ -1140,6 +1155,18 @@ def update_audit_databases(target: str = "trivy") -> Dict[str, Any]:
         ok_a, msg_a = _upgrade_brew_formulae(["semgrep", "ruff", "hadolint", "zizmor", "actionlint"])
         any_ok = any_ok or ok_a
         messages.append(msg_a)
+        try:
+            import owasp_mapper
+            owasp_res = owasp_mapper.refresh_owasp_catalog(force=True)
+            any_ok = True
+            ver = owasp_res.get("active_version") or owasp_mapper.BUILTIN_OWASP_VERSION
+            if owasp_res.get("update_available"):
+                up = owasp_res.get("upstream_latest_version") or ver
+                messages.append(f"OWASP Top 10:{ver}（新基準 {up} 公開あり）")
+            else:
+                messages.append(f"OWASP Top 10:{ver} 最新確認済")
+        except Exception as exc:
+            messages.append(f"OWASP カタログ確認エラー: {exc}")
 
     status = collect_audit_engines_status(force=True)
     return {
@@ -1833,6 +1860,8 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
 
         if self.path.startswith("/api/state"):
             state = analyzer.load_saved_analyses()
+            if isinstance(state, dict):
+                state["owasp_catalog"] = _get_owasp_catalog_status_safe()
             self._send_json(200, state)
             return
         if self.path.startswith("/api/settings"):

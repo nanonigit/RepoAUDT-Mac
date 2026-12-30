@@ -2199,7 +2199,9 @@ def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
         return False
     from triage_engine import classify_priority_tier
     from finding_verification import enrich_finding_verification, is_test_fixture_path
+    from owasp_mapper import annotate_owasp, get_active_standard_version
 
+    active_owasp_ver = get_active_standard_version()
     rev = diagram.get("source_revision") if isinstance(diagram.get("source_revision"), dict) else {}
     audit_sha = str(rev.get("commit_sha") or diagram.get("commit_hash") or "").strip()
     raw_local_path = str(diagram.get("local_path") or "").strip()
@@ -2210,6 +2212,11 @@ def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
         for item in cr.get(lst_key) or []:
             if not isinstance(item, dict):
                 continue
+            prev_owasp = (item.get("owasp_id"), item.get("owasp_version"))
+            if str(item.get("owasp_version") or "") != active_owasp_ver or not item.get("owasp_id"):
+                annotate_owasp(item)
+            if (item.get("owasp_id"), item.get("owasp_version")) != prev_owasp:
+                changed = True
             if not item.get("priority_tier") or not item.get("priority_reason"):
                 t, r = classify_priority_tier(item)
                 if not item.get("priority_tier"):

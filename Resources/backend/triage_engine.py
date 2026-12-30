@@ -756,6 +756,11 @@ def triage_and_validate_findings(
         classify_priority_ssvc(item, kev_set=kev_set)
         item["category"] = item.get("category") or classify_category(item)
         validate_and_sanitize_finding(item)
+        try:
+            from owasp_mapper import annotate_owasp
+            annotate_owasp(item)
+        except Exception:
+            pass
         upd_type = classify_update_type(item)
         if upd_type:
             item["update_type"] = upd_type

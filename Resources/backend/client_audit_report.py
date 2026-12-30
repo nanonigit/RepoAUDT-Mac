@@ -1040,6 +1040,66 @@ def _risk_distribution_bar(c_crit, c_high, c_med, c_low):
     return f'<div class="dist-bar">{"".join(segs)}</div>'
 
 
+def _owasp_status_pill(status: str, lang: str = "ja") -> str:
+    en = lang == "en"
+    if status == "critical":
+        lbl = "Urgent Action" if en else "要緊急対応"
+        cls = "pill-critical"
+    elif status == "high":
+        lbl = "Priority Action" if en else "要優先対応"
+        cls = "pill-high"
+    elif status == "advisory":
+        lbl = "Planned" if en else "計画対応"
+        cls = "pill-medium"
+    else:
+        lbl = "None Detected" if en else "検出なし"
+        cls = "pill-status"
+    return f'<span class="pill {cls}" style="font-size:8px;padding:1px 6px">{escape(lbl)}</span>'
+
+
+def _owasp_top10_summary_html(findings, lang="ja", *, compact=False):
+    """Render an offline deterministic OWASP Top 10 (A01-A10) evaluation summary table."""
+    from owasp_mapper import get_active_standard_version, summarize_owasp_top10
+
+    en = lang == "en"
+    t = lambda ja, english: english if en else ja
+    ver = get_active_standard_version()
+    rows = summarize_owasp_top10(findings)
+    cell_pad = "2px 5px" if compact else "4px 6px"
+    font_sz = "8.5px" if compact else "9.5px"
+    tr_html = []
+    for r in rows:
+        name = r["name_en"] if en else f'{r["name_ja"]} ({r["name_en"]})'
+        p0_s = f'<b>{r["p0"]}</b>' if r["p0"] else "0"
+        p1_s = f'<b>{r["p1"]}</b>' if r["p1"] else "0"
+        tr_html.append(
+            f'<tr>'
+            f'<td style="padding:{cell_pad}"><b>{escape(r["id"])}</b> · {escape(name)}</td>'
+            f'<td style="padding:{cell_pad};text-align:center">{p0_s}</td>'
+            f'<td style="padding:{cell_pad};text-align:center">{p1_s}</td>'
+            f'<td style="padding:{cell_pad};text-align:center">{r["p2"]}</td>'
+            f'<td style="padding:{cell_pad};text-align:center">{r["p3"]}</td>'
+            f'<td style="padding:{cell_pad};text-align:center">{_owasp_status_pill(r["status"], lang)}</td>'
+            f'</tr>'
+        )
+    table = (
+        f'<table style="font-size:{font_sz};margin-top:4px;margin-bottom:4px">'
+        f'<thead><tr>'
+        f'<th style="width:52%;padding:{cell_pad}">{escape(t(f"カテゴリ (OWASP Top 10:{ver})", f"Category (OWASP Top 10:{ver})"))}</th>'
+        f'<th style="width:7%;padding:{cell_pad};text-align:center">P0</th>'
+        f'<th style="width:7%;padding:{cell_pad};text-align:center">P1</th>'
+        f'<th style="width:7%;padding:{cell_pad};text-align:center">P2</th>'
+        f'<th style="width:7%;padding:{cell_pad};text-align:center">P3</th>'
+        f'<th style="width:20%;padding:{cell_pad};text-align:center">{escape(t("判定", "Status"))}</th>'
+        f'</tr></thead>'
+        f'<tbody>{"".join(tr_html)}</tbody></table>'
+        f'<p class="muted" style="font-size:8px;margin-top:2px">'
+        f'{escape(t(f"※ 純粋なコード品質 Lint（未使用 import・肥大化モジュール等）は OWASP Top 10:{ver} 集計対象外です。検出なしは安全性の完全な保証ではありません。", f"Note: Pure non-security code quality lints are excluded from OWASP Top 10:{ver} counts. None Detected does not guarantee complete security."))}'
+        f'</p>'
+    )
+    return table
+
+
 def build_client_report_pages(diagram, lang="ja", *, now=None):
     """No scanner, git, network or AI calls. Never render scanner narrative or evidence."""
     en = lang == "en"
@@ -1071,6 +1131,8 @@ def build_client_report_pages(diagram, lang="ja", *, now=None):
         f'</div>'
         + _risk_distribution_bar(counts["P0"], counts["P1"], counts["P2"], counts["P3"])
     )
+    from owasp_mapper import get_active_standard_version
+    owasp_ver = get_active_standard_version()
     report = [
         f'<p class="chip">{t("提出前確認用の下書き", "Draft for review")}</p><h1>{title}</h1>',
         f'<div class="scope"><b>{escape(repo)}</b><p>{t("対象コミット", "Audited commit")}: <span class="sha">{escape(sha)}</span></p><p>{t("生成日時", "Generated")}: {today}</p></div>',
@@ -1078,6 +1140,8 @@ def build_client_report_pages(diagram, lang="ja", *, now=None):
         kpi_html,
         f'<p>{t("保存済みの静的分析に基づく指摘候補", "Candidates from saved static analysis")}: <b>{n}</b> ({chips})</p>',
         f'<p class="muted">{t("抑制除外", "Suppressed excluded")}: {account["suppressed_excluded"]} ／ {t("重複除外", "Duplicates excluded")}: {account["duplicate_excluded"]} ／ {t("明細として掲載", "Detail rows shown")}: {len(details)} / {n}</p>',
+        f'<h2>{t(f"OWASP Top 10:{owasp_ver} 評価サマリー（A01〜A10）", f"OWASP Top 10:{owasp_ver} Evaluation Summary (A01–A10)")}</h2>',
+        _owasp_top10_summary_html(findings, lang=lang, compact=True),
         f'<h2>{t("この報告書の範囲", "Scope and limitations")}</h2>',
         '<ul><li>' + t("選択したリポジトリの、指定コミットに保存されている監査結果のみ。", "Only the saved audit for the selected repository and commit.") + '</li>',
         '<li>' + t("本番・検証環境へのアクセス、攻撃テスト、実行時の影響確認は行っていません。", "No production or staging access, attack testing, or runtime impact validation.") + '</li>',
@@ -1450,10 +1514,19 @@ def _build_review_pages(draft, lang="ja", *, final=False, now=None, font_preset=
             f'<div class="callout">{escape(t("本監査の検出範囲において、指摘事項は検出されませんでした。ゼロ件は安全性の完全な保証を意味するものではありません。", "No findings were identified within the static audit scope. Zero findings does not guarantee complete security."))}</div>'
         )
 
+    from owasp_mapper import get_active_standard_version
+    owasp_ver = get_active_standard_version()
+    owasp_review_body = (
+        f'<h1>{escape(t(f"1.5 OWASP Top 10:{owasp_ver} 評価サマリー（A01〜A10）", f"1.5 OWASP Top 10:{owasp_ver} Evaluation Summary (A01–A10)"))}</h1>'
+        f'<p class="muted">{escape(t(f"静的コード監査で検出されたセキュリティ指摘候補を、国際標準フレームワーク OWASP Top 10:{owasp_ver} の 10 カテゴリへ自動分類して集計しています。", f"Security findings from static analysis are deterministically mapped and aggregated into the 10 OWASP Top 10:{owasp_ver} categories."))}</p>'
+        + _owasp_top10_summary_html(active_findings, lang=lang, compact=False)
+    )
+
     body_sections = [
         (cover_body, t("監査報告書 表紙", "COVER PAGE")),
         (exec_body, t("第1章 エグゼクティブサマリー", "SECTION 1 · SUMMARY")),
         *[(p, t("第1章 総合所見（続き）", "SECTION 1 · CONTINUED")) for p in conclusion_pages],
+        (owasp_review_body, t("第1章 OWASP Top 10", "SECTION 1 · OWASP")),
         (scope_body, t("第2章 範囲・手法・基準", "SECTION 2 · SCOPE")),
         (roadmap_body, t("第3章 修正ロードマップ", "SECTION 3 · ROADMAP")),
         *[(p, t("第4章 指摘事項詳細", "SECTION 4 · FINDINGS")) for p in finding_pages],
@@ -1624,9 +1697,18 @@ def build_portfolio_client_report_pages(diagrams, *, meta=None, lang="ja", now=N
             f'<p class="muted">{escape(t("秘密情報の生値・コード断片・実行コマンドは非掲載です。各指摘の修正作業前に権限者による根拠・到達性確認を実施してください。", "Raw secret values, source excerpts, and shell commands are omitted. Verify evidence and reachability before remediation."))}</p>'
         )
 
+    from owasp_mapper import get_active_standard_version
+    owasp_ver = get_active_standard_version()
+    owasp_portfolio_body = (
+        f'<h1>{escape(t(f"1.2 OWASP Top 10:{owasp_ver} 評価サマリー（A01〜A10）", f"1.2 OWASP Top 10:{owasp_ver} Evaluation Summary (A01–A10)"))}</h1>'
+        f'<p class="muted">{escape(t(f"全対象リポジトリの静的監査結果を、国際標準 OWASP Top 10:{owasp_ver}（A01〜A10）へ自動マッピングして集計しています。", f"Cross-repository static audit findings are deterministically mapped into OWASP Top 10:{owasp_ver} (A01–A10)."))}</p>'
+        + _owasp_top10_summary_html(findings, lang=lang, compact=False)
+    )
+
     body_sections = [
         (cover_body, t("監査報告書 表紙", "COVER PAGE")),
         (exec_body, t("第1章 サマリー", "SECTION 1 · SUMMARY")),
+        (owasp_portfolio_body, t("第1章 OWASP Top 10", "SECTION 1 · OWASP")),
         *[(p, t("第2章 リポジトリ別マトリクス", "SECTION 2 · MATRIX")) for p in matrix_pages],
         *[(p, t("第3章 優先対応ハイライト", "SECTION 3 · HIGHLIGHTS")) for p in hi_pages],
     ]
