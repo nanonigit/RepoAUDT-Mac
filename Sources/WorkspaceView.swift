@@ -6992,28 +6992,15 @@ struct MainContentView: View {
             }
             if !newlyDetected.isEmpty {
                 coordinator.send("refresh")
-                let first = newlyDetected[0]
-                let bodyText: String
-                if newlyDetected.count == 1 {
-                    if first.resolvedCount > 0 {
-                        bodyText = english
-                            ? "\(first.repo) (\(first.newCommit)) — \(first.resolvedCount) findings resolved!"
-                            : "\(first.repo) (\(first.newCommit)) — \(first.resolvedCount)件の指摘が解消されました！"
-                    } else {
-                        bodyText = english
-                            ? "\(first.repo) (\(first.newCommit)) — \(first.findings) findings"
-                            : "\(first.repo) (\(first.newCommit)) を再監査しました（指摘 \(first.findings)件）"
+                // Notification preferences and delivery are handled by the monitor.
+                Task { @MainActor in
+                    if let id = selectedRepositoryID, repoAuditLoadedId == id {
+                        await loadNativeRepoAudit(diagramId: id, force: true)
                     }
-                } else {
-                    let totalResolved = newlyDetected.reduce(0) { $0 + $1.resolvedCount }
-                    bodyText = english
-                        ? "\(newlyDetected.count) repositories updated (\(totalResolved) findings resolved)."
-                        : "\(newlyDetected.count) 件のリポジトリを更新・再監査しました（\(totalResolved)件解消）。"
+                    await refreshAspmPortfolio()
+                    await refreshRemediationRequests()
+                    await refreshSimpleActionableFindings()
                 }
-                AppNotificationManager.sendAnalysisCompleted(
-                    title: english ? "New Commit Re-audited" : "新着コミットを検知・再監査完了",
-                    body: bodyText
-                )
             }
         }
         if let rawRevocations = json["revocation_checks"] as? [[String: Any]] {

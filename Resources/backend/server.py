@@ -137,30 +137,6 @@ def sync_launchd_agent(enabled: bool, interval_sec: int, *, run_launchctl: bool 
     return {"launchd_installed": plist_path.exists(), "plist_path": str(plist_path), "label": LAUNCHD_MONITOR_LABEL}
 
 
-def _send_headless_macos_notification(title: str, body: str) -> None:
-    """Deliver a native macOS notification (uses RepoAUDT Mac.app icon when running, osascript fallback for headless launchd)."""
-    try:
-        import notifier as _notifier
-        _notifier.send_macos_notification(str(title), str(body))
-        return
-    except Exception:
-        pass
-    script = (
-        "on run argv\n"
-        "  display notification (item 2 of argv) with title (item 1 of argv) sound name \"default\"\n"
-        "end run\n"
-    )
-    try:
-        subprocess.run(
-            ["/usr/bin/osascript", "-e", script, str(title), str(body)],
-            check=False,
-            capture_output=True,
-            timeout=5,
-        )
-    except Exception:
-        pass
-
-
 def _is_secret_finding(title: str) -> bool:
     low = str(title or "").lower()
     return (

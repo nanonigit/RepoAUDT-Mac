@@ -475,6 +475,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 }
 
 @main
+enum RepoAUDTEntry {
+    @MainActor static func main() {
+        guard CommandLine.arguments.dropFirst().first == "--notify-only" else {
+            RepoAUDTMacApp.main()
+            return
+        }
+        // No window, dashboard server or monitor in the notification process.
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        guard let message = try? JSONDecoder().decode([String: String].self, from: data),
+              let title = message["title"], let body = message["body"] else { exit(2) }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        AppNotificationManager.sendNotification(title: title, body: body) { ok, _ in
+            exit(ok ? 0 : 1)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(10))
+        exit(1)
+    }
+}
+
 struct RepoAUDTMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @AppStorage(UIFontScale.storageKey) private var uiFontScale: Double = UIFontScale.defaultScale

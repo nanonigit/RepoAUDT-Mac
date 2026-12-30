@@ -78,29 +78,20 @@ def _enqueue_app_native_notification(title: str, body: str) -> bool:
 
 
 def send_macos_notification(title: str, body: str) -> Tuple[bool, str]:
-    """Deliver a native macOS notification (uses RepoAUDT Mac.app icon when running, osascript fallback for headless launchd)."""
+    """Use the running app or its notification-only entry point."""
     if _enqueue_app_native_notification(title, body):
-        return True, "macOS 通知を送信しました"
-    script = (
-        "on run argv\n"
-        "  display notification (item 2 of argv) with title (item 1 of argv) sound name \"default\"\n"
-        "end run"
-    )
+        return True, "macOS 通知をキューに追加しました"
     try:
-        res = subprocess.run(
-            ["/usr/bin/osascript", "-e", script, str(title), str(body)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=6,
-            check=False,
+        result = subprocess.run(
+            ["/Applications/RepoAUDT Mac.app/Contents/MacOS/RepoAUDT Mac", "--notify-only"],
+            input=json.dumps({"title": str(title), "body": str(body)}),
+            text=True, capture_output=True, timeout=12, check=False,
         )
-        if res.returncode == 0:
+        if result.returncode == 0:
             return True, "macOS 通知を送信しました"
-        err = (res.stderr or "").strip() or f"exit {res.returncode}"
-        return False, f"macOS 通知の送信に失敗しました: {err}"
-    except Exception as exc:
-        return False, f"macOS 通知の送信に失敗しました: {exc}"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False, "RepoAUDT Mac のインストールと通知の許可を確認してください"
 
 
 def send_google_chat_webhook(webhook_url: str, text: str) -> Tuple[bool, str]:

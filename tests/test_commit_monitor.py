@@ -17,6 +17,45 @@ import server  # noqa: E402
 
 
 class TestCommitMonitor(unittest.TestCase):
+    def setUp(self):
+        # Never send fixture results to macOS or a configured webhook.
+        patcher = mock.patch("notifier.dispatch_monitor_notifications")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_background_result_replaces_running_event_on_poll(self):
+        import json
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events.json"
+            with mock.patch.object(server, "_monitor_events_path", return_value=events), \
+                 mock.patch.object(server, "_monitor_config_path", return_value=Path(tmp) / "config"), \
+                 mock.patch.object(server, "_revocations_path", return_value=Path(tmp) / "revocations"):
+                daemon = server.SyncDaemon()
+                row = dict(event_id="fixture", repo="example/site", new_commit="abc1234",
+                           detected_at="2026-01-01T00:00:00Z", monitor_pid=os.getpid())
+                for t, phase in enumerate(("running", "completed"), 1):
+                    events.write_text(json.dumps({"detected_updates": [dict(row, phase=phase)]}))
+                    os.utime(events, (t, t))
+                    updates = daemon.status_dict()["detected_updates"]
+                    self.assertEqual([u["phase"] for u in updates], [phase])
+
+    def test_notification_routes_without_real_delivery(self):
+        import notifier
+        with mock.patch.object(notifier, "_enqueue_app_native_notification") as enqueue, \
+             mock.patch.object(notifier.subprocess, "run") as run:
+            enqueue.return_value = True
+            self.assertTrue(notifier.send_macos_notification("test", "text")[0])
+            run.assert_not_called()
+            enqueue.return_value = False
+            run.return_value.returncode = 0
+            self.assertTrue(notifier.send_macos_notification("test", "text")[0])
+            self.assertEqual(run.call_args.args[0], [
+                "/Applications/RepoAUDT Mac.app/Contents/MacOS/RepoAUDT Mac", "--notify-only"])
+            run.return_value.returncode = 1
+            self.assertFalse(notifier.send_macos_notification("test", "text")[0])
+            self.assertEqual(run.call_count, 2)
+
     def test_check_once_reanalyzes_only_repos_with_new_head_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_file = Path(tmp) / "commit_monitor.json"
