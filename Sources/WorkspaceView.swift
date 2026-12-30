@@ -354,6 +354,10 @@ struct MainContentView: View {
         let resolvedHighCount: Int
         let newCount: Int
         let detectedAt: String
+        let committedAt: String
+        let completedAt: String
+        let phase: String
+        let partial: Bool
         let resolvedFindings: [ResolvedFindingSummary]
     }
 
@@ -2078,6 +2082,10 @@ struct MainContentView: View {
                     await refreshEngineStatus(force: false)
                     while !Task.isCancelled {
                         await fetchMonitorStatus()
+                        if monitorChecking {
+                            try? await Task.sleep(for: .seconds(2))
+                            continue
+                        }
                         await refreshAspmPortfolio()
                         await refreshRemediationRequests()
                         await refreshSimpleActionableFindings()
@@ -2499,7 +2507,7 @@ struct MainContentView: View {
                                     if let t = formattedAnalysisDate(r.updatedAt), t > latest { latest = t }
                                 }
                                 for u in monitorUpdates {
-                                    if let t = formattedAnalysisDate(u.detectedAt), t > latest { latest = t }
+                                    if let t = formattedAnalysisDate(u.committedAt), t > latest { latest = t }
                                 }
                                 // Format "2026/12/02 04:08" -> "12/02 04:08"
                                 if latest.count >= 16, latest.dropFirst(4).first == "/" {
@@ -3062,8 +3070,12 @@ struct MainContentView: View {
                 repo: u.repo,
                 oldCommit: u.oldCommit,
                 newCommit: u.newCommit,
-                timeLabel: formattedAnalysisDate(u.detectedAt) ?? u.detectedAt,
-                relativeLabel: relativeTimeLabel(u.detectedAt) ?? "",
+                timeLabel: eventTimes(u, compact: true),
+                relativeLabel: "",
+                phaseLabel: eventPhase(u),
+                phaseColor: eventColor(u),
+                phase: u.phase,
+                allTimes: eventTimes(u, compact: false),
                 resolvedCount: u.resolvedCount,
                 findings: u.findings,
                 resolvedFindings: u.resolvedFindings.enumerated().map { idx, rf in
@@ -5884,7 +5896,7 @@ struct MainContentView: View {
                             }
                         }
                         for u in monitorUpdates {
-                            if let t = formattedAnalysisDate(u.detectedAt), !t.isEmpty {
+                            if let t = formattedAnalysisDate(u.committedAt), !t.isEmpty {
                                 candidates.append((u.repo, t))
                             }
                         }
@@ -6481,6 +6493,43 @@ struct MainContentView: View {
         }
     }
 
+    private func eventPhase(_ event: MonitorUpdateEvent) -> String {
+        switch event.phase {
+        case "detected": return english ? "Detected" : "新着コミット検出"
+        case "queued": return english ? "Queued" : "再監査待ち"
+        case "running": return english ? "Auditing" : "再監査中"
+        case "failed": return english ? "Audit failed" : "再監査失敗"
+        case "interrupted": return english ? "Interrupted" : "中断"
+        case "history": return english ? "Not individually audited" : "個別監査なし"
+        case "superseded": return english ? "Revision changed" : "対象更新・未確認"
+        default:
+            let base = event.phase == "legacy" ? (english ? "Recorded" : "記録済み") : (english ? "Completed" : "監査完了")
+            return event.newCount > 0 ? base + (english ? " · \(event.newCount) new" : "・新規指摘\(event.newCount)件") : base
+        }
+    }
+
+    private func eventColor(_ event: MonitorUpdateEvent) -> Color {
+        switch event.phase {
+        case "detected": return .blue
+        case "queued": return .yellow
+        case "running", "interrupted", "superseded": return .orange
+        case "failed": return .red
+        case "history": return .secondary
+        default: return event.newCount > 0 ? .red : event.resolvedCount > 0 ? .green : .secondary
+        }
+    }
+
+    private func eventTimes(_ event: MonitorUpdateEvent, compact: Bool) -> String {
+        func stamp(_ value: String) -> String { formattedAnalysisDate(value) ?? value }
+        if event.phase == "legacy" { return (english ? "Recorded " : "記録 ") + stamp(event.detectedAt) }
+        var parts: [String] = []
+        if !event.committedAt.isEmpty { parts.append((english ? "Commit " : "コミット ") + stamp(event.committedAt)) }
+        if !compact || parts.isEmpty { parts.append((english ? "Detected " : "検出 ") + stamp(event.detectedAt)) }
+        if !compact && !event.completedAt.isEmpty { parts.append((english ? "Completed " : "監査完了 ") + stamp(event.completedAt)) }
+        if event.partial { parts.append(english ? "Partial history" : "履歴一部未取得") }
+        return parts.joined(separator: "  ·  ")
+    }
+
     @ViewBuilder
     private func monitorUpdateRow(_ upd: MonitorUpdateEvent) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -6488,17 +6537,11 @@ struct MainContentView: View {
                 Text(upd.repo)
                     .uiFont(.subheadline.weight(.semibold))
                 if !upd.oldCommit.isEmpty || !upd.newCommit.isEmpty {
-                    Text("\(upd.oldCommit) → \(upd.newCommit)")
+                    Text(upd.oldCommit.isEmpty ? upd.newCommit : "\(upd.oldCommit) → \(upd.newCommit)")
                         .uiFont(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
-                if !upd.detectedAt.isEmpty {
-                    let timeLabel = formattedAnalysisDate(upd.detectedAt) ?? upd.detectedAt
-                    let relSuffix = relativeTimeLabel(upd.detectedAt).map { " (\($0))" } ?? ""
-                    Text("· \(timeLabel)\(relSuffix)")
-                        .uiFont(.caption.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
+                Text(eventPhase(upd)).foregroundStyle(eventColor(upd)).uiFont(.caption.bold())
                 Spacer()
                 if upd.resolvedCount > 0 {
                     let rowTierPills = resolvedTierSummaryPills(for: [upd])
@@ -6518,17 +6561,20 @@ struct MainContentView: View {
                             .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
                             .foregroundStyle(SemanticColors.role("successText"))
                     }
-                } else {
+                } else if ["legacy", "completed"].contains(upd.phase) {
                     Text(english ? "Remaining: \(upd.findings)" : "残存指摘: \(upd.findings)件")
                         .uiFont(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            if upd.resolvedFindings.isEmpty {
+            Text(eventTimes(upd, compact: false)).uiFont(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if !["legacy", "completed"].contains(upd.phase) {
+                EmptyView()
+            } else if upd.resolvedFindings.isEmpty {
                 Text(
                     english
-                        ? "No previously flagged findings were removed in this commit."
-                        : "このコミットで解消された既存指摘はありません（現在の指摘: \(upd.findings)件）。"
+                        ? "No findings resolved since the prior audit."
+                        : "前回監査から解消された既存指摘はありません（現在の指摘: \(upd.findings)件）。"
                 )
                 .uiFont(.caption)
                 .foregroundStyle(.secondary)
@@ -6903,7 +6949,7 @@ struct MainContentView: View {
                 let oldCommit = u["old_commit"] as? String ?? ""
                 let newCommit = u["new_commit"] as? String ?? ""
                 let detectedAt = u["detected_at"] as? String ?? ""
-                let key = "\(repo)|\(newCommit)|\(detectedAt)"
+                let key = u["event_id"] as? String ?? "\(repo)|\(newCommit)|\(detectedAt)"
                 let rawResolved = u["resolved_findings"] as? [[String: Any]] ?? []
                 let resolvedItems = rawResolved.map { rf in
                     ResolvedFindingSummary(
@@ -6923,23 +6969,22 @@ struct MainContentView: View {
                     resolvedHighCount: u["resolved_high_count"] as? Int ?? 0,
                     newCount: u["new_count"] as? Int ?? 0,
                     detectedAt: detectedAt,
+                    committedAt: u["committed_at"] as? String ?? "",
+                    completedAt: u["completed_at"] as? String ?? "",
+                    phase: u["phase"] as? String ?? "legacy",
+                    partial: u["history_partial"] as? Bool ?? false,
                     resolvedFindings: resolvedItems
                 )
                 if !repo.isEmpty {
                     parsedEvents.append(evt)
-                    if !seenMonitorUpdateKeys.contains(key) {
+                    if ["completed", "legacy"].contains(evt.phase) && !seenMonitorUpdateKeys.contains(key) {
                         seenMonitorUpdateKeys.insert(key)
                         newlyDetected.append(evt)
                     }
                 }
             }
             if !parsedEvents.isEmpty {
-                monitorUpdates = parsedEvents.sorted { lhs, rhs in
-                    if lhs.detectedAt != rhs.detectedAt {
-                        return lhs.detectedAt > rhs.detectedAt
-                    }
-                    return lhs.repo.localizedCaseInsensitiveCompare(rhs.repo) == .orderedAscending
-                }
+                monitorUpdates = parsedEvents
             }
             if !newlyDetected.isEmpty {
                 coordinator.send("refresh")

@@ -50,6 +50,10 @@ struct ExecCommitEvent: Identifiable {
     let newCommit: String
     let timeLabel: String
     let relativeLabel: String
+    let phaseLabel: String
+    let phaseColor: Color
+    let phase: String
+    let allTimes: String
     let resolvedCount: Int
     let findings: Int
     let resolvedFindings: [ExecResolvedFinding]
@@ -820,12 +824,13 @@ struct ExecutiveDashboardView: View {
                                     .uiFont(.caption)
                                     .foregroundStyle(ev.resolvedCount > 0 ? SemanticColors.role("successText") : SemanticColors.role("infoText"))
                                 VStack(alignment: .leading, spacing: 1) {
+                                    Text(ev.phaseLabel).uiFont(.caption2.bold()).foregroundStyle(ev.phaseColor)
                                     Text(ev.repo)
                                         .uiFont(.caption.weight(.semibold))
                                         .lineLimit(1)
                                     HStack(spacing: 5) {
                                         if !ev.oldCommit.isEmpty || !ev.newCommit.isEmpty {
-                                            Text("\(ev.oldCommit)→\(ev.newCommit)")
+                                            Text(ev.oldCommit.isEmpty ? ev.newCommit : "\(ev.oldCommit)→\(ev.newCommit)")
                                                 .uiFont(.caption2.monospaced())
                                                 .foregroundStyle(.secondary)
                                         }
@@ -841,7 +846,7 @@ struct ExecutiveDashboardView: View {
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }
-                                }
+                                }.help(ev.allTimes)
                                 Spacer()
                                 if ev.resolvedCount > 0 {
                                     Button {
@@ -879,7 +884,7 @@ struct ExecutiveDashboardView: View {
                                     .onHover { hovering in
                                         hovering ? NSCursor.pointingHand.push() : NSCursor.pop()
                                     }
-                                } else {
+                                } else if ["completed", "legacy"].contains(ev.phase) {
                                     Text(t("指摘 \(ev.findings)件", "\(ev.findings) items"))
                                         .uiFont(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)

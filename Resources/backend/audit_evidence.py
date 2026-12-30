@@ -36,7 +36,7 @@ GITHUB_CLI_PATHS = ("/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 REST_ENDPOINT = re.compile(
     r"repos/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+"
-    rf"(?:/branches/[A-Za-z0-9_.%/-]+|/commits(?:/[0-9a-f]{{7,40}})?|/contents/[^?#]+|/pulls/{PULL_NUMBER})?"
+    rf"(?:/branches/[A-Za-z0-9_.%/-]+|/commits(?:/[0-9a-f]{{7,40}})?|/compare/[0-9a-f]{{7,40}}[.][.][.][0-9a-f]{{40}}|/contents/[^?#]+|/pulls/{PULL_NUMBER})?"
     r"(?:\?[^#]*)?"
 )
 REST_MAX_BYTES = 2 * 1024 * 1024
@@ -263,6 +263,23 @@ def repository_status(root, saved_commit, *, selected_branch=None):
             COMMIT.fullmatch(saved_commit) and sha.startswith(saved_commit)
         ),
     }
+
+
+def monitor_history(slug, base, head):
+    """Return the newest commits fitting the monitor log, plus coverage status."""
+    if not COMMIT.fullmatch(base) or not FULL_SHA.fullmatch(head):
+        return [], True
+    endpoint = f"repos/{slug}/compare/{base}...{head}?per_page=100&page="
+    first = github(endpoint + "1")
+    count = int(first["total_commits"])
+    last = max(1, (count + 99) // 100)
+    commits = []
+    for page in range(max(1, last - 2), last + 1):
+        data = first if page == 1 else github(endpoint + str(page))
+        commits.extend(data["commits"])
+    rows = [(c["sha"], c["commit"]["committer"]["date"]) for c in commits
+            if FULL_SHA.fullmatch(c["sha"]) and c["sha"] != head]
+    return rows[-199:], (count > 200 or len(rows) + 1 != count or first.get("status") != "ahead")
 
 
 def read_file(root, path, sha):

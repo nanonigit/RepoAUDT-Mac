@@ -237,6 +237,14 @@ class SyncDaemon:
         self._load_revocations()
         self._load_events()
 
+    def _publish_events(self, events):
+        with self._lock:
+            ids = {item["event_id"] for item in events}
+            self.detected_updates = [dict(item) for item in events] + [
+                old for old in self.detected_updates if old.get("event_id") not in ids
+            ]
+            self._save_events()
+
     def _merge_event_lists(
         self,
         primary: List[Dict[str, Any]],
@@ -268,6 +276,17 @@ class SyncDaemon:
                 if isinstance(data, dict):
                     if isinstance(data.get("detected_updates"), list):
                         disk_events = [e for e in data["detected_updates"] if isinstance(e, dict)]
+                        for row in disk_events:
+                            if row.get("phase") in ("running", "queued", "detected"):
+                                try:
+                                    pid = int(row.get("monitor_pid") or 0)
+                                    if pid <= 0:
+                                        raise ProcessLookupError
+                                    os.kill(pid, 0)
+                                except (ProcessLookupError, ValueError, OverflowError, TypeError):
+                                    row["phase"] = "interrupted"
+                                except PermissionError:
+                                    pass
                         if merge and self.detected_updates:
                             self.detected_updates = self._merge_event_lists(disk_events, self.detected_updates)
                         else:
@@ -318,19 +337,12 @@ class SyncDaemon:
                 key=lambda e: str(e.get("detected_at") or "") if isinstance(e, dict) else "",
                 reverse=True,
             )[:200]
-            p.write_text(
-                json.dumps(
-                    {
-                        "detected_updates": self.detected_updates[:200],
-                        "last_check_time": self.last_check_time,
-                        "last_sync_time": self.last_sync_time,
-                        "last_check_summary": self.last_check_summary,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+            analyzer._write_json_atomic(p, {
+                "detected_updates": self.detected_updates[:200],
+                "last_check_time": self.last_check_time,
+                "last_sync_time": self.last_sync_time,
+                "last_check_summary": self.last_check_summary,
+            })
             self._events_mtime = p.stat().st_mtime
         except Exception:
             pass
@@ -474,7 +486,8 @@ class SyncDaemon:
                 "last_check_time": self.last_check_time,
                 "last_sync_time": self.last_sync_time,
                 "last_check_summary": self.last_check_summary,
-                "detected_updates": list(self.detected_updates),
+                "detected_updates": sorted(self.detected_updates, key=lambda item:
+                    {"running": 0, "detected": 1, "queued": 2}.get(item.get("phase"), 3)),
                 "revocation_checks": rev_list[:30],
                 "launchd_installed": _launchd_plist_path().exists(),
             }
@@ -533,6 +546,8 @@ class SyncDaemon:
 
     def _run_claimed_check(self) -> Dict[str, Any]:
         checked_count = 0
+        failures = 0
+        queue = []
         updated_items: List[Dict[str, Any]] = []
         try:
             state = analyzer.load_saved_analyses()
@@ -565,66 +580,109 @@ class SyncDaemon:
                 try:
                     head_info = audit_evidence.repository_status(f"repos/{slug}", saved_commit)
                     latest_sha = str(head_info.get("head") or "").strip()
-                    if latest_sha and not head_info.get("same_head"):
-                        before_sigs = self._collect_finding_signatures(d)
-                        res = _shared_repo_audit(url)
-                        new_diagram = res.get("diagram") or {}
-                        after_sigs = self._collect_finding_signatures(new_diagram)
-                        resolved_list = [
-                            info for k, info in before_sigs.items() if k not in after_sigs
-                        ]
-                        resolved_list.sort(
-                            key=lambda x: {"critical": 4, "high": 3, "medium": 2, "warning": 2, "low": 1}.get(x["severity"], 0),
-                            reverse=True,
-                        )
-                        resolved_high_count = sum(
-                            1 for r in resolved_list if r["severity"] in ("critical", "high")
-                        )
-                        added_list = [
-                            info for k, info in after_sigs.items() if k not in before_sigs
-                        ]
-                        new_p0_list = [x for x in added_list if x.get("priority_tier") == "P0"]
-                        new_p1_list = [x for x in added_list if x.get("priority_tier") == "P1"]
-                        new_count = len(added_list)
-                        cr = new_diagram.get("coderabbit") or {}
-                        findings_cnt = len(cr.get("action_items") or [])
-                        now_local, _ = analyzer.now_timestamps()
-                        repo_label = str(d.get("repo") or slug)
-                        new_revocations: Dict[str, Dict[str, Any]] = {}
-                        for rf in resolved_list:
-                            if rf.get("requires_revoke"):
-                                rev_key = f"{repo_label}|{rf['title']}|{rf['file']}"
-                                new_revocations[rev_key] = {
-                                    "key": rev_key,
-                                    "repo": repo_label,
-                                    "title": rf["title"],
-                                    "file": rf["file"],
-                                    "severity": rf["severity"],
-                                    "new_commit": latest_sha[:7],
-                                    "resolved_at": now_local,
-                                    "revoked_confirmed": False,
-                                    "confirmed_at": None,
-                                }
-                        if new_revocations:
-                            with self._lock:
-                                self.revocations.update(new_revocations)
-                                self._save_revocations()
-                        updated_items.append({
-                            "repo": repo_label,
-                            "old_commit": saved_commit[:7] if saved_commit else "",
-                            "new_commit": latest_sha[:7],
-                            "findings": findings_cnt,
-                            "resolved_count": len(resolved_list),
-                            "resolved_high_count": resolved_high_count,
-                            "resolved_findings": resolved_list[:15],
-                            "new_count": new_count,
-                            "new_p0_count": len(new_p0_list),
-                            "new_p1_count": len(new_p1_list),
-                            "new_p0_findings": new_p0_list[:10],
-                            "new_p1_findings": new_p1_list[:10],
-                            "detected_at": now_local,
-                        })
+                    if not latest_sha:
+                        raise ValueError("Missing repository revision")
+                    if head_info.get("same_head"):
+                        continue
+                    event = {
+                        "event_id": uuid.uuid4().hex, "monitor_pid": os.getpid(), "repo": str(d.get("repo") or slug),
+                        "old_commit": saved_commit[:7], "new_commit": latest_sha[:7],
+                        "commit_sha": latest_sha, "committed_at": head_info.get("head_date"),
+                        "detected_at": analyzer.now_timestamps()[0], "phase": "detected",
+                    }
+                    self._publish_events([event])
+                    try:
+                        history, partial = audit_evidence.monitor_history(slug, saved_commit, latest_sha)
+                    except Exception:
+                        history, partial = [], True
+                    event.update(phase="queued", history_partial=partial)
+                    rows = [dict(event, event_id=uuid.uuid4().hex, old_commit="", new_commit=sha[:7],
+                                 commit_sha=sha, committed_at=date, phase="history")
+                            for sha, date in reversed(history)]
+                    self._publish_events([event, *rows])
+                    queue.append((d, url, slug, saved_commit, latest_sha, event))
                 except Exception as exc:
+                    failures += 1
+                    analyzer.record_sync_status(str(d.get("id") or url),
+                        sync_status="timeout" if "timed out" in str(exc).lower() else "error",
+                        last_sync_error=str(exc))
+
+            for d, url, slug, saved_commit, latest_sha, event in queue:
+                try:
+                    with self._lock:
+                        self.check_current_repo = slug
+                    event["phase"] = "running"
+                    self._publish_events([event])
+                    before_sigs = self._collect_finding_signatures(d)
+                    res = _shared_repo_audit(url)
+                    new_diagram = res.get("diagram") or {}
+                    actual = (new_diagram.get("source_revision") or {}).get("commit_sha") or new_diagram.get("commit_hash")
+                    if (actual and not latest_sha.startswith(actual)) or (not actual and event.get("committed_at")):
+                        event["phase"] = "superseded"
+                        failures += 1
+                        self._publish_events([event])
+                        continue
+                    after_sigs = self._collect_finding_signatures(new_diagram)
+                    resolved_list = [
+                        info for k, info in before_sigs.items() if k not in after_sigs
+                    ]
+                    resolved_list.sort(
+                        key=lambda x: {"critical": 4, "high": 3, "medium": 2, "warning": 2, "low": 1}.get(x["severity"], 0),
+                        reverse=True,
+                    )
+                    resolved_high_count = sum(
+                        1 for r in resolved_list if r["severity"] in ("critical", "high")
+                    )
+                    added_list = [
+                        info for k, info in after_sigs.items() if k not in before_sigs
+                    ]
+                    new_p0_list = [x for x in added_list if x.get("priority_tier") == "P0"]
+                    new_p1_list = [x for x in added_list if x.get("priority_tier") == "P1"]
+                    new_count = len(added_list)
+                    cr = new_diagram.get("coderabbit") or {}
+                    findings_cnt = len(cr.get("action_items") or [])
+                    now_local, _ = analyzer.now_timestamps()
+                    repo_label = str(d.get("repo") or slug)
+                    new_revocations: Dict[str, Dict[str, Any]] = {}
+                    for rf in resolved_list:
+                        if rf.get("requires_revoke"):
+                            rev_key = f"{repo_label}|{rf['title']}|{rf['file']}"
+                            new_revocations[rev_key] = {
+                                "key": rev_key,
+                                "repo": repo_label,
+                                "title": rf["title"],
+                                "file": rf["file"],
+                                "severity": rf["severity"],
+                                "new_commit": latest_sha[:7],
+                                "resolved_at": now_local,
+                                "revoked_confirmed": False,
+                                "confirmed_at": None,
+                            }
+                    if new_revocations:
+                        with self._lock:
+                            self.revocations.update(new_revocations)
+                            self._save_revocations()
+                    event.update({
+                        "repo": repo_label,
+                        "old_commit": saved_commit[:7] if saved_commit else "",
+                        "new_commit": latest_sha[:7],
+                        "findings": findings_cnt,
+                        "resolved_count": len(resolved_list),
+                        "resolved_high_count": resolved_high_count,
+                        "resolved_findings": resolved_list[:15],
+                        "new_count": new_count,
+                        "new_p0_count": len(new_p0_list),
+                        "new_p1_count": len(new_p1_list),
+                        "new_p0_findings": new_p0_list[:10],
+                        "new_p1_findings": new_p1_list[:10],
+                        "completed_at": now_local, "phase": "completed",
+                    })
+                    self._publish_events([event])
+                    updated_items.append(event)
+                except Exception as exc:
+                    failures += 1
+                    event["phase"] = "failed"
+                    self._publish_events([event])
                     is_timeout = isinstance(exc, subprocess.TimeoutExpired) or "timed out" in str(exc).lower()
                     analyzer.record_sync_status(
                         str(d.get("id") or url),
@@ -642,12 +700,15 @@ class SyncDaemon:
                 self.last_check_time = now_local
                 if updated_items:
                     self.last_sync_time = now_local
-                    self.detected_updates = (updated_items + self.detected_updates)[:200]
                     self.last_check_summary = (
-                        f"{checked_count}件確認 · {len(updated_items)}件の新着コミットを再監査"
+                        f"{checked_count}件確認 · {len(updated_items)}リポジトリを再監査"
                     )
+                elif failures:
+                    self.last_check_summary = f"{checked_count}件対象"
                 else:
                     self.last_check_summary = f"{checked_count}件確認 · 新着コミットなし"
+                if failures:
+                    self.last_check_summary += f" · {failures}件未確認"
                 self._save_events()
         if updated_items:
             try:

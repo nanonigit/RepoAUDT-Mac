@@ -10,6 +10,8 @@ When a scheduled and a manual commit check overlap in the app, both use the same
 
 During a batch audit, click the progress count in the toolbar to see the live log and estimated time. Monitoring and batch analysis share an audit already running for the same repository.
 
+Commit monitoring records each commit returned by GitHub comparison (latest 200 events overall). Only the head is audited against the previous audit. Hover for commit, detection and completion times or open Full Log. Legacy rows show recording time. Monitoring runs on schedule or on demand, not by webhook.
+
 ## Features
 
 - **Client report kit (01 + 02):** From the selected repository’s audit toolbar, open **Evidence & reports** to review finding evidence, verify remediation, and open the report kit. Edit and locally save a customer report from one saved audit pinned to a full commit SHA. Keep scanner candidates, human review decisions, internal P0–P3 priority, and customer severity separate; add evidence IDs, impact, remediation, completion criteria, owner, and due date. Export a clearly marked review PDF, or a delivery copy only after required fields and the pre-delivery checklist are complete. No new scan or AI request is made, and raw evidence and secret values are excluded.
