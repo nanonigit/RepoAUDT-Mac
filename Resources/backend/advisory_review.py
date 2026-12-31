@@ -185,7 +185,8 @@ def apply(records, kev, sender=notify):
 
 
 def backfill():
-    """Read only committed lock blobs, never scan the current checkout or fetch missing objects."""
+    """Reuse local objects or acquire the exact audit revision in isolation."""
+    import source_revision
     import analyzer
     import subprocess
     import tempfile
@@ -202,13 +203,17 @@ def backfill():
                 or not re.fullmatch(r"[\w-]+/[\w-][\w.-]*", repo)):
             continue
         folder = analyzer.find_existing_local_repo(*repo.split("/"))
-        if not folder:
+        if d.get("commit_hash") and d["commit_hash"] != sha:
             continue
         def git(*args):
             return subprocess.check_output(["/usr/bin/git", "--no-replace-objects", *args],
-                cwd=folder, env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0"),
+                cwd=folder, env=dict(source_revision.isolated_git_environment(), GIT_NO_LAZY_FETCH="1"),
                 timeout=5, stderr=subprocess.DEVNULL)
         try:
+            if not folder:
+                raise FileNotFoundError()
+            if rev.get("tree_sha") and git("rev-parse", "--verify", sha+"^{tree}").decode().strip() != rev["tree_sha"]:
+                raise ValueError("Tree mismatch")
             paths = git("ls-tree", "-rz", "--name-only", sha).split(b"\0")
             with tempfile.TemporaryDirectory() as tmp:
                 for raw in paths:
@@ -222,7 +227,18 @@ def backfill():
                         dest.write_bytes(git("cat-file", "blob", obj))
                 changes[d["id"]] = revision(d), lock_packages(tmp)
         except (ValueError, OSError, subprocess.SubprocessError):
-            continue
+            try:
+                selected = rev
+                if not rev.get("tree_sha"):
+                    selected, _ = source_revision.resolve(*repo.split("/"), commit=sha)
+                    if selected["repository"].lower() != repo.lower() or selected["commit_sha"] != sha:
+                        continue
+                with source_revision.checkout(selected) as root:
+                    changes[d["id"]] = revision(d), lock_packages(root)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+                # Leave packages absent so the next refresh retries. Never log credentials.
+                print("Advisory source unavailable", sha[:10], type(exc).__name__, flush=True)
+                continue
     if changes:
         with analyzer._STATE_LOCK:
             saved = json.loads(analyzer.STATE_FILE.read_bytes())

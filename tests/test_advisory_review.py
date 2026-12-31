@@ -94,3 +94,27 @@ class TestReview(unittest.TestCase):
             self.assertEqual(notify.call_count, 1)
         review.apply([dict(GH,withdrawn_at="today")],set())
         self.assertFalse(json.loads(self.path.read_text())["diagrams"][0]["coderabbit"]["action_items"])
+
+    def test_missing_commit(self):
+        from contextlib import contextmanager
+        import source_revision
+        self.d["deps"] = {}
+        rev = dict(kind="github_commit", repository=self.d["repo"], commit_sha="a"*40, tree_sha="b"*40)
+        self.d.update(source_revision=rev, commit_hash=rev["commit_sha"])
+        self.path.write_text(json.dumps(dict(diagrams=[self.d])))
+
+        @contextmanager
+        def fetched(selected):
+            self.assertEqual(selected, rev)
+            yield self.root
+
+        with patch.object(analyzer,"find_existing_local_repo",return_value=None), \
+             patch.object(source_revision,"checkout",side_effect=ValueError("mismatch")):
+            review.backfill()
+            self.assertNotIn("packages", json.loads(self.path.read_bytes())["diagrams"][0]["deps"])
+        with patch.object(analyzer,"find_existing_local_repo",return_value=self.root), \
+             patch.object(source_revision,"checkout",side_effect=fetched) as fetch:
+            review.backfill()
+            review.backfill()
+            fetch.assert_called_once_with(rev)
+            self.assertEqual(review.apply([GH],set(),lambda _:None),1)
