@@ -555,7 +555,11 @@ struct ExecutiveDashboardView: View {
                     Text(t("前日","Day")).tag(1)
                     Text(t("前週","Week")).tag(7)
                     Text(t("前月","Month")).tag(30)
-                }.pickerStyle(.segmented).frame(maxWidth: 350)
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .uiFont(.caption)
+                .frame(maxWidth: 350, alignment: .leading)
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
                     spacing: 10
@@ -1612,7 +1616,7 @@ private extension ExecutiveDashboardView {
                             Text(labels[key] ?? key)
                             Spacer()
                             Text(String(filteredRepos.filter { $0.freshness == key }.count)).bold()
-                        }.padding(6)
+                        }.uiFont(.caption).padding(4)
                     }.buttonStyle(.bordered).tint(statusFilter == key ? Color.accentColor : Color.secondary)
                 }
             }
@@ -1620,12 +1624,14 @@ private extension ExecutiveDashboardView {
                 HStack { taskLinks }.fixedSize()
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:140))]) { taskLinks }
             }
+            .uiFont(.caption)
             if !statusFilter.isEmpty {
                 ScrollView {
                     repoLinks(filteredRepos.filter { $0.freshness == statusFilter })
                 }.frame(maxHeight:145)
             }
         }
+        .controlSize(.small)
     }
 
     @ViewBuilder var taskLinks: some View {
@@ -1640,7 +1646,7 @@ private extension ExecutiveDashboardView {
         VStack(alignment:.leading) {
             if repos.isEmpty { Text(t("該当なし","None")).foregroundStyle(.secondary) }
             ForEach(repos) { r in
-                Button(r.name) { actions.onOpenRepo(r.id) }.buttonStyle(.link)
+                Button(r.name) { actions.onOpenRepo(r.id) }.buttonStyle(.link).uiFont(.caption)
                 Text(t("監査 ","Audit ") + (r.sha.isEmpty ? "—" : String(r.sha.prefix(10))) +
                      " · HEAD " + (r.head.isEmpty ? "—" : String(r.head.prefix(10))) + " · " + (r.analyzedAt ?? "—"))
                     .uiFont(.caption.monospaced()).textSelection(.enabled)
