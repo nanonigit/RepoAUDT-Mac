@@ -145,3 +145,10 @@ When features, setup instructions, or verification scope change, update both thi
 The standard dashboard compares the last observed HEAD with the saved audit SHA. Expand a status to inspect revisions and timestamps. Incomplete evidence holds the gate at UNKNOWN unless BLOCK or WARN takes precedence. PASS means the configured criteria were met for the saved assessment. Tool execution and finding counts are independent.
 
 Use Cards to hide charts without losing their order. Priority comparisons use the preceding saved snapshot or the last snapshot at or before the selected cutoff. Reappearance requires three comparable snapshots within retained history. Absence on a scan does not establish remediation, deployment or key revocation.
+
+### Security News
+The app server checks public feeds about hourly while running, independently of commit monitoring. It catches up at startup when due. Sources include Openwall, Security Measures Lab, JPCERT/CC, JVN, Ubuntu, Debian, AWS, Google Security Blog, CISA KEV and GitHub Critical. Each source retains up to 150 entries locally. Coverage depends on publisher feeds and successful retrieval does not guarantee fresh publications.
+
+Single-CVE items are grouped. Saved product names and CVEs provide review leads. New covers 24 hours by publication time (midnight UTC for dates alone). Patches includes Ubuntu and Debian notices and patched GitHub versions. Handling an article never resolves findings. Optional Japanese summaries send only public titles, excerpts, source names, CVEs and fix details to a configured API or local model.
+
+The standard dashboard combines operations and priority totals. Select a P0–P3 card to open the corresponding findings.

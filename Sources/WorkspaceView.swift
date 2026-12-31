@@ -82,7 +82,7 @@ struct WorkspaceSnapshot: Decodable {
 }
 
 enum WorkspacePage: String, CaseIterable, Identifiable {
-    case dashboard, audit, chat, architecture, sequence, ai, mcp, system
+    case dashboard, news, audit, chat, architecture, sequence, ai, mcp, system
 
     var id: String { rawValue }
     var command: String {
@@ -91,11 +91,12 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .chat: return "chat"
         case .architecture: return "arch"
         case .sequence: return "seq"
-        case .ai, .mcp, .system: return ""
+        case .news, .ai, .mcp, .system: return ""
         }
     }
     var symbol: String {
         switch self {
+        case .news: return "newspaper"
         case .dashboard: return "square.grid.2x2"
         case .audit: return "checkmark.shield"
         case .chat: return "bubble.left.and.bubble.right"
@@ -108,6 +109,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     }
     func title(english: Bool) -> String {
         switch self {
+        case .news: return english ? "Security News" : "セキュリティ情報"
         case .dashboard: return english ? "Dashboard" : "ダッシュボード"
         case .audit: return english ? "Audit results" : "監査結果"
         case .chat: return english ? "Chat" : "チャット"
@@ -405,7 +407,7 @@ struct MainContentView: View {
         if page == .audit, let id = selectedRepositoryID, detailedAuditRepositoryID == id {
             return false
         }
-        return [.dashboard, .audit, .ai, .mcp, .system].contains(page)
+        return [.dashboard, .news, .audit, .ai, .mcp, .system].contains(page)
     }
     private var english: Bool { language == "en" }
     private var page: WorkspacePage { coordinator.page }
@@ -600,8 +602,8 @@ struct MainContentView: View {
             List(selection: $selection) {
                 Section(english ? "Workspace" : "ワークスペース") {
                     let visibleWorkspacePages: [WorkspacePage] = dashboardLayoutStyle == "simple"
-                        ? [.dashboard, .audit]
-                        : [.dashboard, .audit, .chat, .architecture]
+                        ? [.dashboard, .audit, .news]
+                        : [.dashboard, .audit, .news, .chat, .architecture]
                     ForEach(visibleWorkspacePages) { item in
                         let labelTitle = (dashboardLayoutStyle == "simple" && item == .dashboard)
                             ? (english ? "Home" : "ホーム")
@@ -731,6 +733,10 @@ struct MainContentView: View {
                 }
                 if !coordinator.ready {
                     loadingView
+                } else if page == .news {
+                    SecurityNewsView(english: english) { body in
+                        try await requestJSON("/api/security-news", body: body)
+                    }
                 } else if page == .dashboard {
                     dashboard
                 } else if page == .audit && nativePage {

@@ -314,7 +314,7 @@ final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate
         if let sid = snapshot.selectedID, !sid.isEmpty {
             selectedRepositoryID = sid
         }
-        if ![WorkspacePage.dashboard, .ai, .mcp, .system].contains(page), let mode = snapshot.page {
+        if ![WorkspacePage.dashboard, .news, .ai, .mcp, .system].contains(page), let mode = snapshot.page {
             switch mode {
             case "arch": page = .architecture
             case "seq": page = .sequence

@@ -126,11 +126,9 @@ struct ExecutiveDashboardView: View {
 
     static let fullWidthBlockIds: Set<String> = [
         "ops_status",
-        "priority_kpis",
     ]
     static let defaultBlockOrder: [String] = [
         "ops_status",
-        "priority_kpis",
         "priority_donut",
         "recent_activity",
         "top_risk_repos",
@@ -537,29 +535,18 @@ struct ExecutiveDashboardView: View {
         case "ops_status":
             kpiGroupContainer(
                 stripId: "ops_status",
-                title: t("運用ステータス", "Operations Status"),
+                title: t("運用ステータスと優先度別の指摘", "Operations & findings by priority"),
                 icon: "gauge.with.dots.needle.33percent",
-                badge: nil
+                badge: t("指摘 \(totalFindings) 件", "\(totalFindings) findings")
             ) {
                 statusStrip
-            }
-        case "priority_kpis":
-            kpiGroupContainer(
-                stripId: "priority_kpis",
-                title: t("優先度別の指摘", "Findings by Priority"),
-                icon: "exclamationmark.shield.fill",
-                badge: t("計 \(totalFindings) 件", "\(totalFindings) total")
-            ) {
-                Picker(t("比較","Compare"), selection: $comparison) {
-                    Text(t("前回","Previous")).tag(0)
-                    Text(t("前日","Day")).tag(1)
-                    Text(t("前週","Week")).tag(7)
-                    Text(t("前月","Month")).tag(30)
+                ViewThatFits(in: .horizontal) {
+                    HStack { taskLinks; Spacer(); comparisonPicker }
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading) { taskLinks; comparisonPicker }
                 }
-                .pickerStyle(.segmented)
                 .controlSize(.small)
                 .uiFont(.caption)
-                .frame(maxWidth: 350, alignment: .leading)
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
                     spacing: 10
@@ -1606,7 +1593,7 @@ private extension ExecutiveDashboardView {
         let labels = ["fresh":t("最新を監査済","Current"), "pending":t("未監査・不明","Pending / unknown"), "partial":t("検査不足","Incomplete"),
                       "failed":t("監査失敗","Failed"), "running":t("再監査中","Running")]
         return VStack(alignment:.leading, spacing:8) {
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:150))]) {
+            LazyVGrid(columns:Array(repeating: GridItem(.flexible()), count: 5)) {
                 ForEach(["fresh","pending","partial","failed","running"], id:\.self) { key in
                     Button {
                         statusFilter = statusFilter == key ? "" : key
@@ -1620,11 +1607,6 @@ private extension ExecutiveDashboardView {
                     }.buttonStyle(.bordered).tint(statusFilter == key ? Color.accentColor : Color.secondary)
                 }
             }
-            ViewThatFits(in:.horizontal) {
-                HStack { taskLinks }.fixedSize()
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:140))]) { taskLinks }
-            }
-            .uiFont(.caption)
             if !statusFilter.isEmpty {
                 ScrollView {
                     repoLinks(filteredRepos.filter { $0.freshness == statusFilter })
@@ -1634,12 +1616,21 @@ private extension ExecutiveDashboardView {
         .controlSize(.small)
     }
 
-    @ViewBuilder var taskLinks: some View {
-        Label(t("今日の対応","Today"),systemImage:"checklist").bold()
-        Button("P0 · \(p0Total)") { actions.onOpenTier("P0",selectedRepoIdOrNil,"P0") }
-        Button("P1 · \(p1Total)") { actions.onOpenTier("P1",selectedRepoIdOrNil,"P1") }
-        Button(t("失効確認 ","Check keys ") + String(scopedPendingRevocationsCount)) { actions.onSwitchToClassic("monitor") }
-        Button(t("依頼から3日以上 ","Requests 3d+ ") + String(scopedOverdueCount)) { actions.onOpenRemediationTracker() }
+    var comparisonPicker: some View {
+        Picker(t("比較","Compare"), selection: $comparison) {
+            Text(t("前回","Previous")).tag(0)
+            Text(t("前日","Day")).tag(1)
+            Text(t("前週","Week")).tag(7)
+            Text(t("前月","Month")).tag(30)
+        }.pickerStyle(.segmented).fixedSize()
+    }
+
+    var taskLinks: some View {
+        HStack {
+            Label(t("今日の対応","Today"),systemImage:"checklist").bold()
+            Button(t("失効確認 ","Check keys ") + String(scopedPendingRevocationsCount)) { actions.onSwitchToClassic("monitor") }
+            Button(t("依頼から3日以上 ","Requests 3d+ ") + String(scopedOverdueCount)) { actions.onOpenRemediationTracker() }
+        }
     }
 
     func repoLinks(_ repos: [ExecRepoSummary]) -> some View {

@@ -1851,6 +1851,19 @@ def run_codeql_deep_scan(
 
 
 class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
+    def security_news(self, raw="{}"):
+        try:
+            if self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                self._send_json(403, {"error":"Native app only"})
+                return
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                raise ValueError("Invalid request")
+            result = self.server.news.handle(body, analyzer.load_saved_analyses().get("diagrams", []))
+            self._send_json(200, result)
+        except Exception as exc:
+            self._send_json(500, {"error":"Security news / AI: " + type(exc).__name__})
+
     server_port: int = 18765
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -2065,6 +2078,8 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/codeql/state"):
             self._send_json(200, get_codeql_state())
             return
+        if self.path == "/api/security-news":
+            return self.security_news()
         if self.path.startswith("/api/threat-feed"):
             import threat_feed
             parsed_url = urllib.parse.urlparse(self.path)
@@ -2263,6 +2278,9 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(413, {"error": "Request body too large"})
             return
         body_raw = self.rfile.read(length).decode("utf-8", errors="ignore") if length > 0 else "{}"
+
+        if self.path == "/api/security-news":
+            return self.security_news(body_raw)
 
         if self.path == "/api/report/client-draft":
             from client_audit_report import report_readiness, save_client_report_draft
@@ -3401,6 +3419,9 @@ def main() -> None:
     ThreadingHTTPServer.allow_reuse_address = True
     httpd = ThreadingHTTPServer(("127.0.0.1", port), RepoAUDTRequestHandler)
     print(f"RepoAUDT Mac server listening on http://127.0.0.1:{port}", flush=True)
+    from security_news import Inbox
+    httpd.news = Inbox(_data_dir_path())
+    threading.Thread(target=httpd.news.schedule, daemon=True).start()
     httpd.serve_forever()
 
 
