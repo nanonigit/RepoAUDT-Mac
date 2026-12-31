@@ -1105,7 +1105,11 @@ struct ExecutiveDashboardView: View {
                 gatePillButton(gate:"UNKNOWN", icon:"questionmark.circle", label:t("保留","Unknown"), count:filteredRepos.count-blockCount-warnCount-passCount, color:.secondary)
             }
             if let gate = selectedGateDetail {
-                repoLinks(filteredRepos.filter { $0.releaseGate == gate })
+                ScrollView {
+                    repoLinks(filteredRepos.filter { $0.releaseGate == gate })
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: 150 * CGFloat(activityFontScale))
             } else {
                 executionGrid(domains)
             }
@@ -1392,11 +1396,19 @@ struct ExecutiveDashboardView: View {
                     .buttonStyle(.link)
                     .uiFont(.caption)
             }
-            ScrollView {
+            // Only long change lists need a viewport. Activity already reserves its five rows.
+            if cardId == "flow" {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) { content() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: 210 * CGFloat(activityFontScale))
+            } else {
                 VStack(alignment: .leading, spacing: 8) { content() }
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }.scrollBounceBehavior(.basedOnSize)
-             .frame(height: activityRowHeight * 5 + 62)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
