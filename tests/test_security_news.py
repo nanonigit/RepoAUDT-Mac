@@ -90,3 +90,39 @@ class ProductEvidenceTest(unittest.TestCase):
         self.assertFalse(news.correlate(article,diagrams,{},0,[record])[0]["matches"])
         diagrams[0]["deps"]["packages"][1].update(version="0.5.0",ecosystem="npm")
         self.assertFalse(news.correlate(article,diagrams,{},0,[record])[0]["matches"])
+
+    def test_priority_and_scope(self):
+        row = news.parse("JVN", RSS)
+        pin = dict(name="exampleapp", version="1.0.0", file="package-lock.json", ecosystem="npm")
+        finding = dict(title="[exampleapp 1.0.0] CVE-2026-12345", priority_tier="P1", file=pin["file"])
+        diagram = dict(repo="org/app", id="xyz", deps=dict(packages=[pin]), coderabbit=dict(action_items=[finding]))
+        rule = dict(package=dict(name=pin["name"],ecosystem="npm"), vulnerable_version_range="< 1.1.0",
+                    first_patched_version="1.1.0")
+        records = [dict(type="reviewed",cve_id="CVE-2026-12345",vulnerabilities=[rule])]
+        def check():
+            return news.correlate(row,[diagram],{},0,records)[0]["assessments"][0]
+        hit = check()
+        self.assertEqual((hit["state"],hit["tier"],hit["diagram"],hit["version"],hit["fix"]),
+                         ("affected","P1","xyz","1.0.0","1.1.0"))
+        finding["suppressed"] = True
+        self.assertEqual(check()["tier"], "")
+        finding["suppressed"] = False
+        pin["version"] = "1.1.0"
+        self.assertEqual((check()["state"],check()["tier"]), ("outside",""))
+        pin["version"] = "^1"
+        self.assertEqual((check()["state"],check()["tier"]), ("unknown",""))
+
+    def test_targeted_recheck(self):
+        with tempfile.TemporaryDirectory() as folder:
+            box = news.Inbox(Path(folder))
+            with patch.dict(news.SOURCES, {"JVN":"https://jvn.jp/rss/jvn.rdf"}, clear=True):
+                box.refresh(lambda _: RSS)
+                with patch.object(news.review,"backfill"), patch.object(news.review,"apply",return_value=0), \
+                     patch.object(news.analyzer,"load_saved_analyses",return_value={"diagrams":[]}), \
+                     patch.object(news,"fetch",return_value="[]") as fetch:
+                    with patch.object(news.threading,"Thread") as worker:
+                        box.handle({"id":"CVE-2026-12345","action":"recheck"},DATA)
+                        args = worker.call_args.kwargs
+                        args["target"](*args["args"])
+                    fetch.assert_called_once_with(news.review.CVE_URL+"CVE-2026-12345")
+                    self.assertFalse(box.updating)

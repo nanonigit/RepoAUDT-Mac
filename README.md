@@ -163,3 +163,8 @@ Click the related count on a security article to see matching repositories and t
 Open the original article via the heading, source or CVE. Expand with the arrow for on-device AI review hints on supported Macs. Reviewed package coordinates and versions take precedence over product-position or CVE clues. AI suggestions do not change findings.
 
 Under AI connections choose Local LLM for either role. Start default Ollama, download and select a model. CPU, memory and storage estimates are guidelines, not performance guarantees. Updating or deleting shared models affects other apps. Selected models are protected. Confirm to upgrade Homebrew Ollama, or follow the official download link for other installations.
+
+Open Related for version evidence, affected ranges, patched versions, and priority from corresponding audit findings. Unknowns remain pending. Outside range opens excluded comparisons. Recheck compares current advisories with saved evidence. Open audit navigates to the repository audit.
+
+### Automatic scanner upgrades
+Enable Automatically update scanners in Runtime & Updates (off by default). While RepoAUDT runs, it checks initially and every 24 hours. Only installed, unpinned Homebrew Gitleaks, TruffleHog, Trivy, YARA, Semgrep, Ruff, zizmor, actionlint and Hadolint are targeted. Changes affect shared tools and necessary dependencies. Updates defer during audits and retry failures after one hour. Disabling leaves the current upgrade running to completion.

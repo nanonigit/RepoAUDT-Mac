@@ -148,11 +148,13 @@ def inventory(diagrams):
                 pins.setdefault(name, []).append(entry)
                 if name == "node":
                     pins["node.js"] = pins[name]
-        known = set()
+        known = {}
         for item in (report.get("action_items") or []) + (report.get("findings") or []):
             if isinstance(item, dict) and not item.get("suppressed"):
-                known.update(CVE.findall((str(item.get("cve")) + " " + str(item.get("title"))).upper()))
-        local.append((d["repo"], pins, known))
+                for key in re.findall(r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[A-Z0-9-]{14})\b",
+                                      (str(item.get("cve")) + " " + str(item.get("title"))).upper()):
+                    known.setdefault(key, []).append(item)
+        local.append((d["repo"], pins, known, str(d.get("id") or "")))
     return local
 
 
@@ -179,7 +181,8 @@ def correlate(rows, diagrams, done, now, records=()):
             if pkg.get("name") and pkg.get("ecosystem"):
                 for key in (a.get("cve_id"), a.get("html_url")):
                     if key:
-                        advisories.setdefault(key, []).append(v)
+                        advisories.setdefault(key, []).append(dict(v, identifier=a.get("cve_id") or a.get("ghsa_id") or "",
+                                                                     ghsa=a.get("ghsa_id") or ""))
 
     local = inventory(diagrams)
     grouped = {}
@@ -202,30 +205,75 @@ def correlate(rows, diagrams, done, now, records=()):
         products = set(targets) or product_terms(row["title"])
         row["matches"] = []
         evidence = {}
-        for name, pins, known in local:
-            reasons = known & set(row["cves"])
+        checks = {}
+        for name, pins, known, diagram in local:
+            reasons = set(known) & set(row["cves"])
+            covered = set()
             for product in products.intersection(pins):
                 for entry in pins[product]:
                     version = str(entry.get("version") or "?")
                     location = str(entry.get("file") or "SCA")
+                    if location == "SCA" and any(
+                        other.get("file") not in (None, "", "SCA")
+                        and other.get("version") == entry.get("version")
+                        and other.get("ecosystem") == entry.get("ecosystem")
+                        for other in pins[product]
+                    ):
+                        continue
                     rules = targets.get(product, [])
                     for rule in rules or [None]:
-                        label = "版の確認が必要"
+                        state = "unknown"
+                        expr = fix = identifier = ghsa = ""
                         if rule:
                             eco = str(entry.get("ecosystem") or "").lower()
                             if eco != rule["package"]["ecosystem"].lower():
                                 continue
                             expr = rule.get("vulnerable_version_range") or ""
+                            fix = rule.get("first_patched_version") or ""
+                            identifier, ghsa = rule["identifier"], rule["ghsa"]
                             if review.affected(version, expr):
-                                label = "影響範囲に一致"
+                                state = "affected"
                             elif review.comparable(version, expr):
-                                label = "この版は範囲外"
-                            label += " · " + expr + " · 修正版 " + str(rule.get("first_patched_version") or "不明")
-                        evidence[f"{name} · {location} · {product} {version} · {label}"] = None
-                        if not label.startswith("この版は範囲外"):
+                                state = "outside"
+                        key = (diagram, name, product, version, location, identifier, ghsa)
+                        if key in checks:
+                            previous = checks[key]
+                            if previous["state"] == "affected" or state == "outside":
+                                continue
+                        tier = ""
+                        if identifier:
+                            covered.add(identifier)
+                            for finding in known.get(identifier.upper(), []):
+                                value = finding.get("priority_tier")
+                                if (state == "affected" and value in ("P0","P1","P2","P3")
+                                        and finding.get("file") == location
+                                        and (f"[{product} {version}]" in str(finding.get("title")).lower()
+                                             or (finding.get("package_name") == product and finding.get("installed") == version))):
+                                    tier = min(tier or value, value)
+                        checks[key] = dict(repo=name, diagram=diagram, product=product,
+                            version="" if version == "?" else version, file=location, state=state,
+                            tier=tier, range=expr, fix=fix, reference=" · ".join(dict.fromkeys(
+                                x for x in (identifier, ghsa) if x)) or product)
+                        if state != "outside":
                             reasons.add(product)
+            for cve in (set(known) & set(row["cves"])) - covered:
+                for finding in known[cve]:
+                    tier = finding.get("priority_tier")
+                    path = str(finding.get("file") or "")
+                    checks[(diagram, name, cve, path)] = dict(repo=name, diagram=diagram,
+                        product=str(finding.get("package_name") or cve),
+                        version=str(finding.get("installed") or ""), file=path, state="unknown",
+                        tier=tier if tier in ("P0","P1","P2","P3") else "", range="",
+                        fix=str(finding.get("fixed_version") or ""), reference=cve)
+            reasons -= covered
             if reasons:
                 row["matches"].append(name + " · " + ", ".join(sorted(reasons)[:5]))
+        relevant = [v for v in checks.values() if v["state"] != "outside"]
+        row["assessments"] = sorted(relevant or checks.values(), key=lambda v: (v["state"] == "outside", v["tier"] or "Z", v["repo"]))
+        for check in checks.values():
+            label = {"unknown":"要確認","outside":"非該当","affected":"影響範囲に一致"}[check["state"]]
+            evidence[" · ".join(filter(None, (check["repo"], check["file"], check["product"], check["version"],
+                label, check["range"], "修正版 " + check["fix"] if check["fix"] else "")))] = None
         row["evidence"] = list(evidence)
         row["recent"] = 0 <= now - row["ts"] < 86400
         signature = [row[k] for k in ("title", "summary", "patch", "ts", "urls")]
@@ -296,7 +344,7 @@ class Inbox:
         with self.review_lock:
             self._review(fetcher)
 
-    def _review(self, fetcher):
+    def _review(self, fetcher, focus=()):
         try:
             review.backfill()
             stamp = analyzer.STATE_FILE.stat().st_mtime_ns if analyzer.STATE_FILE.exists() else 0
@@ -309,7 +357,8 @@ class Inbox:
                 rows = [r for slot in slots.values() for r in slot.get("items", [])]
                 candidates = correlate(rows, analyzer.load_saved_analyses()["diagrams"], {}, time.time())
                 ids = list(dict.fromkeys(c for r in candidates if r["matches"] for c in r["cves"]))
-                urls = [review.RECENT, SOURCES["GitHub Critical"]] + [review.CVE_URL+c for c in ids[:6]]
+                urls = ([review.CVE_URL+c for c in focus] if focus else
+                        [review.RECENT, SOURCES["GitHub Critical"]] + [review.CVE_URL+c for c in ids[:6]])
                 for url in urls:
                     try:
                         entries = json.loads(fetcher(url))
@@ -338,7 +387,17 @@ class Inbox:
                 if count:
                     self.generation += 1
         except Exception as exc:
+            with self.lock:
+                self.state["review_status"] = {"errors": 1}
             print("Advisory refresh:", type(exc).__name__, flush=True)
+
+    def refresh_article(self, ids):
+        try:
+            with self.review_lock:
+                self._review(fetch, ids)
+        finally:
+            with self.lock:
+                self.updating = False
 
     def start(self, force=False):
         with self.lock:
@@ -371,7 +430,8 @@ class Inbox:
             done = dict(self.state["done"])
             updating = self.updating
             next_check = date_label(self.state.get("checked", 0) + HOUR)
-        return dict(ok=True, sources=sources, updating=updating, next=next_check,
+            failed = bool(self.state.get("review_status", {}).get("errors"))
+        return dict(ok=True, sources=sources, updating=updating, next=next_check, reviewError=failed,
                     items=correlate(rows, diagrams, done, time.time(), records))
 
     def handle(self, body, diagrams):
@@ -382,6 +442,13 @@ class Inbox:
         if action in (None, "refresh"):
             return result
         item = next((i for i in result["items"] if i["id"] == body.get("id")), None)
+        if item and action == "recheck":
+            ids = tuple(c for c in item["cves"] if CVE.fullmatch(c))
+            with self.lock:
+                if not self.updating:
+                    self.updating = True
+                    threading.Thread(target=self.refresh_article, args=(ids,), daemon=True).start()
+            return self.snapshot(diagrams)
         if not item or action not in ("summary", "done", "reopen"):
             raise ValueError("Invalid article")
         if action == "summary":

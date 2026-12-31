@@ -535,18 +535,19 @@ struct ExecutiveDashboardView: View {
         case "ops_status":
             kpiGroupContainer(
                 stripId: "ops_status",
-                title: t("運用ステータスと優先度別の指摘", "Operations & findings by priority"),
+                title: t("リポジトリの監査状況", "Repository audit status"),
                 icon: "gauge.with.dots.needle.33percent",
-                badge: t("指摘 \(totalFindings) 件", "\(totalFindings) findings")
+                badge: t("対象 \(filteredRepos.count) リポジトリ", "\(filteredRepos.count) repositories")
             ) {
                 statusStrip
-                ViewThatFits(in: .horizontal) {
-                    HStack { taskLinks; Spacer(); comparisonPicker }
-                        .fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading) { taskLinks; comparisonPicker }
-                }
-                .controlSize(.small)
-                .uiFont(.caption)
+                taskLinks.controlSize(.small).uiFont(.caption)
+                Divider()
+                HStack {
+                    Label(t("優先度別の指摘  計 ","Findings by priority  ") + String(totalFindings) + t(" 件",""), systemImage:"shield.fill")
+                        .bold()
+                    Spacer()
+                    comparisonPicker.controlSize(.small)
+                }.uiFont(.caption)
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
                     spacing: 10
@@ -1586,11 +1587,13 @@ private extension ExecutiveDashboardView {
             return t("比較履歴なし","No baseline")
         }
         let value = [p0Total,p1Total,p2Total,p3Total][tier] - base[tier]
-        return String(format:"%+d",value) + "  ·  " + t("比較元 ","Base ") + String(base[tier])
+        let period = [0:t("前回","Previous"),1:t("前日","Day ago"),7:t("前週","Week ago"),30:t("前月","Month ago")][comparison] ?? ""
+        let change = value == 0 ? t("変化なし","No change") : String(abs(value)) + (value > 0 ? t("件増"," more") : t("件減"," fewer"))
+        return period + " " + String(base[tier]) + t("件","") + "  ·  " + change
     }
 
     var statusStrip: some View {
-        let labels = ["fresh":t("最新を監査済","Current"), "pending":t("未監査・不明","Pending / unknown"), "partial":t("検査不足","Incomplete"),
+        let labels = ["fresh":t("最新の検査完了","Current & complete"), "pending":t("未監査・不明","Pending / unknown"), "partial":t("一部検査が未完了","Incomplete checks"),
                       "failed":t("監査失敗","Failed"), "running":t("再監査中","Running")]
         return VStack(alignment:.leading, spacing:8) {
             LazyVGrid(columns:Array(repeating: GridItem(.flexible()), count: 5)) {
@@ -1607,6 +1610,8 @@ private extension ExecutiveDashboardView {
                     }.buttonStyle(.bordered).tint(statusFilter == key ? Color.accentColor : Color.secondary)
                 }
             }
+            Text(t("状態を選択すると対象を表示します。一部検査が未完了の場合、最新コミットの検査結果が揃っていません。","Select a status to list repositories. Incomplete checks mean some results for the latest commit are missing."))
+                .uiFont(.caption).foregroundStyle(.secondary)
             if !statusFilter.isEmpty {
                 ScrollView {
                     repoLinks(filteredRepos.filter { $0.freshness == statusFilter })
@@ -1617,7 +1622,7 @@ private extension ExecutiveDashboardView {
     }
 
     var comparisonPicker: some View {
-        Picker(t("比較","Compare"), selection: $comparison) {
+        Picker(t("指摘件数の比較","Compare findings"), selection: $comparison) {
             Text(t("前回","Previous")).tag(0)
             Text(t("前日","Day")).tag(1)
             Text(t("前週","Week")).tag(7)
@@ -1627,8 +1632,8 @@ private extension ExecutiveDashboardView {
 
     var taskLinks: some View {
         HStack {
-            Label(t("今日の対応","Today"),systemImage:"checklist").bold()
-            Button(t("失効確認 ","Check keys ") + String(scopedPendingRevocationsCount)) { actions.onSwitchToClassic("monitor") }
+            Label(t("対応待ち","Pending actions"),systemImage:"checklist").bold()
+            Button(t("キー失効の確認待ち ","Keys to verify ") + String(scopedPendingRevocationsCount)) { actions.onSwitchToClassic("monitor") }
             Button(t("依頼から3日以上 ","Requests 3d+ ") + String(scopedOverdueCount)) { actions.onOpenRemediationTracker() }
         }
     }

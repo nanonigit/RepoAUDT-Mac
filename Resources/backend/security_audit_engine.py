@@ -1035,6 +1035,10 @@ class SecurityASTVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+from scanner_updates import during_scan
+
+
+@during_scan
 def scan_php_and_nodejs_and_polyglot_vulnerabilities(
     repo_dir: Path,
     components: List[Dict[str, Any]],

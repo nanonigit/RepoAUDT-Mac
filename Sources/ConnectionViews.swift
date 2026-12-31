@@ -945,6 +945,7 @@ struct SystemUpdateView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(english ? "Security Scanners (CLI Engines)" : "セキュリティスキャナ（CLI エンジン）")
                             .uiFont(.headline)
+                        ScannerUpdatePreference(english: english) { await loadDiagnosticsAndCheckUpdate(autoUpdate:false) }
                         GroupBox {
                             VStack(spacing: 0) {
                                 ForEach(Array(scanners.enumerated()), id: \.element.id) { idx, sc in
@@ -1187,6 +1188,65 @@ struct SystemUpdateView: View {
             }
         } catch {
             appendLog("Error: \(error.localizedDescription)")
+        }
+    }
+}
+
+private struct ScannerUpdatePreference: View {
+    let english: Bool
+    let completed: () async -> Void
+    @State private var enabled = false
+    @State private var status = ""
+    @State private var last = ""
+    @State private var failure = ""
+    private var folder: URL {
+        if let path = ProcessInfo.processInfo.environment["REPOAUDT_DATA_DIR"], !path.isEmpty {
+            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        }
+        return FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("RepoAUDT Mac")
+    }
+    private var flag: URL { folder.appendingPathComponent("scanner-auto.enabled") }
+    private func t(_ ja:String,_ en:String) -> String { english ? en : ja }
+    private func toggle(_ value:Bool) {
+        do {
+            if value {
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                try Data(UUID().uuidString.utf8).write(to:flag,options:.atomic)
+            } else if FileManager.default.fileExists(atPath:flag.path) {
+                try FileManager.default.removeItem(at:flag)
+            }
+            enabled = value
+            failure = ""
+            status = ""
+        } catch { failure = error.localizedDescription }
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:4) {
+            Toggle(t("スキャナを自動更新","Automatically update scanners"), isOn:Binding(get:{enabled},set:toggle))
+                .toggleStyle(.switch)
+            Text(t("起動中は1日1回、導入済みのHomebrew版を確認。監査中・固定版・CodeQL・Checkov・Nucleiは対象外。共有ツールも更新されます。",
+                   "Checks installed Homebrew scanners daily while running. Defers during audits. Excludes pinned tools, CodeQL, Checkov and Nuclei. Affects shared tools."))
+                .uiFont(.caption).foregroundStyle(.secondary)
+            if enabled { Text(status.isEmpty ? t("確認待ち","Scheduled") : status).uiFont(.caption) }
+            if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
+        }
+        .task {
+            enabled = FileManager.default.fileExists(atPath:flag.path)
+            while !Task.isCancelled {
+                if enabled, let token = try? String(contentsOf:flag,encoding:.utf8),
+                   let data = try? Data(contentsOf:folder.appendingPathComponent("scanner-auto.json")),
+                   let row = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                   row["token"] as? String == token {
+                    status = row[english ? "en":"ja"] as? String ?? ""
+                    if let stamp = row["finished"] as? String, stamp != last {
+                        let refresh = !last.isEmpty || row["changed"] as? Bool == true
+                        last = stamp
+                        if refresh { await completed() }
+                    }
+                }
+                do { try await Task.sleep(for:.seconds(5)) } catch { return }
+            }
         }
     }
 }

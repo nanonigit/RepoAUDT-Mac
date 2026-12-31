@@ -49,6 +49,7 @@ for _ck in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CA
 import analyzer  # noqa: E402
 from source_revision import GitSourceError
 import app_updater  # noqa: E402
+import scanner_updates
 import audit_evidence  # noqa: E402
 import copilot_bridge
 import gemini_cli_bridge  # noqa: E402
@@ -2439,7 +2440,13 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             try:
                 body = json.loads(body_raw) if body_raw else {}
                 tool_name = str(body.get("tool") or "").strip()
-                self._send_json(200, app_updater.upgrade_cli_tool(tool_name))
+                if not scanner_updates.LOCK.acquire(blocking=False):
+                    self._send_json(409, {"ok":False, "error":"Scanner update already running"})
+                    return
+                try:
+                    self._send_json(200, app_updater.upgrade_cli_tool(tool_name))
+                finally:
+                    scanner_updates.LOCK.release()
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
             return
@@ -3426,6 +3433,12 @@ def main() -> None:
     from security_news import Inbox
     httpd.news = Inbox(_data_dir_path(), enabled=True)
     threading.Thread(target=httpd.news.schedule, daemon=True).start()
+    def scanners_busy():
+        with _SYNC_JOBS_LOCK:
+            syncing = any(j.get("status") == "running" for j in _SYNC_JOBS.values())
+        return syncing or _SYNC_DAEMON.checking or bool(_DAST_JOB.get("running"))
+
+    threading.Thread(target=scanner_updates.schedule, args=(_data_dir_path(), scanners_busy), daemon=True).start()
     httpd.serve_forever()
 
 

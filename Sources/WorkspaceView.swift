@@ -598,6 +598,15 @@ struct MainContentView: View {
         return english ? "\(d)d ago" : "\(d)日前"
     }
 
+    private var securityNewsPage: some View {
+        SecurityNewsView(english: english, openAudit: { (id: String) in
+            detailedAuditRepositoryID = nil
+            selection = Set(["repo:" + id])
+        }, request: { body in
+            try await requestJSON("/api/security-news", body: body)
+        })
+    }
+
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $selection) {
@@ -735,9 +744,7 @@ struct MainContentView: View {
                 if !coordinator.ready {
                     loadingView
                 } else if page == .news {
-                    SecurityNewsView(english: english) { body in
-                        try await requestJSON("/api/security-news", body: body)
-                    }
+                    securityNewsPage
                 } else if page == .dashboard {
                     dashboard
                 } else if page == .audit && nativePage {

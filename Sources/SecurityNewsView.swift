@@ -8,25 +8,32 @@ private struct NewsSnapshot: Decodable {
         let id, last, error: String
         let count: Int
     }
+    struct Assessment: Decodable {
+        let repo, diagram, product, version, file, state, tier, range, fix, reference: String
+    }
     struct Entry: Identifiable, Decodable {
         let id, title, source, date, summary, patch: String
         let urls, matches, cves: [String]
+        let assessments: [Assessment]
         let evidence: [String]?
         let recent, done, official: Bool
     }
     let items: [Entry]
     let sources: [Source]
+    let reviewError: Bool
     let updating: Bool
     let next: String
 }
 
 struct SecurityNewsView: View {
     let english: Bool
+    let openAudit: (String) -> Void
     let request: ([String:Any]?) async throws -> [String:Any]
     @State private var snapshot: NewsSnapshot?
     @State private var filter = 0
     @State private var query = ""
     @State private var expanded: String?
+    @State private var checkingID: String?
     @State private var relatedID: String?
     @State private var sources = false
     @State private var error = ""
@@ -126,7 +133,7 @@ struct SecurityNewsView: View {
                 List(rows) { item in
                     HStack(alignment: .top, spacing: 10) {
                         article(item)
-                        if !item.matches.isEmpty { relatedButton(item) }
+                        if !item.assessments.isEmpty { relatedButton(item) }
                     }.padding(.vertical,6)
                 }.listStyle(.inset)
             }
@@ -153,7 +160,9 @@ struct SecurityNewsView: View {
     }
 
     private func relatedButton(_ item: NewsSnapshot.Entry) -> some View {
-        let label = t("関連候補 ", "Related ") + String(item.matches.count)
+        let excluded = item.matches.isEmpty
+        let label = excluded ? t("非該当 ", "Outside range ") + String(Set(item.assessments.map(\.repo)).count)
+                             : t("関連候補 ", "Related ") + String(item.matches.count)
         return Button {
             relatedID = item.id
         } label: {
@@ -161,9 +170,9 @@ struct SecurityNewsView: View {
                 Text(label)
                 Image(systemName: "chevron.down").imageScale(.small)
             }
-            .foregroundStyle(.orange)
+            .foregroundStyle(excluded ? Color.secondary : Color.orange)
             .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(.orange.opacity(0.12), in: Capsule())
+            .background((excluded ? Color.secondary : Color.orange).opacity(0.12), in: Capsule())
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -175,30 +184,67 @@ struct SecurityNewsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(label).uiFont(.headline)
                 Text(verbatim: item.title).lineLimit(2)
-                Text(t("名称・CVEの一致候補です。影響は未確認です。",
-                       "Name or CVE matches only. Impact is unverified."))
-                    .uiFont(.caption).foregroundStyle(.secondary)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        guidance(item)
-                        ForEach(item.matches.indices, id: \.self) { index in
-                            let parts = item.matches[index].components(separatedBy: " · ")
-                            Divider()
-                            Text(verbatim: parts[0]).bold()
-                            if parts.count > 1 {
-                                Text(verbatim: t("一致した語句・CVE　", "Matched terms or CVEs: ") +
-                                     parts.dropFirst().joined(separator: " · "))
-                                    .foregroundStyle(.secondary)
+                HStack {
+                    Button(t("再確認","Recheck")) {
+                        checkingID = item.id
+                        Task {
+                            await load("recheck",id:item.id)
+                            while snapshot?.updating == true && !Task.isCancelled {
+                                try? await Task.sleep(for:.seconds(2))
+                                await load()
+                                if !error.isEmpty { break }
                             }
+                            checkingID = nil
                         }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                    }.disabled(busy || snapshot?.updating == true || checkingID != nil)
+                    if checkingID == item.id { ProgressView().controlSize(.small) }
+                    Text(t("保存した版と勧告を照合。実環境は未確認。","Saved versions only. Deployment unverified."))
+                        .uiFont(.caption).foregroundStyle(.secondary)
                 }
-                .frame(height: min(360, 180 + CGFloat(item.matches.count) * 72))
+                if snapshot?.reviewError == true || !error.isEmpty {
+                    Text(t("一部の更新に失敗。保存情報を表示しています。","Update incomplete. Showing saved data.")).foregroundStyle(.orange)
+                }
+                ScrollView {
+                    VStack(alignment:.leading,spacing:10) {
+                        ForEach(item.assessments.indices,id: \.self) { index in
+                            assessment(item.assessments[index])
+                        }
+                        Divider()
+                        NewsReviewHint(title:item.title,excerpt:item.summary,patch:item.patch,english:english)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }.frame(height: item.assessments.count > 1 ? 400 : 300)
+            }.uiFont(.body).padding(16).frame(width:480)
+        }
+    }
+
+    private func assessment(_ a: NewsSnapshot.Assessment) -> some View {
+        let outside = a.state == "outside"
+        let affected = a.state == "affected"
+        let status = outside ? t("非該当","Outside range") :
+            (affected ? t("影響範囲に一致","In range") : t("要確認","Needs review"))
+        let unknown = t("不明","Unknown")
+        return VStack(alignment:.leading,spacing:6) {
+            Divider()
+            Text(verbatim:a.repo).bold().textSelection(.enabled)
+            HStack {
+                if !a.tier.isEmpty {
+                    Text(verbatim:a.tier).bold().foregroundStyle(SemanticColors.tierAccent(a.tier))
+                } else if affected {
+                    Text(t("優先度要確認","Priority pending")).foregroundStyle(.orange)
+                }
+                Text(status).bold()
+                Spacer()
+                Button(t("監査結果を開く","Open audit")) {
+                    relatedID = nil
+                    openAudit(a.diagram)
+                }.disabled(a.diagram.isEmpty)
             }
-            .uiFont(.body)
-            .padding(16).frame(width: 420)
+            Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:4) {
+                GridRow { Text(t("使用版","Installed")); Text(verbatim:a.product + " " + (a.version.isEmpty ? unknown : a.version)) }
+                GridRow { Text(t("影響範囲","Affected")); Text(verbatim:a.range.isEmpty ? unknown : a.range) }
+                GridRow { Text(t("修正版","Patched")); Text(verbatim:a.fix.isEmpty ? unknown : a.fix) }
+                GridRow { Text(t("根拠","Evidence")); Text(verbatim:[a.reference,a.file].filter { !$0.isEmpty }.joined(separator:" · ")) }
+            }.textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
         }
     }
 
