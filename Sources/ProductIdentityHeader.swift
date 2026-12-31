@@ -51,8 +51,7 @@ struct ProductIdentityHeader: View {
     }
 
     var body: some View {
-        Button(action: about) {
-            HStack(spacing: compact ? 5 : 8) {
+        let label = HStack(spacing: compact ? 5 : 8) {
                 Image(nsImage: NSApp.applicationIconImage ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
                     .resizable().interpolation(.high).scaledToFit()
                     .frame(width: compact ? 20 : 30, height: compact ? 20 : 30)
@@ -79,8 +78,19 @@ struct ProductIdentityHeader: View {
             .padding(.horizontal, compact ? 0 : 12)
             .frame(minHeight: compact ? 22 : 48)
             .contentShape(Rectangle())
+        Group {
+            if compact {
+                Button(action: about) { label }
+                    .buttonStyle(.plain)
+            } else {
+                label
+                    .onTapGesture(perform: about)
+                    .focusable(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { about() }
+            }
         }
-        .buttonStyle(.plain)
         .help(Text(verbatim: product.rawValue + " " + version))
         .accessibilityLabel(Text(verbatim: [japanese ? "このアプリについて" : "About", product.rawValue, badge ?? "", version].joined(separator: " ")))
     }
