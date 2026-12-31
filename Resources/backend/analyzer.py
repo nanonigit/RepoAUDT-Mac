@@ -2794,7 +2794,21 @@ def append_scan_history_snapshot(
                 break
         repo_delta = (repo_score - prev_repo_score) if prev_repo_score is not None else 0
 
+        # Only compare identities across complete snapshots. Never store finding text.
+        import hashlib
+        from aspm_engine import evidence_gaps, _collect_active_findings
+        active = _collect_active_findings(diagram)
+        comparable = repo_id and not evidence_gaps(diagram) and all(it.get("fingerprint") for it in active)
+        identities = sorted({hashlib.sha256(str(it["fingerprint"]).encode()).hexdigest()
+                             for it in active}) if comparable else None
+        prior_sets = [row["identity_hashes"] for row in history if isinstance(row, dict)
+                      and row.get("repo_id") == repo_id and isinstance(row.get("identity_hashes"), list)]
+        recurring = None
+        if identities is not None and len(prior_sets) >= 2:
+            recurring = len((set(identities) - set(prior_sets[-1])) & set().union(*prior_sets[:-1]))
         snapshot = {
+            "identity_hashes": identities,
+            "recurring_count": recurring,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "repo_id": repo_id,
             "repo": repo_name,
@@ -2952,7 +2966,9 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
         if repo_name:
             rev = d.get("source_revision") if isinstance(d.get("source_revision"), dict) else {}
             sha = str(rev.get("commit_sha") or d.get("commit_hash") or "").strip()[:8]
-            repo_commits[repo_name] = sha
+            from aspm_engine import evidence_gaps
+            if not evidence_gaps(d):
+                repo_commits[repo_name] = sha
         for it in _collect_active_findings(d):
             fp = str(it.get("fingerprint") or "").strip()
             if fp:
@@ -2969,6 +2985,7 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
         status = str(rec.get("status") or "requested").lower()
         if fp in active_fps:
             if status == "resolved":
+                rec.pop("resolution_evidence", None)
                 rec["status"] = "requested"
                 rec["resolved_at"] = None
                 rec["resolved_commit"] = None
@@ -2982,6 +2999,7 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
             if migrated_fp != fp:
                 rec["fingerprint"] = migrated_fp
                 if status == "resolved":
+                    rec.pop("resolution_evidence", None)
                     rec["status"] = "requested"
                     rec["resolved_at"] = None
                     rec["resolved_commit"] = None
@@ -2997,6 +3015,7 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
         # Only mark resolved if the repository still exists in saved analyses
         if status == "requested" and repo_name and repo_commits.get(repo_name):
             rec["status"] = "resolved"
+            rec["resolution_evidence"] = "undetected"
             rec["resolved_at"] = now_iso
             rec["resolved_commit"] = repo_commits.get(repo_name, "")
             changed = True

@@ -177,8 +177,8 @@ struct SimpleDashboardView: View {
     private var soonCount: Int { filteredRepos.reduce(0) { $0 + $1.p1 } }
     private var laterCount: Int { filteredRepos.reduce(0) { $0 + $1.p2 + $1.p3 } }
 
-    private var okReposCount: Int { filteredRepos.filter { $0.releaseGate != "BLOCK" && $0.releaseGate != "WARN" }.count }
-    private var checkReposCount: Int { filteredRepos.filter { $0.releaseGate == "WARN" }.count }
+    private var okReposCount: Int { filteredRepos.filter { $0.releaseGate == "PASS" }.count }
+    private var checkReposCount: Int { filteredRepos.filter { !["PASS","BLOCK"].contains($0.releaseGate) }.count }
     private var ngReposCount: Int { filteredRepos.filter { $0.releaseGate == "BLOCK" }.count }
 
     private var actionCardGroups: [SimpleActionCardGroup] {
@@ -267,11 +267,16 @@ struct SimpleDashboardView: View {
                                "Items to review soon (\(soonCount) items)")
             statusSubtext = t("緊急の問題はありません。下のカードから担当者へ確認を依頼できます（後回しでOK: \(laterCount)件）。",
                               "No urgent issues. You can share items below with your team (\(laterCount) can wait).")
+        } else if checkReposCount > 0 || filteredRepos.isEmpty {
+            statusColor = .secondary
+            statusIcon = "questionmark.circle"
+            statusHeadline = t("判定保留","Review needed")
+            statusSubtext = t("監査の実行状況を確認してください。","Check audit coverage.")
         } else {
             statusColor = SemanticColors.role("successText")
             statusIcon = "checkmark.shield.fill"
-            statusHeadline = t("緊急の問題はありません（安全です）",
-                               "No urgent issues (All clear)")
+            statusHeadline = t("緊急の指摘は検出されていません",
+                               "No urgent issues detected")
             statusSubtext = laterCount > 0
                 ? t("今すぐ対応や早めの確認が必要な項目は0件です（後回しでOKな軽微項目のみ \(laterCount) 件）。",
                     "Zero urgent or high-priority issues (\(laterCount) minor items can wait).")
@@ -418,7 +423,7 @@ struct SimpleDashboardView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t("今すぐ対応・早めの確認が必要な項目はありません", "Nothing urgent to request right now"))
                             .uiFont(.subheadline.weight(.semibold))
-                        Text(t("このまま安全に運用を続けられます。", "Everything looks healthy."))
+                        Text(t("検査範囲と未確認項目も確認してください。", "Review coverage and pending checks."))
                             .uiFont(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -572,7 +577,7 @@ struct SimpleDashboardView: View {
                 simpleSummaryCard(
                     title: t("対象リポジトリ", "Repositories"),
                     value: t("\(filteredRepos.count) 件", "\(filteredRepos.count)"),
-                    subtext: t("問題なし \(okReposCount) / 要確認 \(checkReposCount) / 公開NG \(ngReposCount)",
+                    subtext: t("基準内 \(okReposCount) / 要確認 \(checkReposCount) / 公開NG \(ngReposCount)",
                                "OK \(okReposCount) / Check \(checkReposCount) / Blocked \(ngReposCount)"),
                     valueColor: .primary,
                     subtextColor: ngReposCount > 0 ? Color(red: 0.92, green: 0.24, blue: 0.28) : .secondary

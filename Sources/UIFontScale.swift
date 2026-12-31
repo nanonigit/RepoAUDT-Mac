@@ -331,7 +331,7 @@ struct FontScaleSettingsCard: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 8) {
-                            Text(english ? "PASS · Safe" : "問題なし · PASS")
+                            Text(english ? "PASS · Criteria met" : "基準内 · PASS")
                                 .uiFont(.caption.weight(.semibold))
                                 .foregroundStyle(SemanticColors.role("successText"))
                                 .padding(.horizontal, 8)

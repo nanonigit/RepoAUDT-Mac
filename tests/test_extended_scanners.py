@@ -173,14 +173,18 @@ class TestExtendedScanners(unittest.TestCase):
                 self.assertEqual(summary["resolved_count"], 0)
                 self.assertEqual(summary["requests"][fp]["status"], "requested")
 
-                # 2. Rescan after fix removes the finding -> auto-resolved!
+                # 2. Complete rescan no longer detects the finding.
                 analyzer.save_analysis_result({
                     "diagram": {
                         "id": "repo-api",
                         "repo": "acme/api",
                         "github_url": "https://github.com/acme/api",
-                        "commit_hash": "2222bbbb",
-                        "coderabbit": {"action_items": [], "findings": []},
+                        "commit_hash": "2222bbbb"*5,
+                        "analyzed_at": "2026-12-01",
+                        "github_posture": dict(visibility="PRIVATE", default_branch_protected=True),
+                        "coderabbit": dict(action_items=[], findings=[],
+                                          source_scan=dict(gitleaks="complete", trivy="complete", semgrep="complete"),
+                                          workflow_scan=dict(status="no_workflows")),
                     }
                 })
                 after_fix = analyzer.get_remediation_summary()

@@ -140,3 +140,8 @@ The following implementation documents are currently in Japanese:
 - [Audit evidence design](docs/audit-evidence/design.md) and [incident review](docs/audit-evidence/incident.md)
 
 When features, setup instructions, or verification scope change, update both this English README and [the Japanese README](README.ja.md) together.
+
+### Dashboard evidence
+The standard dashboard compares the last observed HEAD with the saved audit SHA. Expand a status to inspect revisions and timestamps. Incomplete evidence holds the gate at UNKNOWN unless BLOCK or WARN takes precedence. PASS means the configured criteria were met for the saved assessment. Tool execution and finding counts are independent.
+
+Use Cards to hide charts without losing their order. Priority comparisons use the preceding saved snapshot or the last snapshot at or before the selected cutoff. Reappearance requires three comparable snapshots within retained history. Absence on a scan does not establish remediation, deployment or key revocation.

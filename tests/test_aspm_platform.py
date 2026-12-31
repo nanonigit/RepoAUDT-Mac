@@ -56,8 +56,8 @@ class TestAspmPlatform(unittest.TestCase):
             "deps": {"source_scan": {"semgrep": "disabled", "gitleaks": "timeout"}},
             "coderabbit": {"action_items": []},
         })
-        self.assertEqual(failed_sast["sast"]["status"], "not_applicable")
-        self.assertEqual(failed_sast["secrets"]["status"], "unscanned")
+        self.assertEqual(failed_sast["sast"]["status"], "unscanned")
+        self.assertEqual(failed_sast["secrets"]["status"], "failed")
 
     def test_org_risk_score_uses_saved_diagrams_and_isolates_history_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -88,9 +88,9 @@ class TestAspmPlatform(unittest.TestCase):
 
                 hist = analyzer.load_scan_history()
                 self.assertEqual(len(hist), 2)
-                # Second snapshot saved d_low (score 0), while org average of (60, 0) must be 30
+                # Second snapshot saved d_low (score 0), while org average of (2 × 22, 0) must be 22
                 self.assertEqual(hist[-1]["risk_score"], 0)
-                self.assertEqual(hist[-1]["org_risk_score"], 30)
+                self.assertEqual(hist[-1]["org_risk_score"], 22)
                 self.assertTrue((root / "scan_history.json").exists())
 
     def test_criticality_weighting_and_portfolio_sort(self) -> None:
@@ -127,7 +127,37 @@ class TestAspmPlatform(unittest.TestCase):
         self.assertEqual(aspm_engine.evaluate_release_gate(d_warn)["gate"], "WARN")
 
         d_pass = {"id": "4", "coderabbit": {"action_items": [{"priority_tier": "P2"}]}}
-        self.assertEqual(aspm_engine.evaluate_release_gate(d_pass)["gate"], "PASS")
+        self.assertEqual(aspm_engine.evaluate_release_gate(d_pass)["gate"], "UNKNOWN")
+
+    def test_unconfirmed(self):
+        d = dict(id="one", repo="org/demo", commit_hash="a"*40, analyzed_at="2026-12-01",
+                 github_posture=dict(visibility="PRIVATE", default_branch_protected=True),
+                 coderabbit=dict(source_scan=dict(gitleaks="partial", semgrep="complete", trivy="complete"),
+                                 workflow_scan=dict(status="no_workflows")))
+        req = dict(status="requested", repo=d["repo"])
+        state = dict(diagrams=[d], remediation_requests={"old":req})
+        analyzer.reconcile_remediation_requests(state)
+        self.assertEqual(req["status"], "requested")
+        d["coderabbit"]["source_scan"]["gitleaks"] = "complete"
+        analyzer.reconcile_remediation_requests(state)
+        self.assertEqual(req["resolution_evidence"], "undetected")
+        with tempfile.TemporaryDirectory() as tmp:
+            for visible, expected in [(True,None),(False,None),(True,1)]:
+                d["coderabbit"]["action_items"] = [dict(fingerprint="fp", title="example")] if visible else []
+                rows = analyzer.append_scan_history_snapshot(d, history_file=Path(tmp)/"history.json")
+                self.assertEqual(rows[-1]["recurring_count"], expected)
+            self.assertNotIn("identity_hashes", aspm_engine.build_aspm_portfolio([d], history=rows)["history"][0])
+
+    def test_evidence_gate(self):
+        src = dict(gitleaks="complete", semgrep="complete", trivy="complete")
+        d = dict(commit_hash="a"*40, analyzed_at="2026-12-01", sync_status="ok",
+                 github_posture=dict(visibility="PRIVATE", default_branch_protected=True),
+                 coderabbit=dict(source_scan=src, workflow_scan=dict(status="no_workflows")),
+                 deps=dict(source_scan=dict(gitleaks="timeout")))
+        self.assertEqual(aspm_engine.evaluate_release_gate(d)["gate"], "PASS")
+        for status in ["partial", "timeout", "disabled"]:
+            src["gitleaks"] = status
+            self.assertEqual(aspm_engine.evaluate_release_gate(d)["gate"], "UNKNOWN")
 
     def test_repo_meta_endpoint_and_history_90_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

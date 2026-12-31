@@ -996,7 +996,7 @@ struct MainContentView: View {
                             Text(english ? "All" : "すべて").tag("all")
                             Text(english ? "Unrequested" : "未依頼").tag("unrequested")
                             Text(english ? "Requested" : "依頼済").tag("requested")
-                            Text(english ? "Resolved (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
+                            Text(english ? "Not detected (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
@@ -1157,7 +1157,7 @@ struct MainContentView: View {
                 } else if isResolvedTab {
                     if resolvedRecords.isEmpty {
                         ContentUnavailableView(
-                            english ? "No resolved findings yet" : "修正確認済みの指摘はまだありません",
+                            english ? "No undetected findings yet" : "再検出なしの指摘はまだありません",
                             systemImage: "checkmark.seal"
                         )
                     } else {
@@ -1175,7 +1175,7 @@ struct MainContentView: View {
                                         Text(localizedFindingTitle(rec.title))
                                             .uiFont(.subheadline.weight(.semibold))
                                             .lineLimit(2)
-                                        Text(english ? "✓ Resolved" : "✓ 修正確認済")
+                                        Text(english ? "Not detected" : "✓ 再検出なし")
                                             .uiFont(.caption2.bold())
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1)
@@ -2744,8 +2744,8 @@ struct MainContentView: View {
                                             Text(english ? "ASPM Portfolio Guide" : "ASPM ポートフォリオの見方")
                                                 .uiFont(.headline)
                                             Text(english
-                                                ? "• Gate: 🔴 BLOCK (unresolved P0 / Tier1 KEV) · 🟡 WARN (P1) · 🟢 PASS (clean)\n• Tier: Business criticality weight (Tier 1 Prod 1.5x / Tier 2 Internal 1.0x / Tier 3 Demo 0.5x)\n• Risk 0–100: Higher = riskier (P0–P3 × Tier × Public visibility)\n• Domains: Sec (Secrets) · SCA (Deps) · SAST (Code) · CI (Actions) · IaC (Infra) · GH (Repo Posture)\n• Status: ✅ Clean · ⚠️ Issues · ⬜ Unscanned (Blind Spot) · ➖ N/A"
-                                                : "• ゲート: 🔴 BLOCK (P0/本番KEV残存) · 🟡 WARN (P1残存) · 🟢 PASS (安全)\n• Tier: 業務重要度重み (Tier 1 本番 1.5x / Tier 2 社内 1.0x / Tier 3 デモ 0.5x)\n• Risk 0–100: 高いほど危険 (P0〜P3 × Tier × 公開設定)\n• 6領域: Sec=鍵 · SCA=依存 · SAST=静的解析 · CI=Actions · IaC=構成 · GH=GitHub設定\n• 状態: ✅問題なし · ⚠️指摘あり · ⬜未検査 (Blind Spot) · ➖対象外")
+                                                ? "• Gate: 🔴 BLOCK (unresolved P0 / Tier1 KEV) · 🟡 WARN (P1) · 🟢 PASS (criteria met) · UNKNOWN (incomplete)\n• Tier: Business criticality weight (Tier 1 Prod 1.5x / Tier 2 Internal 1.0x / Tier 3 Demo 0.5x)\n• Risk 0–100: Higher = riskier (P0–P3 × Tier × Public visibility)\n• Domains: Sec (Secrets) · SCA (Deps) · SAST (Code) · CI (Actions) · IaC (Infra) · GH (Repo Posture)\n• Status: ✅ Clean · ⚠️ Issues · ⬜ Unscanned (Blind Spot) · ➖ N/A"
+                                                : "• ゲート: 🔴 BLOCK (P0/本番KEV残存) · 🟡 WARN (P1残存) · 🟢 PASS (基準内) · UNKNOWN (判定保留)\n• Tier: 業務重要度重み (Tier 1 本番 1.5x / Tier 2 社内 1.0x / Tier 3 デモ 0.5x)\n• Risk 0–100: 高いほど危険 (P0〜P3 × Tier × 公開設定)\n• 6領域: Sec=鍵 · SCA=依存 · SAST=静的解析 · CI=Actions · IaC=構成 · GH=GitHub設定\n• 状態: ✅問題なし · ⚠️指摘あり · ⬜未検査 (Blind Spot) · ➖対象外")
                                                 .uiFont(.caption)
                                                 .fixedSize(horizontal: false, vertical: true)
                                         }
@@ -2765,7 +2765,7 @@ struct MainContentView: View {
                                     Text(
                                         english
                                             ? "🔴 BLOCK (P0) · 🟡 WARN (P1) · 🟢 PASS  |  Sec=Secrets · SCA=Deps · SAST=Code · CI=Actions · IaC=Infra · GH=Posture  |  ✅ Clean  ⚠️ Issues  ⬜ Unscanned  ➖ N/A"
-                                            : "🔴 BLOCK (P0) · 🟡 WARN (P1) · 🟢 PASS  ｜  Sec=鍵 · SCA=依存 · SAST=静的 · CI=Actions · IaC=構成 · GH=設定  ｜  ✅安全  ⚠️指摘  ⬜未検査  ➖対象外"
+                                            : "🔴 BLOCK (P0) · 🟡 WARN (P1) · 🟢 PASS  ｜  Sec=鍵 · SCA=依存 · SAST=静的 · CI=Actions · IaC=構成 · GH=設定  ｜  ✅検出なし  ⚠️指摘  ⬜未検査  ➖対象外"
                                     )
                                     .uiFont(.caption2)
                                     .foregroundStyle(.secondary)
@@ -2927,10 +2927,13 @@ struct MainContentView: View {
 
     private func buildSimpleDashboardSnapshot(allRepos: [WorkspaceRepository], latestAnalyzed: String) -> SimpleDashboardSnapshot {
         let simpleRepos: [SimpleRepoSummary] = aspmRepos.map { a in
-            SimpleRepoSummary(
+            let repo = allRepos.first { $0.id == a.id }
+            let head = repo.flatMap { lastKnownHead($0) } ?? ""
+            let state = AuditPresentation.state(a.sha,head,nil,a.syncFailed,a.incomplete)
+            return SimpleRepoSummary(
                 id: a.id,
                 name: a.repo,
-                releaseGate: a.releaseGate,
+                releaseGate: state != "fresh" && a.releaseGate == "PASS" ? "UNKNOWN" : a.releaseGate,
                 p0: a.p0,
                 p1: a.p1,
                 p2: a.p2,
@@ -3047,11 +3050,20 @@ struct MainContentView: View {
         let execRepos: [ExecRepoSummary] = aspmRepos.map { a in
             let repoReqs = allReqValues.filter { $0.repo.caseInsensitiveCompare(a.repo) == .orderedSame }
             let repoRevs = revocationChecks.filter { $0.repo.caseInsensitiveCompare(a.repo) == .orderedSame }
+            let repo = repoMap[a.id]
+            let head = repo.flatMap { lastKnownHead($0) } ?? ""
+            let sha = a.sha
+            let event = monitorUpdates.first { $0.repo == a.repo && $0.phase != "history" }
+            let phase = event.flatMap { $0.newCommit.count >= 7 && head.hasPrefix($0.newCommit) ? $0.phase : nil }
+            let state = AuditPresentation.state(sha, head, phase, a.syncFailed, a.incomplete)
             return ExecRepoSummary(
-                id: a.id,
+                id: a.id, freshness: state, sha: sha, head: head,
+                note: phase == "failed" && state == "failed" ? event.map(eventPhase) ?? "" : "",
+                execution: a.coverage,
+                activeKeys: repoRevs.filter { !$0.revokedConfirmed && $0.liveCheckStatus == "active" }.count,
                 name: a.repo,
                 riskScore: a.riskScore,
-                releaseGate: a.releaseGate,
+                releaseGate: state != "fresh" && a.releaseGate == "PASS" ? "UNKNOWN" : a.releaseGate,
                 p0: a.p0,
                 p1: a.p1,
                 p2: a.p2,
@@ -3069,6 +3081,10 @@ struct MainContentView: View {
             guard let dt = h.parsedDate else { return nil }
             return ExecHistoryPoint(
                 id: h.id,
+                repo: h.repo,
+                tiers: [h.p0Count,h.p1Count,h.p2Count,h.p3Count],
+                totals: [h.orgP0Count,h.orgP1Count,h.orgP2Count,h.orgP3Count].compactMap { $0 },
+                recurring: h.recurring,
                 date: dt,
                 orgRiskScore: h.orgRiskScore ?? h.riskScore,
                 orgP0: h.orgP0Count ?? h.p0Count,
@@ -4655,7 +4671,8 @@ struct MainContentView: View {
                         switch aspm.releaseGate {
                         case "BLOCK": return SemanticColors.tierColor("P0")
                         case "WARN": return SemanticColors.tierColor("P1")
-                        default: return SemanticColors.role("successText")
+                        case "PASS": return SemanticColors.role("successText")
+                        default: return .secondary
                         }
                     }()
                     Text(aspm.releaseGate)
@@ -4862,7 +4879,7 @@ struct MainContentView: View {
                     Text(english ? "All" : "すべて").tag("all")
                     Text(english ? "Unrequested" : "未依頼").tag("unrequested")
                     Text(english ? "Requested" : "依頼済").tag("requested")
-                    Text(english ? "Resolved (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
+                    Text(english ? "Not detected (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -5002,7 +5019,7 @@ struct MainContentView: View {
             } else if isResolvedTab {
                 if resolvedRecords.isEmpty {
                     ContentUnavailableView(
-                        english ? "No resolved findings yet" : "修正確認済みの指摘はまだありません",
+                        english ? "No undetected findings yet" : "再検出なしの指摘はまだありません",
                         systemImage: "checkmark.seal"
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -5575,7 +5592,8 @@ struct MainContentView: View {
                                 switch aspm.releaseGate {
                                 case "BLOCK": return SemanticColors.tierColor("P0")
                                 case "WARN": return SemanticColors.tierColor("P1")
-                                default: return SemanticColors.role("successText")
+                                case "PASS": return SemanticColors.role("successText")
+                                default: return .secondary
                                 }
                             }()
                             Text(aspm.releaseGate)
@@ -7888,6 +7906,8 @@ struct MainContentView: View {
                     switch st {
                     case "clean": return "✅"
                     case "issues": return "⚠️"
+                    case "failed": return "❌"
+                    case "partial": return "◐"
                     case "not_applicable": return "➖"
                     default: return "⬜"
                     }
@@ -7899,7 +7919,12 @@ struct MainContentView: View {
                     repo: (d["repo"] as? String) ?? "Repository",
                     criticality: (d["criticality"] as? String) ?? "tier2_internal",
                     riskScore: (d["risk_score"] as? Int) ?? 0,
-                    releaseGate: (d["release_gate"] as? String) ?? "PASS",
+                    releaseGate: (d["release_gate"] as? String) ?? "UNKNOWN",
+                    coverage: cov.mapValues { $0["execution"] as? String ?? "unscanned" }
+                        .merging(d["engines"] as? [String:String] ?? [:]) { old, _ in old },
+                    incomplete: d["incomplete"] as? Bool ?? true,
+                    sha: d["audit_sha"] as? String ?? "",
+                    syncFailed: d["sync_failed"] as? Bool ?? false,
                     gateReasons: (d["gate_reasons"] as? [String]) ?? [],
                     coverageCompact: compact,
                     p0: (counts["P0"] as? Int) ?? 0,
@@ -7936,7 +7961,8 @@ struct MainContentView: View {
                     p2Count: (h["p2_count"] as? Int) ?? 0,
                     p3Count: (h["p3_count"] as? Int) ?? 0,
                     newCount: (h["new_since_prev"] as? Int) ?? 0,
-                    resolvedCount: (h["resolved_since_prev"] as? Int) ?? 0
+                    resolvedCount: (h["resolved_since_prev"] as? Int) ?? 0,
+                    recurring: h["recurring_count"] as? Int
                 )
             }
             await MainActor.run {
@@ -10328,9 +10354,9 @@ struct MainContentView: View {
         }
         lines.append("---")
         lines.append("")
-        lines.append("# ✅ セキュリティ修正完了の AI 確認依頼（\(tierLabel) · 修正確認済 \(records.count)件）")
+        lines.append("# ✅ 再検出されなかった指摘の AI 確認依頼（\(tierLabel) · 再検出なし \(records.count)件）")
         lines.append("")
-        lines.append("RepoAUDT Mac で修正確認済みとなった上記 \(records.count) 件について、以下を確認してください：")
+        lines.append("RepoAUDT Mac で再検出なしとなった上記 \(records.count) 件について、以下を確認してください：")
         lines.append("1. 最新コード（HEAD）から脆弱性・ハードコードされた認証情報が完全に除去されているか。")
         lines.append("2. シークレット漏洩の場合、Git 履歴や他ブランチへの残存およびプロバイダ側での無効化（Revoke / Rotate）が完了しているか。")
         lines.append("3. 修正による既存機能への副作用・参照切れがないか。")
@@ -10697,7 +10723,7 @@ struct MainContentView: View {
                                     Text(
                                         english
                                             ? "✅ Resolved: \(remediationResolvedCount)\(resolvedBreakdownText)"
-                                            : "✅ 修正確認済み: \(remediationResolvedCount)件\(resolvedBreakdownText)"
+                                            : "✅ 再検出なし: \(remediationResolvedCount)件\(resolvedBreakdownText)"
                                     )
                                     .uiFont(.caption.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(SemanticColors.role("successText"))
@@ -10752,7 +10778,7 @@ struct MainContentView: View {
                             }
                         )) {
                             Text(english ? "Pending (\(pendingRecords.count))" : "対応待ち (\(pendingRecords.count))").tag("pending")
-                            Text(english ? "Resolved (\(resolvedRecords.count))" : "修正確認済み (\(resolvedRecords.count))").tag("resolved")
+                            Text(english ? "Not detected (\(resolvedRecords.count))" : "再検出なし (\(resolvedRecords.count))").tag("resolved")
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
@@ -10958,8 +10984,8 @@ struct MainContentView: View {
                         if filteredResolvedRecords.isEmpty {
                             Text(
                                 remediationTrackerTierFilter == "ALL"
-                                    ? (english ? "No resolved findings recorded yet." : "修正確認済みの項目はまだありません。")
-                                    : (english ? "No resolved \(remediationTrackerTierFilter) findings recorded yet." : "\(remediationTrackerTierFilter) の修正確認済み項目はまだありません。")
+                                    ? (english ? "No undetected findings recorded yet." : "再検出なしの項目はまだありません。")
+                                    : (english ? "No undetected \(remediationTrackerTierFilter) findings recorded yet." : "\(remediationTrackerTierFilter) の再検出なし項目はまだありません。")
                             )
                                 .uiFont(.caption)
                                 .foregroundStyle(.secondary)
@@ -11786,7 +11812,7 @@ struct MainContentView: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(english ? "Remediation Request Tracker" : "修正依頼トラッカー（対応待ち・修正確認済み）")
+                Text(english ? "Remediation Request Tracker" : "修正依頼トラッカー（対応待ち・再検出なし）")
                     .uiFont(.title3.bold())
                 Spacer()
                 Text(english ? "Pending \(allPending.count) · Resolved \(allResolved.count)" : "対応待ち \(allPending.count)件 · 解消済 \(allResolved.count)件")
@@ -11857,7 +11883,7 @@ struct MainContentView: View {
                 )
             } else if remediationTrackerStatusTab == "resolved" && resolved.isEmpty {
                 ContentUnavailableView(
-                    english ? "No resolved items yet" : "該当する修正済みの項目はありません",
+                    english ? "No undetected items yet" : "該当する修正済みの項目はありません",
                     systemImage: "checkmark.seal"
                 )
             } else {
@@ -11945,7 +11971,7 @@ struct MainContentView: View {
                         }
                     }
                     if remediationTrackerStatusTab == "resolved" && !resolved.isEmpty {
-                        Section(english ? "Verified Resolved on Rescan (\(resolved.count))" : "再スキャンで修正確認済み（\(resolved.count)件）") {
+                        Section(english ? "Not detected on rescan (\(resolved.count))" : "再スキャンで再検出なし（\(resolved.count)件）") {
                             ForEach(resolved) { rec in
                                 HStack(alignment: .top, spacing: 10) {
                                     Image(systemName: "checkmark.circle.fill")
@@ -12256,6 +12282,7 @@ private struct AspmHistoryPoint: Identifiable {
     let newCount: Int
     let resolvedCount: Int
 
+    var recurring: Int? = nil
     var parsedDate: Date? {
         if timestamp == "LIVE" { return Date() }
         guard !timestamp.isEmpty else { return nil }
@@ -12327,6 +12354,10 @@ private struct AspmRepoItem: Identifiable {
     let criticality: String
     let riskScore: Int
     let releaseGate: String
+    let coverage: [String:String]
+    let incomplete: Bool
+    let sha: String
+    let syncFailed: Bool
     let gateReasons: [String]
     let coverageCompact: String
     let p0: Int
@@ -12338,7 +12369,8 @@ private struct AspmRepoItem: Identifiable {
         switch releaseGate {
         case "BLOCK": return "🔴"
         case "WARN": return "🟡"
-        default: return "🟢"
+        case "PASS": return "🟢"
+        default: return "⚪"
         }
     }
 
@@ -12346,7 +12378,8 @@ private struct AspmRepoItem: Identifiable {
         switch releaseGate {
         case "BLOCK": return SemanticColors.role("dangerText")
         case "WARN": return SemanticColors.role("warningText")
-        default: return SemanticColors.role("successText")
+        case "PASS": return SemanticColors.role("successText")
+        default: return .secondary
         }
     }
 

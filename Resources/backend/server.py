@@ -480,7 +480,7 @@ class SyncDaemon:
                 "observed_heads": {key: row.get("sha") for key, row in self.observed_heads.items()},
                 "detected_updates": sorted(self.detected_updates, key=lambda item:
                     {"running": 0, "detected": 1, "queued": 2}.get(item.get("phase"), 3)),
-                "revocation_checks": rev_list[:30],
+                "revocation_checks": rev_list,
                 "launchd_installed": _launchd_plist_path().exists(),
             }
 

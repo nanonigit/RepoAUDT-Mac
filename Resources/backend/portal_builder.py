@@ -9867,9 +9867,9 @@ def build_portal_html(data, is_shareable=False):
           };
           const badgeBox = view.querySelector('#repo-aspm-badges');
           if (badgeBox && curEntry) {
-            const g = curEntry.release_gate || 'PASS';
-            const gIcon = g === 'BLOCK' ? '🔴' : (g === 'WARN' ? '🟡' : '🟢');
-            const gCls = g === 'BLOCK' ? 'danger' : (g === 'WARN' ? 'warning' : 'success');
+            const g = curEntry.release_gate || 'UNKNOWN';
+            const gIcon = g === 'BLOCK' ? '🔴' : (g === 'WARN' ? '🟡' : g === 'PASS' ? '🟢' : '⚪');
+            const gCls = g === 'BLOCK' ? 'danger' : (g === 'WARN' ? 'warning' : g === 'PASS' ? 'success' : 'secondary');
             const reasonTitle = (curEntry.gate_reasons || []).join(' / ');
             const rScore = Number(curEntry.risk_score ?? 0);
             const rCol = riskScoreHex(rScore);
@@ -9943,8 +9943,8 @@ def build_portal_html(data, is_shareable=False):
             };
             const rows = reposList.map(r => {
               const cv = r.coverage || {};
-              const g = r.release_gate || 'PASS';
-              const gIcon = g === 'BLOCK' ? '🔴' : (g === 'WARN' ? '🟡' : '🟢');
+              const g = r.release_gate || 'UNKNOWN';
+              const gIcon = g === 'BLOCK' ? '🔴' : (g === 'WARN' ? '🟡' : g === 'PASS' ? '🟢' : '⚪');
               const reasons = (r.gate_reasons || []).join(' / ');
               return `<tr style="border-top: 1px solid var(--workspace-border);">
                 <td style="padding: 6px 8px; font-weight: 600;">${escapeHtml(r.repo || '')}</td>

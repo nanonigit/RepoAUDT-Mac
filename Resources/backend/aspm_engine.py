@@ -87,8 +87,12 @@ def _infer_category(item: Dict[str, Any]) -> str:
 def compute_coverage_matrix(diagram: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Evaluate scan coverage across 6 security domains for a repository."""
     deps = diagram.get("deps") if isinstance(diagram.get("deps"), dict) else {}
-    src_scan = deps.get("source_scan") if isinstance(deps.get("source_scan"), dict) else {}
-    wf_scan = deps.get("workflow_scan") if isinstance(deps.get("workflow_scan"), dict) else {}
+    report = diagram.get("coderabbit")
+    report = report if isinstance(report, dict) else {}
+    def scan(key):
+        value = report.get(key, deps.get(key))
+        return value if isinstance(value, dict) else {}
+    src_scan, wf_scan = scan("source_scan"), scan("workflow_scan")
     posture = diagram.get("github_posture") if isinstance(diagram.get("github_posture"), dict) else {}
     active = _collect_active_findings(diagram)
 
@@ -100,96 +104,46 @@ def compute_coverage_matrix(diagram: Dict[str, Any]) -> Dict[str, Dict[str, Any]
         elif c in cat_counts:
             cat_counts[c] += 1
 
-    has_any_scan = bool(deps) or bool(diagram.get("coderabbit"))
-
-    def _cell(status: str, count: int = 0) -> Dict[str, Any]:
-        return {"status": status, "count": count}
-
-    # 1. Secrets
-    gitleaks_status = str(src_scan.get("gitleaks") or "").lower()
-    if cat_counts["secrets"] > 0:
-        secrets_cell = _cell("issues", cat_counts["secrets"])
-    elif gitleaks_status in ("error", "timeout", "unavailable", "missing"):
-        secrets_cell = _cell("unscanned", 0)
-    elif gitleaks_status in ("complete", "partial") or has_any_scan:
-        secrets_cell = _cell("clean", 0)
-    else:
-        secrets_cell = _cell("unscanned", 0)
-
-    # 2. Dependencies (SCA)
-    trivy_status = str(src_scan.get("trivy") or "").lower()
-    if cat_counts["sca"] > 0:
-        sca_cell = _cell("issues", cat_counts["sca"])
-    elif deps.get("packages") or trivy_status in ("complete", "partial"):
-        sca_cell = _cell("clean", 0)
-    elif trivy_status == "no_files":
-        sca_cell = _cell("not_applicable", 0)
-    else:
-        sca_cell = _cell("unscanned", 0)
-
-    # 3. SAST
-    semgrep_status = str(src_scan.get("semgrep") or "").lower()
-    ruff_status = str(src_scan.get("ruff") or "").lower()
-    if cat_counts["sast"] > 0:
-        sast_cell = _cell("issues", cat_counts["sast"])
-    elif semgrep_status in ("disabled", "no_files") and ruff_status in ("", "disabled", "no_files"):
-        sast_cell = _cell("not_applicable", 0)
-    elif semgrep_status in ("error", "timeout", "unavailable", "missing") and ruff_status not in ("complete", "partial"):
-        sast_cell = _cell("unscanned", 0)
-    elif semgrep_status in ("complete", "partial") or ruff_status in ("complete", "partial"):
-        sast_cell = _cell("clean", 0)
-    elif has_any_scan and not src_scan:
-        sast_cell = _cell("clean", 0)
-    else:
-        sast_cell = _cell("unscanned", 0)
-
-    # 4. CI/CD (zizmor)
-    wf_status = str(wf_scan.get("status") or "").lower()
-    zizmor_status = str(wf_scan.get("zizmor") or "").lower()
-    if cat_counts["cicd"] > 0:
-        cicd_cell = _cell("issues", cat_counts["cicd"])
-    elif wf_status == "no_workflows":
-        cicd_cell = _cell("not_applicable", 0)
-    elif wf_status in ("complete", "partial") or zizmor_status in ("complete", "partial"):
-        cicd_cell = _cell("clean", 0)
-    else:
-        cicd_cell = _cell("unscanned", 0)
-
-    # 5. IaC (Trivy)
-    if cat_counts["iac"] > 0:
-        iac_cell = _cell("issues", cat_counts["iac"])
-    elif trivy_status in ("complete", "partial"):
-        iac_cell = _cell("clean", 0)
-    elif trivy_status == "no_files":
-        iac_cell = _cell("not_applicable", 0)
-    else:
-        iac_cell = _cell("unscanned", 0)
-
-    # 6. GitHub Posture
-    vis = str(posture.get("visibility") or "unknown").upper()
-    if vis in ("PUBLIC", "PRIVATE", "INTERNAL"):
-        posture_issues = 0
-        if posture.get("default_branch_protected") is False:
-            posture_issues += 1
-        if vis == "PUBLIC" and cat_counts["secrets"] > 0:
-            posture_issues += 1
-        if posture_issues > 0:
-            posture_cell = _cell("issues", posture_issues)
-        elif posture.get("default_branch_protected") is None and posture.get("error"):
-            posture_cell = _cell("unscanned", 0)
+    def cell(domain, primary, *others):
+        values = [str(v or "").lower() for v in (primary, *others) if v is not None]
+        if any(v in ("error", "failed", "timeout", "tool_error", "timed_out") for v in values):
+            execution = "failed"
+        elif "partial" in values:
+            execution = "partial"
+        elif not primary or any(v not in ("complete", "no_files", "no_workflows") for v in values):
+            execution = "unscanned"
+        elif "complete" in values:
+            execution = "complete"
         else:
-            posture_cell = _cell("clean", 0)
-    else:
-        posture_cell = _cell("unscanned", 0)
+            execution = "not_applicable"
+        count = cat_counts[domain]
+        status = "issues" if count else ("clean" if execution == "complete" else execution)
+        return dict(status=status, execution=execution, count=count)
 
+    vis = str(posture.get("visibility") or "").upper()
+    protected = posture.get("default_branch_protected")
+    known = vis in ("PUBLIC", "PRIVATE", "INTERNAL") and isinstance(protected, bool)
+    cat_counts["posture"] = int(protected is False) + int(vis == "PUBLIC" and cat_counts["secrets"] > 0)
     return {
-        "secrets": secrets_cell,
-        "sca": sca_cell,
-        "sast": sast_cell,
-        "cicd": cicd_cell,
-        "iac": iac_cell,
-        "posture": posture_cell,
+        "secrets": cell("secrets", src_scan.get("gitleaks"), src_scan.get("gitleaks_git"), src_scan.get("trufflehog")),
+        "sca": cell("sca", src_scan.get("trivy")),
+        "sast": cell("sast", src_scan.get("semgrep"), src_scan.get("ruff")),
+        "cicd": cell("cicd", wf_scan.get("status"), wf_scan.get("zizmor"), wf_scan.get("actionlint_status")),
+        "iac": cell("iac", src_scan.get("trivy"), src_scan.get("checkov"), src_scan.get("hadolint")),
+        "posture": cell("posture", "error" if posture.get("error") else "complete" if known else None),
     }
+
+
+def evidence_gaps(diagram):
+    gaps = [key for key, item in compute_coverage_matrix(diagram).items()
+            if item["execution"] not in ("complete", "not_applicable")]
+    revision = diagram.get("source_revision")
+    sha = str((revision.get("commit_sha") if isinstance(revision, dict) else None) or diagram.get("commit_hash") or "")
+    if len(sha) not in (40, 64) or any(c not in "0123456789abcdefABCDEF" for c in sha):
+        gaps.append("SHA")
+    if diagram.get("sync_status", "ok") != "ok" or diagram.get("error") or not (diagram.get("analyzed_at") or diagram.get("analyzed_at_utc")):
+        gaps.append("sync")
+    return gaps
 
 
 def compute_risk_score(diagram: Dict[str, Any]) -> Dict[str, Any]:
@@ -251,19 +205,23 @@ def evaluate_release_gate(
     if pol.get("warn_on_p1", True) and counts["P1"] > 0:
         warn_reasons.append(f"高リスク P1 指摘が {counts['P1']} 件残っています")
 
+    gaps = evidence_gaps(diagram)
     if block_reasons:
         gate = "BLOCK"
         reasons = block_reasons + warn_reasons
     elif warn_reasons:
         gate = "WARN"
         reasons = warn_reasons
+    elif gaps:
+        gate = "UNKNOWN"
+        reasons = []
     else:
         gate = "PASS"
         reasons = ["P0 / P1 の未対応指摘はありません"]
 
     return {
         "gate": gate,
-        "reasons": reasons,
+        "reasons": reasons + (["要確認 / Incomplete: " + ", ".join(gaps)] if gaps else []),
         "counts": counts,
     }
 
@@ -283,6 +241,9 @@ def build_aspm_portfolio(
         risk = compute_risk_score(d)
         gate_info = evaluate_release_gate(d, pol)
         coverage = compute_coverage_matrix(d)
+        report = d.get("coderabbit") or {}
+        revision = d.get("source_revision")
+        engines = report.get("source_scan") if isinstance(report, dict) else None
         repos.append(
             {
                 "id": str(d.get("id") or ""),
@@ -294,6 +255,11 @@ def build_aspm_portfolio(
                 "release_gate": gate_info["gate"],
                 "gate_reasons": gate_info["reasons"],
                 "coverage": coverage,
+                "engines": {key: engines.get(key) for key in ("gitleaks", "semgrep", "trivy", "ruff", "checkov", "trufflehog")
+                            if isinstance(engines, dict) and isinstance(engines.get(key), str)},
+                "incomplete": bool(evidence_gaps(d)),
+                "audit_sha": (revision.get("commit_sha") if isinstance(revision, dict) else None) or d.get("commit_hash") or "",
+                "sync_failed": bool(d.get("error") or d.get("sync_status", "ok") != "ok"),
             }
         )
 
@@ -303,5 +269,6 @@ def build_aspm_portfolio(
     return {
         "repos": repos,
         "policy": pol,
-        "history": list(history or [])[-2000:],
+        "history": [{k: v for k, v in row.items() if k != "identity_hashes"}
+                    for row in list(history or [])[-2000:] if isinstance(row, dict)],
     }

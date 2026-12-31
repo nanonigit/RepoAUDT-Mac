@@ -7,6 +7,12 @@ import UniformTypeIdentifiers
 
 struct ExecRepoSummary: Identifiable, Hashable {
     let id: String
+    let freshness: String
+    let sha: String
+    let head: String
+    let note: String
+    let execution: [String:String]
+    let activeKeys: Int
     let name: String
     let riskScore: Int
     let releaseGate: String
@@ -27,6 +33,10 @@ struct ExecRepoSummary: Identifiable, Hashable {
 
 struct ExecHistoryPoint: Identifiable {
     let id: String
+    var repo = ""
+    var tiers: [Int] = []
+    var totals: [Int] = []
+    var recurring: Int? = nil
     let date: Date
     let orgRiskScore: Int
     let orgP0: Int
@@ -104,7 +114,16 @@ struct ExecutiveDashboardView: View {
     @State private var selectedGateDetail: String? = nil
     @State private var expandedResolvedEventIds: Set<String> = []
 
-    // Unified reorderable block layout persistence & drag state (2 full-width + 6 half-width cards)
+    @AppStorage("auditHiddenCards") private var hidden = ""
+    @State private var statusFilter = ""
+    @State private var comparison = 0
+    private var cardNames: [String:String] {
+        ["priority_donut":t("指摘構成","Distribution"), "recent_activity":t("履歴","Activity"),
+         "top_risk_repos":t("優先対応","Top risks"), "coverage_gate":t("検査状況","Coverage"),
+         "trend_chart":t("推移","Trend"), "remediation_threat":t("修正依頼","Requests"),
+         "flow":t("検出の変化","Changes"), "engines":t("検査ツール","Tools")]
+    }
+
     static let fullWidthBlockIds: Set<String> = [
         "ops_status",
         "priority_kpis",
@@ -118,6 +137,7 @@ struct ExecutiveDashboardView: View {
         "coverage_gate",
         "trend_chart",
         "remediation_threat",
+        "flow", "engines",
     ]
 
     @AppStorage("executiveDashboardBlockOrder") private var blockOrderRaw: String = ExecutiveDashboardView.defaultBlockOrder.joined(separator: ",")
@@ -146,11 +166,12 @@ struct ExecutiveDashboardView: View {
     }
 
     private var isLayoutCustomized: Bool {
-        orderedBlockIds != Self.defaultBlockOrder
+        !hidden.isEmpty || orderedBlockIds != Self.defaultBlockOrder
     }
 
     private func resetLayout() {
         withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            hidden = ""
             blockOrderRaw = Self.defaultBlockOrder.joined(separator: ",")
         }
     }
@@ -184,7 +205,7 @@ struct ExecutiveDashboardView: View {
         var chunks: [DashboardLayoutChunk] = []
         var currentCards: [String] = []
         var gridIndex = 0
-        for blockId in orderedBlockIds {
+        for blockId in AuditPresentation.visible(orderedBlockIds, hidden: hidden) {
             if Self.fullWidthBlockIds.contains(blockId) {
                 if !currentCards.isEmpty {
                     chunks.append(.cardGrid(index: gridIndex, cardIds: currentCards))
@@ -264,7 +285,7 @@ struct ExecutiveDashboardView: View {
 
     private var blockCount: Int { filteredRepos.filter { $0.releaseGate == "BLOCK" }.count }
     private var warnCount: Int { filteredRepos.filter { $0.releaseGate == "WARN" }.count }
-    private var passCount: Int { filteredRepos.filter { $0.releaseGate != "BLOCK" && $0.releaseGate != "WARN" }.count }
+    private var passCount: Int { filteredRepos.filter { $0.releaseGate == "PASS" }.count }
 
     private var selectedRepoIdOrNil: String? {
         selectedRepoFilter == "__ALL__" ? nil : selectedRepoFilter
@@ -315,6 +336,7 @@ struct ExecutiveDashboardView: View {
     @ViewBuilder
     private func dashboardCard(for id: String) -> some View {
         switch id {
+        case "flow", "engines": evidenceCard(id)
         case "priority_donut":
             priorityDonutCard
         case "recent_activity":
@@ -334,8 +356,7 @@ struct ExecutiveDashboardView: View {
 
     private var twoColumnGrid: [GridItem] {
         [
-            GridItem(.flexible(minimum: 340), spacing: 14, alignment: .top),
-            GridItem(.flexible(minimum: 340), spacing: 14, alignment: .top),
+            GridItem(.adaptive(minimum: 430), spacing: 14, alignment: .top),
         ]
     }
 
@@ -397,6 +418,19 @@ struct ExecutiveDashboardView: View {
 
             Spacer(minLength: 6)
 
+            Menu {
+                ForEach(Self.defaultBlockOrder.filter { cardNames[$0] != nil }, id: \.self) { key in
+                    Toggle(cardNames[key] ?? key, isOn: Binding(get: {
+                        AuditPresentation.visible([key], hidden: hidden).contains(key)
+                    }, set: { show in
+                        var ids = Set(hidden.split(separator: ",").map(String.init))
+                        if show { ids.remove(key) } else { ids.insert(key) }
+                        hidden = ids.sorted().joined(separator: ",")
+                    }))
+                }
+            } label: {
+                Label(t("表示","Cards"), systemImage: "slider.horizontal.3")
+            }.fixedSize()
             if isLayoutCustomized {
                 Button {
                     resetLayout()
@@ -507,33 +541,7 @@ struct ExecutiveDashboardView: View {
                 icon: "gauge.with.dots.needle.33percent",
                 badge: nil
             ) {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 2),
-                    spacing: 10
-                ) {
-                    execKpiCard(
-                        title: t("対象リポジトリ", "Repositories"),
-                        value: "\(filteredRepos.count)",
-                        detail: "🔴 \(blockCount) · 🟡 \(warnCount) · 🟢 \(passCount)",
-                        icon: "folder.fill",
-                        accent: SemanticColors.role("infoText"),
-                        highlight: false
-                    ) {
-                        actions.onOpenAuditList()
-                    }
-
-                    execKpiCard(
-                        title: t("修正依頼・失効", "Remediation"),
-                        value: "\(scopedRequestedCount)",
-                        detail: t("3日超過 \(scopedOverdueCount) · 未失効 \(scopedPendingRevocationsCount)",
-                                  "\(scopedOverdueCount) overdue · \(scopedPendingRevocationsCount) keys"),
-                        icon: "paperplane.fill",
-                        accent: scopedOverdueCount > 0 || scopedPendingRevocationsCount > 0 ? .orange : SemanticColors.role("infoText"),
-                        highlight: scopedPendingRevocationsCount > 0
-                    ) {
-                        actions.onOpenRemediationTracker()
-                    }
-                }
+                statusStrip
             }
         case "priority_kpis":
             kpiGroupContainer(
@@ -542,6 +550,12 @@ struct ExecutiveDashboardView: View {
                 icon: "exclamationmark.shield.fill",
                 badge: t("計 \(totalFindings) 件", "\(totalFindings) total")
             ) {
+                Picker(t("比較","Compare"), selection: $comparison) {
+                    Text(t("前回","Previous")).tag(0)
+                    Text(t("前日","Day")).tag(1)
+                    Text(t("前週","Week")).tag(7)
+                    Text(t("前月","Month")).tag(30)
+                }.pickerStyle(.segmented).frame(maxWidth: 350)
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
                     spacing: 10
@@ -549,7 +563,7 @@ struct ExecutiveDashboardView: View {
                     execKpiCard(
                         title: t("P0 緊急対応", "P0 Critical"),
                         value: "\(p0Total)",
-                        detail: t("シークレット / マルウェア", "Secrets / Malware"),
+                        detail: delta(0),
                         icon: "flame.fill",
                         accent: p0Total > 0 ? Color(red: 0.92, green: 0.24, blue: 0.28) : .secondary,
                         highlight: p0Total > 0
@@ -560,7 +574,7 @@ struct ExecutiveDashboardView: View {
                     execKpiCard(
                         title: t("P1 最優先", "P1 High"),
                         value: "\(p1Total)",
-                        detail: t("KEV / RCE / 認証バイパス", "KEV / RCE / Auth Bypass"),
+                        detail: delta(1),
                         icon: "exclamationmark.triangle.fill",
                         accent: p1Total > 0 ? .orange : .secondary,
                         highlight: p1Total > 0
@@ -571,7 +585,7 @@ struct ExecutiveDashboardView: View {
                     execKpiCard(
                         title: t("P2 計画対応", "P2 Planned"),
                         value: "\(p2Total)",
-                        detail: t("CI/CD / IaC / 品質", "CI/CD / IaC / Quality"),
+                        detail: delta(2),
                         icon: "wrench.and.screwdriver.fill",
                         accent: p2Total > 0 ? .yellow : .secondary,
                         highlight: false
@@ -582,7 +596,7 @@ struct ExecutiveDashboardView: View {
                     execKpiCard(
                         title: t("P3 低優先", "P3 Low"),
                         value: "\(p3Total)",
-                        detail: t("開発ツール / テスト候補等", "Dev Tools / Test Candidates"),
+                        detail: delta(3),
                         icon: "info.circle.fill",
                         accent: p3Total > 0 ? SemanticColors.role("infoText") : .secondary,
                         highlight: false
@@ -804,7 +818,7 @@ struct ExecutiveDashboardView: View {
         let events = Array(filteredRecentUpdates.prefix(5))
         return cardContainer(
             cardId: "recent_activity",
-            title: t("直近のコミット監視 & 解消ログ", "Recent Commit Activity"),
+            title: t("直近のコミット監視 & 再監査ログ", "Recent Commit Activity"),
             subtitle: snapshot.monitorSummary.isEmpty ? t("新着コミットの自動再監査結果", "Automatic re-audit on new commits") : snapshot.monitorSummary,
             badgeText: t("\(recentUpdatesTotalCount) 件", "\(recentUpdatesTotalCount) events"),
             actionTitle: t("詳細ログ", "Full Log")
@@ -874,7 +888,7 @@ struct ExecutiveDashboardView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text(t("✓ \(ev.resolvedCount)件解消", "✓ \(ev.resolvedCount) fixed"))
+                                        Text(t("✓ \(ev.resolvedCount)件再検出なし", "✓ \(ev.resolvedCount) not detected"))
                                             .uiFont(.caption2.bold().monospacedDigit())
                                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                                             .uiFont(.system(size: 8, weight: .bold))
@@ -895,7 +909,7 @@ struct ExecutiveDashboardView: View {
                                     .foregroundStyle(SemanticColors.role("successText"))
                                 }
                                 .buttonStyle(.plain)
-                                .help(t("クリックして解消された対象を表示", "Click to view resolved findings"))
+                                .help(t("クリックして再検出されなかった対象を表示", "Click to view resolved findings"))
                                 .onHover { hovering in
                                     hovering ? NSCursor.pointingHand.push() : NSCursor.pop()
                                 }
@@ -909,7 +923,7 @@ struct ExecutiveDashboardView: View {
                         if isExpanded && ev.resolvedCount > 0 {
                             VStack(alignment: .leading, spacing: 5) {
                                 if ev.resolvedFindings.isEmpty {
-                                    Text(t("このコミットで解消された詳細項目は記録されていません。", "No detailed resolved items recorded for this commit."))
+                                    Text(t("このコミットで再検出されなかった詳細項目は記録されていません。", "No detailed resolved items recorded for this commit."))
                                         .uiFont(.caption2)
                                         .foregroundStyle(.secondary)
                                 } else {
@@ -1073,43 +1087,8 @@ struct ExecutiveDashboardView: View {
 
     // MARK: - Row 3 Right: 6-Domain Coverage & Gate Progress
 
-    private struct DomainCoverageMetric: Identifiable {
-        let id: String
-        let label: String
-        let cleanCount: Int
-        let issueCount: Int
-        let unscannedCount: Int
-        var total: Int { max(1, cleanCount + issueCount + unscannedCount) }
-        var coveredRatio: Double { Double(cleanCount + issueCount) / Double(total) }
-    }
-
     private var coverageAndGateCard: some View {
-        let domains: [(key: String, label: String)] = [
-            ("Sec:", t("Secrets (秘密鍵)", "Secrets")),
-            ("SCA:", t("SCA (依存脆弱性)", "SCA (Deps)")),
-            ("SAST:", t("SAST (静的解析)", "SAST (Code)")),
-            ("CI:", t("CI/CD (Actions)", "CI/CD")),
-            ("IaC:", t("IaC (構成・Docker)", "IaC")),
-            ("GH:", t("GitHub 設定", "Repo Posture")),
-        ]
-        let metrics: [DomainCoverageMetric] = domains.map { dom in
-            var clean = 0, issues = 0, unscanned = 0
-            for r in filteredRepos {
-                let comp = r.coverageCompact
-                if comp.contains("\(dom.key)✅") { clean += 1 }
-                else if comp.contains("\(dom.key)⚠️") { issues += 1 }
-                else if comp.contains("\(dom.key)⬜") { unscanned += 1 }
-            }
-            return DomainCoverageMetric(id: dom.key, label: dom.label, cleanCount: clean, issueCount: issues, unscannedCount: unscanned)
-        }
-
-        let gateRepos: (String) -> [ExecRepoSummary] = { gate in
-            filteredRepos.filter {
-                if gate == "PASS" { return $0.releaseGate != "BLOCK" && $0.releaseGate != "WARN" }
-                return $0.releaseGate == gate
-            }.sorted { $0.riskScore > $1.riskScore }
-        }
-
+        let domains = ["secrets","sca","sast","cicd","iac","posture"]
         return cardContainer(
             cardId: "coverage_gate",
             title: t("6領域スキャンカバレッジ & リリースゲート", "6-Domain Coverage & Release Gates"),
@@ -1119,95 +1098,16 @@ struct ExecutiveDashboardView: View {
         ) {
             actions.onSwitchToClassic(nil)
         } content: {
-            VStack(alignment: .leading, spacing: 9) {
-                // Clickable Gate Breakdown Pills
-                HStack(spacing: 8) {
-                    gatePillButton(gate: "BLOCK", icon: "🔴", label: t("BLOCK (P0残存)", "BLOCK"), count: blockCount, color: Color(red: 0.92, green: 0.24, blue: 0.28))
-                    gatePillButton(gate: "WARN", icon: "🟡", label: t("WARN (P1残存)", "WARN"), count: warnCount, color: .orange)
-                    gatePillButton(gate: "PASS", icon: "🟢", label: t("PASS (安全)", "PASS"), count: passCount, color: SemanticColors.role("successText"))
-                    Spacer()
-                }
-
-                if let activeGate = selectedGateDetail {
-                    let matched = gateRepos(activeGate)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(t("\(activeGate) 該当リポジトリ (\(matched.count)件) — クリックで開く", "\(activeGate) Repositories (\(matched.count)) — click to open"))
-                                .uiFont(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button(t("閉じる", "Hide")) { selectedGateDetail = nil }
-                                .buttonStyle(.link)
-                                .uiFont(.caption2)
-                        }
-                        if matched.isEmpty {
-                            Text(t("該当なし", "None"))
-                                .uiFont(.caption2)
-                                .foregroundStyle(.tertiary)
-                        } else {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(matched) { r in
-                                        let short = r.name.components(separatedBy: "/").last ?? r.name
-                                        Button {
-                                            actions.onOpenRepo(r.id)
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                Text(short)
-                                                    .uiFont(.caption2.weight(.medium))
-                                                Text("Risk \(r.riskScore)")
-                                                    .uiFont(.system(size: 10, weight: .bold).monospacedDigit())
-                                                    .foregroundStyle(riskColor(r.riskScore))
-                                            }
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(Color.secondary.opacity(0.12), in: Capsule())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .onHover { h in h ? NSCursor.pointingHand.push() : NSCursor.pop() }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(8)
-                    .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                }
-
-                ForEach(metrics) { m in
-                    let pct = Int((m.coveredRatio * 100.0).rounded())
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(m.label)
-                                .uiFont(.caption.weight(.medium))
-                            Spacer()
-                            Text("✅\(m.cleanCount)  ⚠️\(m.issueCount)  ⬜\(m.unscannedCount)")
-                                .uiFont(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Text("\(pct)%")
-                                .uiFont(.caption2.bold().monospacedDigit())
-                                .frame(width: 34, alignment: .trailing)
-                        }
-                        GeometryReader { geo in
-                            let w = max(1, geo.size.width)
-                            let cleanW = w * CGFloat(m.cleanCount) / CGFloat(m.total)
-                            let issueW = w * CGFloat(m.issueCount) / CGFloat(m.total)
-                            HStack(spacing: 1) {
-                                if cleanW > 0 {
-                                    Rectangle().fill(SemanticColors.role("successText").opacity(0.85)).frame(width: cleanW)
-                                }
-                                if issueW > 0 {
-                                    Rectangle().fill(Color.orange.opacity(0.85)).frame(width: issueW)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .frame(height: 6)
-                            .background(Color.secondary.opacity(0.18))
-                            .clipShape(Capsule())
-                        }
-                        .frame(height: 6)
-                    }
-                }
+            HStack(spacing: 3) {
+                gatePillButton(gate:"BLOCK", icon:"xmark.octagon", label:"BLOCK", count:blockCount, color:.red)
+                gatePillButton(gate:"WARN", icon:"exclamationmark.triangle", label:"WARN", count:warnCount, color:.orange)
+                gatePillButton(gate:"PASS", icon:"checkmark", label:t("基準内","PASS"), count:passCount, color:.green)
+                gatePillButton(gate:"UNKNOWN", icon:"questionmark.circle", label:t("保留","Unknown"), count:filteredRepos.count-blockCount-warnCount-passCount, color:.secondary)
+            }
+            if let gate = selectedGateDetail {
+                repoLinks(filteredRepos.filter { $0.releaseGate == gate })
+            } else {
+                executionGrid(domains)
             }
         }
     }
@@ -1220,7 +1120,7 @@ struct ExecutiveDashboardView: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(icon).uiFont(.caption2)
+                Image(systemName: icon).foregroundStyle(color).uiFont(.caption2)
                 Text(label).uiFont(.caption2.weight(.semibold))
                 Text("\(count)")
                     .uiFont(.caption2.bold().monospacedDigit())
@@ -1245,7 +1145,7 @@ struct ExecutiveDashboardView: View {
     private var trendChartCard: some View {
         let now = Date()
         let windowStart = now.addingTimeInterval(-selectedRangeDays * 86400)
-        let sortedHist = snapshot.history.sorted { $0.date < $1.date }
+        let sortedHist = snapshot.history.filter { $0.totals.count == 4 }.sorted { $0.date < $1.date }
         var pts = sortedHist.filter { $0.date >= windowStart }
         if let prior = sortedHist.last(where: { $0.date < windowStart }) {
             pts.insert(
@@ -1394,7 +1294,7 @@ struct ExecutiveDashboardView: View {
                         color: scopedOverdueCount > 0 ? .orange : .secondary
                     )
                     miniStatTile(
-                        label: t("修正確認済", "Verified Fixed"),
+                        label: t("再検出なし", "Not detected"),
                         value: "\(scopedResolvedCount)",
                         color: SemanticColors.role("successText")
                     )
@@ -1408,8 +1308,8 @@ struct ExecutiveDashboardView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t("シークレット失効確認", "Secret Revocation Tracker"))
                             .uiFont(.caption.weight(.semibold))
-                        Text(t("未確認: \(scopedPendingRevocationsCount) 件 · 失効確認済: \(scopedConfirmedRevocationsCount) 件",
-                               "Pending: \(scopedPendingRevocationsCount) · Confirmed: \(scopedConfirmedRevocationsCount)"))
+                        Text(t("有効報告 \(activeKeys) · 未確認 \(max(0, scopedPendingRevocationsCount-activeKeys)) · 失効確認済: \(scopedConfirmedRevocationsCount) 件",
+                               "Active \(activeKeys) · Pending \(max(0, scopedPendingRevocationsCount-activeKeys)) · Confirmed: \(scopedConfirmedRevocationsCount)"))
                             .uiFont(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -1492,7 +1392,11 @@ struct ExecutiveDashboardView: View {
                     .buttonStyle(.link)
                     .uiFont(.caption)
             }
-            content()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) { content() }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.scrollBounceBehavior(.basedOnSize)
+             .frame(height: activityRowHeight * 5 + 62)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1663,5 +1567,130 @@ private final class DragSessionCleanupToken: NSObject {
     static func attach(to provider: NSItemProvider, onEnd: @escaping @MainActor @Sendable () -> Void) {
         let token = DragSessionCleanupToken(onEnd: onEnd)
         objc_setAssociatedObject(provider, &assocKey, token, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+}
+
+private extension ExecutiveDashboardView {
+    var activeKeys: Int { filteredRepos.reduce(0) { $0 + $1.activeKeys } }
+
+    var scopedHistory: [ExecHistoryPoint] {
+        snapshot.history.filter { !isSingleRepoSelected || $0.repo == filteredRepos.first?.name }
+    }
+
+    func delta(_ tier: Int) -> String {
+        let samples = scopedHistory.map { ($0.date, isSingleRepoSelected ? $0.tiers : $0.totals) }
+        guard let base = AuditPresentation.baseline(samples, comparison: comparison, now: Date()) else {
+            return t("比較履歴なし","No baseline")
+        }
+        let value = [p0Total,p1Total,p2Total,p3Total][tier] - base[tier]
+        return String(format:"%+d",value) + "  ·  " + t("比較元 ","Base ") + String(base[tier])
+    }
+
+    var statusStrip: some View {
+        let labels = ["fresh":t("最新を監査済","Current"), "pending":t("未監査・不明","Pending / unknown"), "partial":t("検査不足","Incomplete"),
+                      "failed":t("監査失敗","Failed"), "running":t("再監査中","Running")]
+        return VStack(alignment:.leading, spacing:8) {
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:150))]) {
+                ForEach(["fresh","pending","partial","failed","running"], id:\.self) { key in
+                    Button {
+                        statusFilter = statusFilter == key ? "" : key
+                    } label: {
+                        HStack {
+                            Image(systemName: ["fresh":"checkmark.circle","pending":"clock","partial":"circle.lefthalf.filled","failed":"exclamationmark.triangle","running":"arrow.triangle.2.circlepath"][key] ?? "circle")
+                            Text(labels[key] ?? key)
+                            Spacer()
+                            Text(String(filteredRepos.filter { $0.freshness == key }.count)).bold()
+                        }.padding(6)
+                    }.buttonStyle(.bordered).tint(statusFilter == key ? Color.accentColor : Color.secondary)
+                }
+            }
+            ViewThatFits(in:.horizontal) {
+                HStack { taskLinks }.fixedSize()
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:140))]) { taskLinks }
+            }
+            if !statusFilter.isEmpty {
+                ScrollView {
+                    repoLinks(filteredRepos.filter { $0.freshness == statusFilter })
+                }.frame(maxHeight:145)
+            }
+        }
+    }
+
+    @ViewBuilder var taskLinks: some View {
+        Label(t("今日の対応","Today"),systemImage:"checklist").bold()
+        Button("P0 · \(p0Total)") { actions.onOpenTier("P0",selectedRepoIdOrNil,"P0") }
+        Button("P1 · \(p1Total)") { actions.onOpenTier("P1",selectedRepoIdOrNil,"P1") }
+        Button(t("失効確認 ","Check keys ") + String(scopedPendingRevocationsCount)) { actions.onSwitchToClassic("monitor") }
+        Button(t("依頼から3日以上 ","Requests 3d+ ") + String(scopedOverdueCount)) { actions.onOpenRemediationTracker() }
+    }
+
+    func repoLinks(_ repos: [ExecRepoSummary]) -> some View {
+        VStack(alignment:.leading) {
+            if repos.isEmpty { Text(t("該当なし","None")).foregroundStyle(.secondary) }
+            ForEach(repos) { r in
+                Button(r.name) { actions.onOpenRepo(r.id) }.buttonStyle(.link)
+                Text(t("監査 ","Audit ") + (r.sha.isEmpty ? "—" : String(r.sha.prefix(10))) +
+                     " · HEAD " + (r.head.isEmpty ? "—" : String(r.head.prefix(10))) + " · " + (r.analyzedAt ?? "—"))
+                    .uiFont(.caption.monospaced()).textSelection(.enabled)
+                if !r.note.isEmpty { Text(r.note).foregroundStyle(.orange) }
+            }
+        }
+    }
+
+    func executionGrid(_ domains: [String]) -> some View {
+        Grid(alignment:.trailing, horizontalSpacing:10, verticalSpacing:9) {
+            GridRow {
+                Text(t("実行状況","Runs"))
+                ForEach(english ? ["Done","Partial","Failed","None","N/A"] : ["完了","部分","失敗","未検査","対象外"], id:\.self) { Text($0) }
+            }.foregroundStyle(.secondary)
+            ForEach(domains,id:\.self) { key in
+                let values = filteredRepos.map { $0.execution[key] ?? "" }
+                let done = values.filter { $0 == "complete" }.count
+                let partial = values.filter { $0 == "partial" }.count
+                let failed = values.filter { ["timeout","failed","error","tool_error","timed_out"].contains($0) }.count
+                let na = values.filter { ["no_files","not_applicable","no_workflows"].contains($0) }.count
+                GridRow {
+                    Text(key == "posture" ? "GitHub" : key.uppercased()).bold()
+                    Text(String(done))
+                    Text(String(partial)).foregroundStyle(partial > 0 ? Color.orange : Color.secondary)
+                    Text(String(failed)).foregroundStyle(failed > 0 ? Color.red : Color.secondary)
+                    Text(String(values.count-done-partial-failed-na))
+                    Text(String(na))
+                }
+            }
+        }.uiFont(.caption.monospacedDigit()).frame(maxWidth:.infinity)
+    }
+
+    func evidenceCard(_ key: String) -> some View {
+        let flow = key == "flow"
+        let rows = scopedHistory.sorted { $0.date < $1.date }.suffix(12)
+        return cardContainer(cardId:key, title:cardNames[key] ?? key,
+            subtitle:flow ? t("直近12回 · 再検出は新規の内数、— は履歴不足","Last 12 · repeats included in new where comparable, — unavailable") :
+                t("保存済み結果の実行状態","Execution in saved reports"),
+            badgeText:String(filteredRepos.count), actionTitle:t("詳細","Details"),
+            action:{ actions.onSwitchToClassic(flow ? "monitor" : nil) }) {
+            if flow {
+                if rows.isEmpty { Text(t("履歴なし","No history")) }
+                else {
+                    Chart(rows) { row in
+                        BarMark(x:.value("Time",row.date),y:.value("Count",row.newCount))
+                            .foregroundStyle(.orange)
+                        BarMark(x:.value("Time",row.date),y:.value("Count",-row.resolvedCount))
+                            .foregroundStyle(.blue)
+                    }.frame(height:120)
+                    Text(t("橙 ＋新規 ／ 青 −再検出なし ／ ↻ 再発候補","Orange +new / blue −absent / ↻ seen again")).uiFont(.caption)
+                    ForEach(rows.reversed()) { row in
+                        HStack {
+                            Text(row.date,style:.date)
+                            Text(row.repo).lineLimit(1)
+                            Spacer()
+                            Text("+\(row.newCount)  −\(row.resolvedCount)  ↻ \(row.recurring.map(String.init) ?? "—")")
+                        }.uiFont(.caption.monospacedDigit())
+                    }
+                }
+            } else {
+                executionGrid(["gitleaks","semgrep","trivy","ruff","checkov","trufflehog"])
+            }
+        }
     }
 }
