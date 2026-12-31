@@ -23,6 +23,7 @@ struct SecurityNewsView: View {
     @State private var filter = 0
     @State private var query = ""
     @State private var expanded: String?
+    @State private var relatedID: String?
     @State private var sources = false
     @State private var error = ""
     @State private var busy = false
@@ -119,7 +120,10 @@ struct SecurityNewsView: View {
                 ContentUnavailableView(t("該当する記事はありません","No articles"),systemImage:"newspaper")
             } else {
                 List(rows) { item in
-                    article(item).padding(.vertical,6)
+                    HStack(alignment: .top, spacing: 10) {
+                        article(item)
+                        if !item.matches.isEmpty { relatedButton(item) }
+                    }.padding(.vertical,6)
                 }.listStyle(.inset)
             }
         }
@@ -130,6 +134,55 @@ struct SecurityNewsView: View {
                 do { try await Task.sleep(for:.seconds(snapshot?.updating == true ? 3 : 60)) }
                 catch { return }
             }
+        }
+    }
+
+    private func relatedButton(_ item: NewsSnapshot.Entry) -> some View {
+        let label = t("関連候補 ", "Related ") + String(item.matches.count)
+        return Button {
+            relatedID = item.id
+        } label: {
+            HStack(spacing: 4) {
+                Text(label)
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(.orange.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(t("リポジトリと一致理由を表示", "Show repositories and matching terms"))
+        .popover(isPresented: Binding(
+            get: { relatedID == item.id },
+            set: { if !$0 && relatedID == item.id { relatedID = nil } }
+        )) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(label).uiFont(.headline)
+                Text(verbatim: item.title).lineLimit(2)
+                Text(t("名称・CVEの一致候補です。影響は未確認です。",
+                       "Name or CVE matches only. Impact is unverified."))
+                    .uiFont(.caption).foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(item.matches.indices, id: \.self) { index in
+                            let parts = item.matches[index].components(separatedBy: " · ")
+                            Divider()
+                            Text(verbatim: parts[0]).bold()
+                            if parts.count > 1 {
+                                Text(verbatim: t("一致した語句・CVE　", "Matched terms or CVEs: ") +
+                                     parts.dropFirst().joined(separator: " · "))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                }
+                .frame(height: min(320, CGFloat(item.matches.count) * 72))
+            }
+            .uiFont(.body)
+            .padding(16).frame(width: 420)
         }
     }
 
@@ -162,7 +215,6 @@ struct SecurityNewsView: View {
                     Text(verbatim:item.source).bold()
                     Text(item.official ? t("勧告・公式","Advisory / official") : t("参考情報","Reference"))
                     if item.done { Image(systemName:"checkmark.circle").foregroundStyle(.green) }
-                    if !item.matches.isEmpty { Text(t("関連候補 ","Related ") + String(item.matches.count)).foregroundStyle(.orange) }
                     Spacer()
                     Text(item.date)
                 }.uiFont(.caption).foregroundStyle(.secondary)
