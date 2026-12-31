@@ -2228,7 +2228,7 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             return
         if self.path.startswith("/api/monitor/status"):
             _SYNC_DAEMON.enrich_revocation_history()
-            self._send_json(200, _SYNC_DAEMON.status_dict())
+            self._send_json(200, dict(_SYNC_DAEMON.status_dict(), advisory_generation=getattr(getattr(self.server, "news", None), "generation", 0)))
             return
         if self.path.startswith("/api/sync/status"):
             parsed_url = urllib.parse.urlparse(self.path)
@@ -2713,6 +2713,8 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if self.path.startswith("/api/monitor/check"):
+            if hasattr(self.server, "news"):
+                self.server.news.start(True)
             self._send_json(200, _SYNC_DAEMON.trigger_check_async())
             return
 
@@ -2803,6 +2805,8 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if self.path.startswith("/api/sync"):
+            if hasattr(self.server, "news"):
+                self.server.news.start(True)
             try:
                 body = json.loads(body_raw) if body_raw else {}
                 req_lang = str(body.get("lang") or "").strip().lower()
@@ -3420,7 +3424,7 @@ def main() -> None:
     httpd = ThreadingHTTPServer(("127.0.0.1", port), RepoAUDTRequestHandler)
     print(f"RepoAUDT Mac server listening on http://127.0.0.1:{port}", flush=True)
     from security_news import Inbox
-    httpd.news = Inbox(_data_dir_path())
+    httpd.news = Inbox(_data_dir_path(), enabled=True)
     threading.Thread(target=httpd.news.schedule, daemon=True).start()
     httpd.serve_forever()
 

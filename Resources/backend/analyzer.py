@@ -1447,6 +1447,8 @@ def analyze_checkout(
     if revision["kind"] == "github_commit" and meta["commit_hash"] != revision["commit_sha"]:
         raise ValueError("Audit worktree is not at the verified commit")
     deps = detect_tech_stack_and_deps(repo_dir)
+    from advisory_review import lock_packages
+    deps["packages"] = lock_packages(repo_dir)
     components = discover_repo_components(repo_dir, repo)
 
     # Run OSV.dev MCP & PHP/Node.js/Polyglot Security Skill Audit

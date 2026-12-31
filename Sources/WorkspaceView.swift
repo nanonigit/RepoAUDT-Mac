@@ -289,6 +289,7 @@ struct MainContentView: View {
     @State private var detailedAuditRepositoryID: String?
     @State private var repoAuditReturnToDashboard = false
     @AppStorage("dashboardCollapsedSections") private var dashboardCollapsedSectionsRaw = ""
+    @State private var advisoryGeneration = 0
     @State private var monitorChecking = false
     @State private var monitorReauditing = false
     private var monitorProgressLabel: String {
@@ -7009,6 +7010,11 @@ struct MainContentView: View {
             monitorIntervalSec = interval
         }
         observedHeads = json["observed_heads"] as? [String: String] ?? [:]
+        if let generation = json["advisory_generation"] as? Int, generation != advisoryGeneration {
+            advisoryGeneration = generation
+            coordinator.send("refresh")
+            Task { await refreshAspmPortfolio() }
+        }
         monitorChecking = json["checking"] as? Bool ?? false
         monitorReauditing = (json["reaudit_total"] as? Int ?? 0) > 0
         monitorCheckCurrent = json[monitorReauditing ? "reaudit_current" : "check_progress_current"] as? Int ?? 0

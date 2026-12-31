@@ -121,10 +121,11 @@ class RuntimePatchTests(unittest.TestCase):
             with patch.object(runtime, "fetch", return_value=(NGINX, "checked-now")):
                 findings, result = runtime.scan_runtime_patches(root, lambda _: "root")
         self.assertEqual(result["pins"]["nginx"]["1.30.6"]["status"], "checked")
-        self.assertIn("ARG default 1.30.6", findings[0]["desc_en"])
-        self.assertEqual(findings[1]["file"], "Dockerfile:2")
-        self.assertIn("build-time overrides", findings[1]["desc_en"])
-        self.assertEqual(findings[1]["runtime_patch"]["arg_lines"], [1])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["runtime_patch"]["version"], "1.30.6")
+        self.assertEqual(findings[0]["file"], "Dockerfile:2")
+        self.assertIn("build-time overrides", findings[0]["desc_en"])
+        self.assertEqual(findings[0]["runtime_patch"]["arg_lines"], [1])
 
     def test_node_uses_own_major_and_skips_future_releases(self):
         item = runtime.node_matches(NODE, SCHEDULE, (24, 21, 0), "2026-11-19")[0]
@@ -155,7 +156,7 @@ class RuntimePatchTests(unittest.TestCase):
                 issues, scope = runtime.scan_runtime_patches(root, str)
         self.assertEqual(scope["feeds"]["nginx"]["status"], "unavailable")
         self.assertEqual(scope["feeds"]["image"]["status"], "vendor_unmapped")
-        self.assertEqual([i["scanner"] for i in issues], ["runtime-inventory"])
+        self.assertEqual(issues, [])
 
     def test_php_fixed_version_and_lexical_symbol_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -168,7 +169,8 @@ class RuntimePatchTests(unittest.TestCase):
                 runtime, "fetch", side_effect=[(PHP, "now"), ("<td>8.1</td>", "now")]
             ):
                 issues, scope = runtime.scan_runtime_patches(root, str)
-        patch_record = issues[1]["runtime_patch"]
+        self.assertEqual(len(issues), 1)
+        patch_record = issues[0]["runtime_patch"]
         self.assertEqual(patch_record["fixed_versions"], ["8.4.28"])
         self.assertEqual(
             patch_record["possible_usage"],
@@ -176,4 +178,4 @@ class RuntimePatchTests(unittest.TestCase):
         )
         self.assertEqual(scope["pins"]["php"]["8.4.20"]["status"], "checked")
         self.assertEqual(runtime.php_matches(PHP, (8, 4, 28)), [])
-        self.assertNotIn("fix_cmd", issues[1])
+        self.assertNotIn("fix_cmd", issues[0])

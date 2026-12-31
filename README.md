@@ -152,3 +152,7 @@ The app server checks public feeds about hourly while running, independently of 
 Single-CVE items are grouped. Saved product names and CVEs provide review leads. New covers 24 hours by publication time (midnight UTC for dates alone). Patches includes Ubuntu and Debian notices and patched GitHub versions. Handling an article never resolves findings. Optional Japanese summaries send only public titles, excerpts, source names, CVEs and fix details to a configured API or local model.
 
 The standard dashboard combines operations and priority totals. Select a P0–P3 card to open the corresponding findings.
+
+### Advisory checks without a commit
+While running, the app rechecks hourly and in the background on Check now and Analyze All. New scan data may take a minute plus processing time. The original audit timestamp remains unchanged.
+Local Git objects for the audited SHA can supply package-lock.json (v2/v3) and composer.lock pins. Saved SCA evidence and supported vendor runtime feeds also contribute. GitHub reviewed advisories (100 recently updated, critical feed, first six related CVEs, up to 1,500 retained) require matching ecosystem, package and supported numeric three-part version comparisons. News alone cannot set priority. New findings are grouped into a Mac notification subject to preferences. Coverage is limited. Verify deployment and applicability independently.

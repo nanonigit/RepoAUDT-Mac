@@ -13,6 +13,7 @@ from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree as ET
 
 import analyzer
+import advisory_review as review
 import threat_feed as feeds
 
 SOURCES = {
@@ -34,7 +35,7 @@ HOUR = 3600
 
 def fetch(url):
     # Only fixed public URLs, system trust store, no redirects or user curl config.
-    if url not in SOURCES.values():
+    if url not in SOURCES.values() and url != review.RECENT and not (url.startswith(review.CVE_URL) and CVE.fullmatch(url[len(review.CVE_URL):])):
         raise ValueError("Unknown source")
     data = subprocess.run(
         ["/usr/bin/curl", "-q", "--proto", "=https", "-fsS", "--max-time", "16",
@@ -137,13 +138,15 @@ def inventory(diagrams):
         if d.get("is_root") or not d.get("repo"):
             continue
         report = d.get("coderabbit") or {}
-        packages = (d.get("deps") or {}).get("packages") or []
+        packages = review.packages(d)
         names = {str(p.get("name", "")).lower() for p in packages if isinstance(p, dict)}
         names.discard("")
         runtime = report.get("runtime_patch_scan")
         components = runtime.get("evidence") or [] if isinstance(runtime, dict) else []
         names.update(str(c.get("product") or c.get("component") or "").lower()
                      for c in components if isinstance(c, dict))
+        if "node" in names:
+            names.add("node.js")
         names.discard("")
         known = set()
         for item in (report.get("action_items") or []) + (report.get("findings") or []):
@@ -195,7 +198,11 @@ def summarize(item):
 
 
 class Inbox:
-    def __init__(self, folder):
+    def __init__(self, folder, enabled=False):
+        self.enabled = enabled
+        self.generation = 0
+        self.review_lock = threading.Lock()
+        self.last_state = None
         self.path = folder / "security_news.json"
         self.lock = threading.RLock()
         self.updating = False
@@ -231,9 +238,59 @@ class Inbox:
                         slot["last"] = now
                 self.state["checked"] = now
                 analyzer._write_json_atomic(self.path, self.state)
+            if self.enabled:
+                self.recheck(fetcher)
         finally:
             with self.lock:
                 self.updating = False
+
+    def recheck(self, fetcher=None):
+        with self.review_lock:
+            self._review(fetcher)
+
+    def _review(self, fetcher):
+        try:
+            review.backfill()
+            stamp = analyzer.STATE_FILE.stat().st_mtime_ns if analyzer.STATE_FILE.exists() else 0
+            with self.lock:
+                slots = self.state["feeds"]
+                cache = dict(self.state.get("reviewed", {}))
+            kev = {c for r in slots.get("CISA KEV", {}).get("items", []) for c in r["cves"]}
+            errors = 0
+            if fetcher:
+                rows = [r for slot in slots.values() for r in slot.get("items", [])]
+                candidates = correlate(rows, analyzer.load_saved_analyses()["diagrams"], {}, time.time())
+                ids = list(dict.fromkeys(c for r in candidates if r["matches"] for c in r["cves"]))
+                urls = [review.RECENT, SOURCES["GitHub Critical"]] + [review.CVE_URL+c for c in ids[:6]]
+                for url in urls:
+                    try:
+                        entries = json.loads(fetcher(url))
+                        if not isinstance(entries, list):
+                            raise ValueError()
+                        for entry in entries:
+                            if isinstance(entry, dict) and entry.get("ghsa_id"):
+                                cache[entry["ghsa_id"]] = entry
+                    except (ValueError, TypeError, OSError, subprocess.SubprocessError):
+                        errors += 1
+                cache = dict(sorted(cache.items(), key=lambda pair: str(pair[1].get("updated_at")), reverse=True)[:1500])
+            sent = dict(self.state.get("notified", {}))
+            def announce(items):
+                now = int(time.time())
+                fresh = [i for i in items if i["fingerprint"] not in sent]
+                if fresh:
+                    review.notify(fresh)
+                    sent.update({i["fingerprint"]: now for i in fresh})
+            count = review.apply(list(cache.values()), kev, announce)
+            with self.lock:
+                self.state["notified"] = dict(list(sent.items())[-10000:])
+                self.state["reviewed"] = cache
+                self.state["review_status"] = dict(checked=int(time.time()), added=max(count, 0), errors=errors)
+                analyzer._write_json_atomic(self.path, self.state)
+                self.last_state = stamp
+                if count:
+                    self.generation += 1
+        except Exception as exc:
+            print("Advisory refresh:", type(exc).__name__, flush=True)
 
     def start(self, force=False):
         with self.lock:
@@ -244,7 +301,13 @@ class Inbox:
 
     def schedule(self):
         while True:
-            self.start()
+            self.start(force=self.enabled and "reviewed" not in self.state)
+            if self.enabled and not self.updating:
+                try:
+                    if analyzer.STATE_FILE.stat().st_mtime_ns != self.last_state:
+                        self.recheck()
+                except FileNotFoundError:
+                    pass
             time.sleep(60)
 
     def snapshot(self, diagrams):

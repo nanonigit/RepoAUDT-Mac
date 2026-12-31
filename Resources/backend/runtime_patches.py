@@ -755,6 +755,10 @@ def inventory_finding(scan):
 
 def scan_runtime_patches(root, match_component):
     evidence, limited = repository_evidence(root)
+    return review_evidence(evidence, match_component, root, limited)
+
+
+def review_evidence(evidence, match_component, root=None, limited=False):
     result = {"evidence": evidence, "feeds": {}, "pins": {}, "limited": limited}
     findings = []
     hour = int(time.time() // 3600)
@@ -842,7 +846,7 @@ def scan_runtime_patches(root, match_component):
                 continue
             records[pin] = {"status": "checked", "advisories": advisories}
             parsed_hits.extend((item, adv) for adv in advisories[:15])
-    candidates = php_symbol_candidates(
+    candidates = {} if root is None else php_symbol_candidates(
         root, {name for _, adv in parsed_hits for name in adv.get("symbols", [])}
     )
     for item, advisory in parsed_hits:
