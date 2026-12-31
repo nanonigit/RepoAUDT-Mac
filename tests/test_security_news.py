@@ -73,3 +73,20 @@ class InboxTest(unittest.TestCase):
             prompt = call.call_args.args[-1]
             self.assertNotIn("private/example", prompt)
             self.assertEqual(json.loads(prompt)["summary"], "Notice")
+
+class ProductEvidenceTest(unittest.TestCase):
+    def test_context(self):
+        article = news.parse("JVN", RSS.replace("ExampleApp", "SGLang: transfer through endpoints"))
+        diagrams = [{"repo":"app", "deps":{"packages":[{"name":"through","version":"1.0.1","ecosystem":"npm"}]}}]
+        self.assertFalse(news.correlate(article,diagrams,{},0)[0]["matches"])
+        diagrams[0]["deps"]["packages"].append(dict(name="sglang", ecosystem="pip", version="0.5.0", file="uv.lock"))
+        vuln = dict(package=dict(ecosystem="pip", name="sglang"), vulnerable_version_range=">= 0.4.0, < 1.0.0", first_patched_version="1.0.0")
+        record = dict(cve_id="CVE-2026-12345", type="reviewed", vulnerabilities=[vuln])
+        row = news.correlate(article,diagrams,{},0,[record])[0]
+        self.assertEqual(row["matches"],["app · sglang"])
+        self.assertIn("uv.lock",str(row["evidence"]))
+        self.assertIn("1.0.0",str(row["evidence"]))
+        diagrams[0]["deps"]["packages"][1]["version"]="1.0.0"
+        self.assertFalse(news.correlate(article,diagrams,{},0,[record])[0]["matches"])
+        diagrams[0]["deps"]["packages"][1].update(version="0.5.0",ecosystem="npm")
+        self.assertFalse(news.correlate(article,diagrams,{},0,[record])[0]["matches"])

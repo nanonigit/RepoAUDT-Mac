@@ -138,25 +138,49 @@ def inventory(diagrams):
         if d.get("is_root") or not d.get("repo"):
             continue
         report = d.get("coderabbit") or {}
-        packages = review.packages(d)
-        names = {str(p.get("name", "")).lower() for p in packages if isinstance(p, dict)}
-        names.discard("")
-        runtime = report.get("runtime_patch_scan")
-        components = runtime.get("evidence") or [] if isinstance(runtime, dict) else []
-        names.update(str(c.get("product") or c.get("component") or "").lower()
-                     for c in components if isinstance(c, dict))
-        if "node" in names:
-            names.add("node.js")
-        names.discard("")
+        pins = {}
+        runtime = report.get("runtime_patch_scan") or {}
+        for entry in list(review.packages(d)) + (runtime.get("evidence") or []):
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or entry.get("product") or "").lower()
+            if name:
+                pins.setdefault(name, []).append(entry)
+                if name == "node":
+                    pins["node.js"] = pins[name]
         known = set()
         for item in (report.get("action_items") or []) + (report.get("findings") or []):
             if isinstance(item, dict) and not item.get("suppressed"):
                 known.update(CVE.findall((str(item.get("cve")) + " " + str(item.get("title"))).upper()))
-        local.append((d["repo"], names, known))
+        local.append((d["repo"], pins, known))
     return local
 
 
-def correlate(rows, diagrams, done, now):
+def product_terms(title):
+    # Only product positions, never an arbitrary word from article prose.
+    terms = set()
+    for match in re.finditer(
+        r"(?:^|\b(?:npm|PyPI|package|library)\s+|「|[\x60])"
+        r"(@?[a-z0-9][a-z0-9_./@+-]{1,100})"
+        r"(?=[:：にので」\x60]|\s+(?:CVE-|v?\d|before\b|through\b|prior to|vulnerability))",
+        title, re.I
+    ):
+        terms.add(match[1].lower())
+    return terms
+
+
+def correlate(rows, diagrams, done, now, records=()):
+    advisories = {}
+    for a in records:
+        if a.get("type") != "reviewed" or a.get("withdrawn_at"):
+            continue
+        for v in a.get("vulnerabilities") or []:
+            pkg = v.get("package") or {}
+            if pkg.get("name") and pkg.get("ecosystem"):
+                for key in (a.get("cve_id"), a.get("html_url")):
+                    if key:
+                        advisories.setdefault(key, []).append(v)
+
     local = inventory(diagrams)
     grouped = {}
     for row in sorted(rows, key=lambda r: (r["official"], bool(r["patch"]), r["ts"]), reverse=True):
@@ -171,14 +195,38 @@ def correlate(rows, diagrams, done, now):
             continue
         grouped[key] = dict(row, id=key)
     for row in grouped.values():
-        text = (row["title"] + " " + row["patch"]).lower()
-        products = set(re.findall(r"[@a-z0-9][a-z0-9_./@+-]{2,}", text))
-        products.update(feeds._detect_stacks_for_threat(row))
+        targets = {}
+        for key in row["cves"] + row["urls"]:
+            for v in advisories.get(key, []):
+                targets.setdefault(v["package"]["name"].lower(), []).append(v)
+        products = set(targets) or product_terms(row["title"])
         row["matches"] = []
-        for name, names, known in local:
-            reasons = (names & products) | (known & set(row["cves"]))
+        evidence = {}
+        for name, pins, known in local:
+            reasons = known & set(row["cves"])
+            for product in products.intersection(pins):
+                for entry in pins[product]:
+                    version = str(entry.get("version") or "?")
+                    location = str(entry.get("file") or "SCA")
+                    rules = targets.get(product, [])
+                    for rule in rules or [None]:
+                        label = "版の確認が必要"
+                        if rule:
+                            eco = str(entry.get("ecosystem") or "").lower()
+                            if eco != rule["package"]["ecosystem"].lower():
+                                continue
+                            expr = rule.get("vulnerable_version_range") or ""
+                            if review.affected(version, expr):
+                                label = "影響範囲に一致"
+                            elif review.comparable(version, expr):
+                                label = "この版は範囲外"
+                            label += " · " + expr + " · 修正版 " + str(rule.get("first_patched_version") or "不明")
+                        evidence[f"{name} · {location} · {product} {version} · {label}"] = None
+                        if not label.startswith("この版は範囲外"):
+                            reasons.add(product)
             if reasons:
                 row["matches"].append(name + " · " + ", ".join(sorted(reasons)[:5]))
+        row["evidence"] = list(evidence)
         row["recent"] = 0 <= now - row["ts"] < 86400
         signature = [row[k] for k in ("title", "summary", "patch", "ts", "urls")]
         row["revision"] = hashlib.sha256(json.dumps(signature).encode()).hexdigest()
@@ -319,11 +367,12 @@ class Inbox:
                 rows.extend(slot.get("items", []))
                 sources.append(dict(id=source, last=date_label(slot.get("last")), error=slot.get("error",""),
                                     count=len(slot.get("items", []))))
+            records = list(self.state.get("reviewed", {}).values())
             done = dict(self.state["done"])
             updating = self.updating
             next_check = date_label(self.state.get("checked", 0) + HOUR)
         return dict(ok=True, sources=sources, updating=updating, next=next_check,
-                    items=correlate(rows, diagrams, done, time.time()))
+                    items=correlate(rows, diagrams, done, time.time(), records))
 
     def handle(self, body, diagrams):
         action = body.get("action")

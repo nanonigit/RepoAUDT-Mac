@@ -54,6 +54,12 @@ def packages(d):
                        ecosystem=a.get("ecosystem"), file=a.get("manifest") or "SCA")
 
 
+def comparable(pin, expression):
+    return bool(PIN.fullmatch(str(pin))) and all(
+        re.fullmatch(r"\s*(?:>=|<=|<|>|=)?\s*" + PIN.pattern + r"\s*", part)
+        for part in str(expression).split(","))
+
+
 def affected(pin, expression):
     if not PIN.fullmatch(str(pin)):
         return False

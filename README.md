@@ -158,3 +158,8 @@ While running, the app rechecks hourly and in the background on Check now and An
 Local Git objects for the audited SHA can supply package-lock.json (v2/v3) and composer.lock pins. Saved SCA evidence and supported vendor runtime feeds also contribute. GitHub reviewed advisories (100 recently updated, critical feed, first six related CVEs, up to 1,500 retained) require matching ecosystem, package and supported numeric three-part version comparisons. News alone cannot set priority. New findings are grouped into a Mac notification subject to preferences. Coverage is limited. Verify deployment and applicability independently.
 If local objects needed for inventory are missing, RepoAUDT fetches the audited SHA from GitHub in a temporary directory. It verifies the commit and tree before reading dependencies and leaves the working branch untouched. Failed downloads retry on the next refresh without substituting HEAD.
 Click the related count on a security article to see matching repositories and terms. Matches alone do not establish impact.
+
+### Article review and local models
+Open the original article via the heading, source or CVE. Expand with the arrow for on-device AI review hints on supported Macs. Reviewed package coordinates and versions take precedence over product-position or CVE clues. AI suggestions do not change findings.
+
+Under AI connections choose Local LLM for either role. Start default Ollama, download and select a model. CPU, memory and storage estimates are guidelines, not performance guarantees. Updating or deleting shared models affects other apps. Selected models are protected. Confirm to upgrade Homebrew Ollama, or follow the official download link for other installations.

@@ -365,6 +365,7 @@ final class ConnectionStore: ObservableObject {
 }
 
 struct AIConnectionView: View {
+    @StateObject private var localModels = LocalModels()
     @StateObject private var store = ConnectionStore()
     let english: Bool
     let port: Int
@@ -396,6 +397,7 @@ struct AIConnectionView: View {
                 } else {
                 if store.provider == "local" {
                     TextField(english ? "API base URL" : "API ベース URL", text: $store.localURL)
+                    ModelControls(models: localModels, store: store, secondary: false, english: english)
                     Text(english ? "Ollama or LM Studio · OpenAI-compatible endpoint on this Mac." :
                             "Ollama / LM Studio の OpenAI 互換エンドポイントを指定します。")
                         .uiFont(.caption).foregroundStyle(.secondary)
@@ -492,6 +494,9 @@ struct AIConnectionView: View {
                     Text("Gemini (API Key)").tag("gemini")
                     Text("Groq").tag("groq")
                     Text(english ? "Local LLM" : "ローカル LLM").tag("local")
+                }
+                if store.secondaryProvider == "local" {
+                    ModelControls(models: localModels, store: store, secondary: true, english: english)
                 }
                 if store.secondaryProvider == "gemini_cli" {
                     Picker(english ? "Second-Opinion Model" : "クロスチェック用モデル", selection: $store.secondaryModel) {
