@@ -23,6 +23,44 @@ class TestCommitMonitor(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_git_timeout_persisted_and_safe(self):
+        import source_revision
+        import subprocess
+        import json
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(server, "_monitor_events_path", return_value=Path(tmp)/"events"), \
+             mock.patch.object(server, "_monitor_config_path", return_value=Path(tmp)/"config"), \
+             mock.patch.object(server, "_revocations_path", return_value=Path(tmp)/"rev"), \
+             mock.patch.object(server.analyzer, "load_saved_analyses", return_value={"diagrams": [
+                 dict(id="id", repo="fixture/site", github_url="https://github.com/fixture/site",
+                      commit_hash="a"*40)]}), \
+             mock.patch.object(server.audit_evidence, "repository_status", return_value={"head": "b"*40}), \
+             mock.patch.object(server.audit_evidence, "monitor_history", return_value=([], False)), \
+             mock.patch.object(server.analyzer, "record_sync_status") as sync:
+            def fail(url):
+                with mock.patch.object(source_revision, "installed_github_cli", return_value=None), \
+                     mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("private-test-data", 900)):
+                    source_revision.run_git(Path(tmp), ["fetch"], timeout=900)
+            with mock.patch.object(server, "_shared_repo_audit", side_effect=fail):
+                server.SyncDaemon().check_once()
+            status = server.SyncDaemon().status_dict()
+            row = status["detected_updates"][0]
+            self.assertEqual(status["observed_heads"]["id"], "b"*40)
+            self.assertEqual((row["phase"], row["error_step"], row["error_code"], row["timeout_seconds"]),
+                             ("failed", "fetch", "timeout", 900))
+            self.assertTrue(row["failed_at"])
+            self.assertEqual(sync.call_args.kwargs["sync_status"], "timeout")
+            self.assertNotIn("private-test-data", json.dumps(status))
+
+    def test_git_error_redacts_stderr(self):
+        import source_revision
+        with mock.patch.object(source_revision, "installed_github_cli", return_value=None), \
+             mock.patch.object(source_revision.subprocess, "run", return_value=mock.Mock(
+                 returncode=128, stderr="authentication failed private-test-data")):
+            with self.assertRaises(source_revision.GitSourceError) as err:
+                source_revision.run_git(Path("."), ["fetch"])
+            self.assertEqual(str(err.exception), "Git fetch: access")
+
     def test_background_result_replaces_running_event_on_poll(self):
         import json
         import os

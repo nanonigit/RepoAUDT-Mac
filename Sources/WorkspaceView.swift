@@ -302,6 +302,8 @@ struct MainContentView: View {
     @State private var monitorSummary = ""
     @State private var monitorLaunchdInstalled = false
     @State private var seenMonitorUpdateKeys: Set<String> = []
+    @State private var monitorScope: MonitorScope = .all
+    @State private var observedHeads: [String: String] = [:]
     @State private var monitorUpdates: [MonitorUpdateEvent] = []
     @State private var showNotificationSettingsSheet = false
     @State private var showClientReportStudio = false
@@ -351,7 +353,9 @@ struct MainContentView: View {
         let liveCheckMessage: String
     }
 
-    private struct MonitorUpdateEvent: Identifiable {
+    private struct MonitorUpdateEvent: Identifiable, MonitorRecord {
+        let revision: String
+        let failedAt: String
         let id: String
         let repo: String
         let oldCommit: String
@@ -364,6 +368,7 @@ struct MainContentView: View {
         let committedAt: String
         let completedAt: String
         let phase: String
+        let failure: [String: Any]
         let partial: Bool
         let resolvedFindings: [ResolvedFindingSummary]
     }
@@ -2198,6 +2203,7 @@ struct MainContentView: View {
                         english: english,
                         selectedRangeRaw: $riskTrendRangeRaw,
                         selectedChartMode: $riskTrendChartMode,
+                        monitorScope: $monitorScope,
                         actions: ExecutiveDashboardActions(
                             onOpenTier: { tier, repoId, title in
                                 openDrilldown(tier: tier, diagramId: repoId, title: title)
@@ -3071,11 +3077,11 @@ struct MainContentView: View {
                 resolvedCount: h.resolvedCount
             )
         }
-        let execUpdates: [ExecCommitEvent] = monitorUpdates.map { u in
+        let execUpdates: [ExecCommitEvent] = monitorScope.rows(monitorUpdates).map { u in
             ExecCommitEvent(
                 id: u.id,
                 repo: u.repo,
-                oldCommit: u.oldCommit,
+                oldCommit: monitorScope == .commits ? "" : u.oldCommit,
                 newCommit: u.newCommit,
                 timeLabel: eventTimes(u, compact: true),
                 relativeLabel: "",
@@ -3083,7 +3089,7 @@ struct MainContentView: View {
                 phaseColor: eventColor(u),
                 phase: u.phase,
                 allTimes: eventTimes(u, compact: false),
-                resolvedCount: u.resolvedCount,
+                resolvedCount: monitorScope == .commits ? 0 : u.resolvedCount,
                 findings: u.findings,
                 resolvedFindings: u.resolvedFindings.enumerated().map { idx, rf in
                     ExecResolvedFinding(
@@ -3104,7 +3110,7 @@ struct MainContentView: View {
             repos: execRepos,
             history: execHistory,
             recentUpdates: execUpdates,
-            totalRecentUpdatesCount: monitorUpdates.count,
+            totalRecentUpdatesCount: execUpdates.count,
             remediationRequestedCount: remediationRequestedCount,
             remediationOverdueCount: overdueCount,
             remediationResolvedCount: remediationResolvedCount,
@@ -4632,6 +4638,16 @@ struct MainContentView: View {
         let isResolvedTab = repoAuditRequestFilter == "resolved"
 
         VStack(alignment: .leading, spacing: 14) {
+            if let head = lastKnownHead(repo), MonitorEvidence.isStale(saved: repo.commit, head: head) {
+                let saved = repo.commit.isEmpty ? "—" : String(repo.commit.prefix(7))
+                Label(english
+                      ? "Latest commit not audited · Last seen \(head.prefix(7)) · Showing \(saved)"
+                      : "最新コミット未監査 ・ 最終確認 \(head.prefix(7)) ・ 表示中の監査結果 \(saved)",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .uiFont(.callout.bold())
+                    .foregroundStyle(SemanticColors.tierColor("P1"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             // Header row (matching Dashboard native typography)
             HStack(alignment: .center, spacing: 12) {
                 if let aspm {
@@ -6433,14 +6449,15 @@ struct MainContentView: View {
 
     @ViewBuilder
     private func monitorUpdatesCard() -> some View {
-        let totalCount = monitorUpdates.count
+        let visibleEvents = monitorScope.rows(monitorUpdates)
+        let totalCount = visibleEvents.count
         let pageSize = max(1, monitorPageSize)
         let totalPages = max(1, (totalCount + pageSize - 1) / pageSize)
         let safePage = min(max(0, monitorPageIndex), totalPages - 1)
         let startIdx = safePage * pageSize
         let endIdx = min(totalCount, startIdx + pageSize)
-        let pageSlice = startIdx < endIdx ? Array(monitorUpdates[startIdx..<endIdx]) : []
-        let totalTierPills = resolvedTierSummaryPills(for: monitorUpdates)
+        let pageSlice = startIdx < endIdx ? Array(visibleEvents[startIdx..<endIdx]) : []
+        let totalTierPills = resolvedTierSummaryPills(for: monitorScope == .commits ? [] : visibleEvents)
 
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
@@ -6456,7 +6473,7 @@ struct MainContentView: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 12)
                             Label(
-                                english ? "Resolved Risks from New Commits" : "新着コミットで解消された監査結果",
+                                english ? "Commit and re-audit log" : "コミット・再監査履歴",
                                 systemImage: "checkmark.seal.fill"
                             )
                             .uiFont(.subheadline.weight(.semibold))
@@ -6487,8 +6504,18 @@ struct MainContentView: View {
                 }
 
                 if !monitorUpdatesCardCollapsed {
+                    MonitorScopePicker(scope: $monitorScope, english: english)
+                        .onChange(of: monitorScope) { _, _ in monitorPageIndex = 0 }
+                    if visibleEvents.isEmpty { Text(english ? "No matching events" : "該当する履歴はありません") }
                     ForEach(pageSlice) { upd in
-                        monitorUpdateRow(upd)
+                        if monitorScope == .commits {
+                            VStack(alignment: .leading) {
+                                Text(upd.repo + " · " + upd.newCommit).uiFont(.callout.bold())
+                                Text(eventTimes(upd, compact: true)).uiFont(.caption).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            monitorUpdateRow(upd)
+                        }
                     }
                 }
             }
@@ -6496,12 +6523,29 @@ struct MainContentView: View {
         }
     }
 
+    private func lastKnownHead(_ repo: WorkspaceRepository) -> String? {
+        if let head = observedHeads[repo.id] { return head }
+        // Older logs only have short hashes. Never infer a mismatch after a manual refresh.
+        guard let event = monitorUpdates.first(where: { $0.repo == repo.name && $0.phase != "history" }),
+              event.phase == "failed", event.oldCommit.count >= 7,
+              repo.commit.hasPrefix(event.oldCommit) else { return nil }
+        return event.newCommit
+    }
+
     private func eventPhase(_ event: MonitorUpdateEvent) -> String {
         switch event.phase {
         case "detected": return english ? "Detected" : "新着コミット検出"
         case "queued": return english ? "Queued" : "再監査待ち"
         case "running": return english ? "Auditing" : "再監査中"
-        case "failed": return english ? "Audit failed" : "再監査失敗"
+        case "failed":
+            let stale = coordinator.repositories.contains { repo in
+                guard repo.name == event.repo, let head = lastKnownHead(repo),
+                      event.newCommit.count >= 7, head.hasPrefix(event.newCommit) else { return false }
+                return MonitorEvidence.isStale(saved: repo.commit, head: head)
+            }
+            let label = stale ? (english ? "Audit failed · Latest unaudited" : "再監査失敗・最新コミット未監査")
+                              : (english ? "Audit failed" : "再監査失敗")
+            return label + " · " + MonitorEvidence.failure(event.failure, english: english)
         case "interrupted": return english ? "Interrupted" : "中断"
         case "history": return english ? "Not individually audited" : "個別監査なし"
         case "superseded": return english ? "Revision changed" : "対象更新・未確認"
@@ -6524,11 +6568,21 @@ struct MainContentView: View {
 
     private func eventTimes(_ event: MonitorUpdateEvent, compact: Bool) -> String {
         func stamp(_ value: String) -> String { formattedAnalysisDate(value) ?? value }
+        if monitorScope == .commits {
+            return event.committedAt.isEmpty ? (english ? "Commit time unknown" : "コミット日時不明")
+                : (english ? "Commit " : "コミット ") + stamp(event.committedAt)
+        }
+        if compact && monitorScope == .audits {
+            if !event.failedAt.isEmpty { return (english ? "Failed " : "失敗 ") + stamp(event.failedAt) }
+            if !event.completedAt.isEmpty { return (english ? "Completed " : "完了 ") + stamp(event.completedAt) }
+            return (english ? "Recorded " : "記録 ") + stamp(event.detectedAt)
+        }
         if event.phase == "legacy" { return (english ? "Recorded " : "記録 ") + stamp(event.detectedAt) }
         var parts: [String] = []
         if !event.committedAt.isEmpty { parts.append((english ? "Commit " : "コミット ") + stamp(event.committedAt)) }
         if !compact || parts.isEmpty { parts.append((english ? "Detected " : "検出 ") + stamp(event.detectedAt)) }
         if !compact && !event.completedAt.isEmpty { parts.append((english ? "Completed " : "監査完了 ") + stamp(event.completedAt)) }
+        if !compact && !event.failedAt.isEmpty { parts.append((english ? "Failed " : "失敗 ") + stamp(event.failedAt)) }
         if event.partial { parts.append(english ? "Partial history" : "履歴一部未取得") }
         return parts.joined(separator: "  ·  ")
     }
@@ -6930,6 +6984,7 @@ struct MainContentView: View {
         if let interval = json["interval_sec"] as? Int {
             monitorIntervalSec = interval
         }
+        observedHeads = json["observed_heads"] as? [String: String] ?? [:]
         monitorChecking = json["checking"] as? Bool ?? false
         monitorReauditing = (json["reaudit_total"] as? Int ?? 0) > 0
         monitorCheckCurrent = json[monitorReauditing ? "reaudit_current" : "check_progress_current"] as? Int ?? 0
@@ -6964,6 +7019,8 @@ struct MainContentView: View {
                     )
                 }
                 let evt = MonitorUpdateEvent(
+                    revision: u["commit_sha"] as? String ?? newCommit,
+                    failedAt: u["failed_at"] as? String ?? "",
                     id: key,
                     repo: repo,
                     oldCommit: oldCommit,
@@ -6976,6 +7033,7 @@ struct MainContentView: View {
                     committedAt: u["committed_at"] as? String ?? "",
                     completedAt: u["completed_at"] as? String ?? "",
                     phase: u["phase"] as? String ?? "legacy",
+                    failure: u.filter { ["error_step","error_code","timeout_seconds","elapsed_seconds"].contains($0.key) },
                     partial: u["history_partial"] as? Bool ?? false,
                     resolvedFindings: resolvedItems
                 )

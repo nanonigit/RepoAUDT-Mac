@@ -87,6 +87,16 @@ def isolated_git_environment():
     return env
 
 
+class GitSourceError(ValueError):
+    """Only controlled fields are safe to persist or display."""
+    def __init__(self, step, reason, seconds=None):
+        self.step = step if step in {"init", "fetch", "rev-parse", "checkout"} else "git"
+        self.reason = reason
+        self.seconds = seconds
+        detail = f"timed out after {seconds}s" if reason == "timeout" else reason
+        super().__init__(f"Git {self.step}: {detail}")
+
+
 def run_git(root, arguments, *, timeout=65, authorize=False):
     gh = installed_github_cli()
     config = [
@@ -119,12 +129,23 @@ def run_git(root, arguments, *, timeout=65, authorize=False):
             stdin=subprocess.DEVNULL,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("Git could not acquire the pinned source") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise GitSourceError(arguments[0], "timeout", timeout) from exc
+    except OSError as exc:
+        raise GitSourceError(arguments[0], "launch") from exc
     if result.returncode:
-        raise ValueError(
-            "Git could not acquire the pinned source. Check repository access and retry."
-        )
+        error = (result.stderr or "").lower()
+        reason = "failed"
+        for category, markers in (
+            ("access", ("authentication failed", "repository not found", "permission denied", "error: 403")),
+            ("network", ("could not resolve host", "failed to connect", "connection reset", "connection timed out")),
+            ("disk", ("no space left on device",)),
+            ("revision", ("not our ref", "unadvertised object")),
+        ):
+            if any(marker in error for marker in markers):
+                reason = category
+                break
+        raise GitSourceError(arguments[0], reason)
     return result.stdout.strip()
 
 
@@ -153,7 +174,7 @@ def checkout(revision):
                 f"https://github.com/{slug}.git",
                 sha,
             ],
-            timeout=240,
+            timeout=900,
             authorize=True,
         )
         head = run_git(root, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])

@@ -47,6 +47,7 @@ for _ck in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CA
         os.environ.pop(_ck, None)
 
 import analyzer  # noqa: E402
+from source_revision import GitSourceError
 import app_updater  # noqa: E402
 import audit_evidence  # noqa: E402
 import copilot_bridge
@@ -210,6 +211,7 @@ class SyncDaemon:
         self._thread: Optional[threading.Thread] = None
         self._wake_event = threading.Event()
         self._lock = threading.Lock()
+        self.observed_heads = {}
         self._events_mtime: float = 0.0
         self._revocations_mtime: float = 0.0
         self._load_config()
@@ -246,6 +248,11 @@ class SyncDaemon:
             reverse=True,
         )[:200]
 
+    def _merge_heads(self, data):
+        for key, row in (data.get("observed_heads") or {}).items():
+            if isinstance(row, dict) and row.get("at", 0) > self.observed_heads.get(key, {}).get("at", 0):
+                self.observed_heads[key] = row
+
     def _load_events(self, *, merge: bool = False) -> None:
         try:
             p = _monitor_events_path()
@@ -253,6 +260,7 @@ class SyncDaemon:
                 mtime = p.stat().st_mtime
                 data = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
+                    self._merge_heads(data)
                     if isinstance(data.get("detected_updates"), list):
                         disk_events = [e for e in data["detected_updates"] if isinstance(e, dict)]
                         for row in disk_events:
@@ -305,6 +313,7 @@ class SyncDaemon:
                     if p.stat().st_mtime > self._events_mtime:
                         disk_data = json.loads(p.read_text(encoding="utf-8"))
                         if isinstance(disk_data, dict) and isinstance(disk_data.get("detected_updates"), list):
+                            self._merge_heads(disk_data)
                             self.detected_updates = self._merge_event_lists(
                                 self.detected_updates,
                                 disk_data["detected_updates"],
@@ -317,6 +326,7 @@ class SyncDaemon:
                 reverse=True,
             )[:200]
             analyzer._write_json_atomic(p, {
+                "observed_heads": self.observed_heads,
                 "detected_updates": self.detected_updates[:200],
                 "last_check_time": self.last_check_time,
                 "last_sync_time": self.last_sync_time,
@@ -467,6 +477,7 @@ class SyncDaemon:
                 "last_check_time": self.last_check_time,
                 "last_sync_time": self.last_sync_time,
                 "last_check_summary": self.last_check_summary,
+                "observed_heads": {key: row.get("sha") for key, row in self.observed_heads.items()},
                 "detected_updates": sorted(self.detected_updates, key=lambda item:
                     {"running": 0, "detected": 1, "queued": 2}.get(item.get("phase"), 3)),
                 "revocation_checks": rev_list[:30],
@@ -563,6 +574,10 @@ class SyncDaemon:
                     latest_sha = str(head_info.get("head") or "").strip()
                     if not latest_sha:
                         raise ValueError("Missing repository revision")
+                    with self._lock:
+                        self.observed_heads[str(d.get("id") or url)] = {
+                            "sha": latest_sha, "at": time.time_ns(),
+                        }
                     if head_info.get("same_head"):
                         continue
                     event = {
@@ -593,6 +608,7 @@ class SyncDaemon:
                     with self._lock:
                         self.reaudit_current, self.reaudit_total = position, len(queue)
                         self.check_current_repo = slug
+                    started = time.monotonic()
                     event["phase"] = "running"
                     self._publish_events([event])
                     before_sigs = self._collect_finding_signatures(d)
@@ -663,7 +679,12 @@ class SyncDaemon:
                     updated_items.append(event)
                 except Exception as exc:
                     failures += 1
-                    event["phase"] = "failed"
+                    event.update(phase="failed", elapsed_seconds=round(time.monotonic() - started),
+                                 failed_at=analyzer.now_timestamps()[0])
+                    if isinstance(exc, GitSourceError):
+                        event.update(error_step=exc.step, error_code=exc.reason, timeout_seconds=exc.seconds)
+                    elif isinstance(exc, subprocess.TimeoutExpired) or "timed out" in str(exc).lower():
+                        event.update(error_code="timeout")
                     self._publish_events([event])
                     is_timeout = isinstance(exc, subprocess.TimeoutExpired) or "timed out" in str(exc).lower()
                     analyzer.record_sync_status(

@@ -8,6 +8,8 @@ Enter a GitHub repository URL or `owner/repo`, analyze the code, and inspect fin
 
 When a scheduled and a manual commit check overlap in the app, both use the same active check. Checking updates counts all monitored repositories. Re-auditing counts only changed repositories. Each counter shows the current position in that phase. Monitor notifications use RepoAUDT Mac even when the window is closed. Completed re-audits refresh the workspace at startup and on status polling, independently of notification permissions.
 
+The dashboard and full log share All, Commits and Re-audits filters. Commits are deduplicated by repository and SHA within retained history. Re-audits show individual attempts. Missing commit dates and failure reasons are marked unknown. A warning identifies saved results that differ from the last observed head. Git fetch has a 15-minute timeout.
+
 During a batch audit, click the progress count in the toolbar to see the live log and estimated time. Monitoring and batch analysis share an audit already running for the same repository.
 
 Commit monitoring records each commit returned by GitHub comparison (latest 200 events overall). Only the head is audited against the previous audit. Hover for commit, detection and completion times or open Full Log. Legacy rows show recording time. Monitoring runs on schedule or on demand, not by webhook.

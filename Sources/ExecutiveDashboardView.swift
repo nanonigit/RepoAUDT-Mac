@@ -97,6 +97,7 @@ struct ExecutiveDashboardView: View {
     let english: Bool
     @Binding var selectedRangeRaw: String
     @Binding var selectedChartMode: String
+    @Binding var monitorScope: MonitorScope
     let actions: ExecutiveDashboardActions
 
     @State private var selectedRepoFilter: String = "__ALL__"
@@ -806,13 +807,9 @@ struct ExecutiveDashboardView: View {
         ) {
             actions.onSwitchToClassic("monitor")
         } content: {
+            MonitorScopePicker(scope: $monitorScope, english: english)
             if events.isEmpty {
-                emptyState(
-                    icon: "clock.arrow.circlepath",
-                    text: isSingleRepoSelected
-                        ? t("選択中のリポジトリにコミット監視ログはありません", "No commit monitor events for this repository")
-                        : t("まだ新着コミット履歴はありません", "No commit monitor events yet")
-                )
+                emptyState(icon: "clock.arrow.circlepath", text: t("該当する履歴はありません", "No matching events"))
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(events) { ev in
@@ -823,7 +820,10 @@ struct ExecutiveDashboardView: View {
                                     .uiFont(.caption)
                                     .foregroundStyle(ev.resolvedCount > 0 ? SemanticColors.role("successText") : SemanticColors.role("infoText"))
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(ev.phaseLabel).uiFont(.caption2.bold()).foregroundStyle(ev.phaseColor)
+                                    if monitorScope != .commits {
+                                        Text(ev.phaseLabel).uiFont(.caption2.bold()).foregroundStyle(ev.phaseColor)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                     Text(ev.repo)
                                         .uiFont(.caption.weight(.semibold))
                                         .lineLimit(1)
@@ -883,7 +883,7 @@ struct ExecutiveDashboardView: View {
                                     .onHover { hovering in
                                         hovering ? NSCursor.pointingHand.push() : NSCursor.pop()
                                     }
-                                } else if ["completed", "legacy"].contains(ev.phase) {
+                                } else if monitorScope != .commits && ["completed", "legacy"].contains(ev.phase) {
                                     Text(t("指摘 \(ev.findings)件", "\(ev.findings) items"))
                                         .uiFont(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
