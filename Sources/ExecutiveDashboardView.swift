@@ -534,12 +534,13 @@ struct ExecutiveDashboardView: View {
         switch stripId {
         case "ops_status":
             kpiGroupContainer(
-                stripId: "ops_status",
-                title: t("リポジトリの監査状況", "Repository audit status"),
-                icon: "gauge.with.dots.needle.33percent",
-                badge: t("対象 \(filteredRepos.count) リポジトリ", "\(filteredRepos.count) repositories")
+                stripId: "ops_status"
             ) {
-                statusStrip
+                if !statusFilter.isEmpty {
+                    ScrollView {
+                        repoLinks(filteredRepos.filter { $0.freshness == statusFilter })
+                    }.frame(maxHeight:145)
+                }
                 taskLinks.controlSize(.small).uiFont(.caption)
                 Divider()
                 HStack {
@@ -604,9 +605,6 @@ struct ExecutiveDashboardView: View {
 
     private func kpiGroupContainer<Content: View>(
         stripId: String,
-        title: String,
-        icon: String,
-        badge: String?,
         @ViewBuilder content: () -> Content
     ) -> some View {
         let isDragging = draggingBlockId == stripId
@@ -615,21 +613,10 @@ struct ExecutiveDashboardView: View {
             HStack(spacing: 6) {
                 DragGripHandle(helpText: t("ドラッグして配置を変更", "Drag to reorder"))
                     .onDrag { makeBlockDragProvider(for: stripId) }
-                Image(systemName: icon)
-                    .uiFont(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(title)
-                    .uiFont(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let badge {
-                    Text(badge)
-                        .uiFont(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                }
+                Text(t("監査対象 ","Repos ") + String(filteredRepos.count))
+                    .uiFont(.caption.weight(.semibold)).fixedSize()
+                    .accessibilityLabel(t("監査対象リポジトリ数 ","Repositories in scope ") + String(filteredRepos.count))
+                statusStrip
             }
             content()
         }
@@ -1595,8 +1582,7 @@ private extension ExecutiveDashboardView {
     var statusStrip: some View {
         let labels = ["fresh":t("最新の検査完了","Current & complete"), "pending":t("未監査・不明","Pending / unknown"), "partial":t("一部検査が未完了","Incomplete checks"),
                       "failed":t("監査失敗","Failed"), "running":t("再監査中","Running")]
-        return VStack(alignment:.leading, spacing:8) {
-            LazyVGrid(columns:Array(repeating: GridItem(.flexible()), count: 5)) {
+        return LazyVGrid(columns:Array(repeating: GridItem(.flexible()), count:5)) {
                 ForEach(["fresh","pending","partial","failed","running"], id:\.self) { key in
                     Button {
                         statusFilter = statusFilter == key ? "" : key
@@ -1610,14 +1596,7 @@ private extension ExecutiveDashboardView {
                     }.buttonStyle(.bordered).tint(statusFilter == key ? Color.accentColor : Color.secondary)
                 }
             }
-            Text(t("状態を選択すると対象を表示します。一部検査が未完了の場合、最新コミットの検査結果が揃っていません。","Select a status to list repositories. Incomplete checks mean some results for the latest commit are missing."))
-                .uiFont(.caption).foregroundStyle(.secondary)
-            if !statusFilter.isEmpty {
-                ScrollView {
-                    repoLinks(filteredRepos.filter { $0.freshness == statusFilter })
-                }.frame(maxHeight:145)
-            }
-        }
+        .help(t("状態を選択して対象と未完了の検査を確認","Select a status to see repositories and missing checks"))
         .controlSize(.small)
     }
 
@@ -1638,11 +1617,27 @@ private extension ExecutiveDashboardView {
         }
     }
 
+    func missingChecks(_ repo: ExecRepoSummary) -> String {
+        let domains = ["posture","secrets","sca","sast","cicd","iac"]
+        let names = [t("GitHub設定","GitHub"),t("秘密情報","Secrets"),"SCA","SAST","CI/CD","IaC"]
+        return domains.enumerated().compactMap { index, key -> String? in
+            switch repo.execution[key] {
+            case "failed": return names[index] + t(" 失敗"," failed")
+            case "partial": return names[index] + t(" 一部のみ"," partial")
+            case "unscanned": return names[index] + t(" 未確認"," unknown")
+            default: return nil
+            }
+        }.joined(separator:" · ")
+    }
+
     func repoLinks(_ repos: [ExecRepoSummary]) -> some View {
         VStack(alignment:.leading) {
             if repos.isEmpty { Text(t("該当なし","None")).foregroundStyle(.secondary) }
             ForEach(repos) { r in
                 Button(r.name) { actions.onOpenRepo(r.id) }.buttonStyle(.link).uiFont(.caption)
+                if r.freshness == "partial" {
+                    Text(missingChecks(r)).uiFont(.caption).foregroundStyle(.orange)
+                }
                 Text(t("監査 ","Audit ") + (r.sha.isEmpty ? "—" : String(r.sha.prefix(10))) +
                      " · HEAD " + (r.head.isEmpty ? "—" : String(r.head.prefix(10))) + " · " + (r.analyzedAt ?? "—"))
                     .uiFont(.caption.monospaced()).textSelection(.enabled)

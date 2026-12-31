@@ -42,6 +42,15 @@ class TestPhase1SecurityChecks(unittest.TestCase):
         self.assertEqual(triaged[0]["priority_tier"], "P0")
         self.assertEqual(triaged[0]["category"], "malware")
 
+    def test_branch_summary_fallback(self):
+        for value, expected in [(True, True), (False, False), ("false", "unknown"), (None, "unknown")]:
+            responses = {
+                "repos/org/app": {"default_branch": "release/v1"},
+                "repos/org/app/branches/release%2Fv1": {"protected": value},
+            }
+            result = analyzer.fetch_github_posture("org/app", gh_runner=responses.get)
+            self.assertEqual(result["default_branch_protected"], expected)
+
     def test_github_posture_fetch_and_risk_linkage(self) -> None:
         def fake_gh(endpoint: str):
             if endpoint == "repos/org/public-app":

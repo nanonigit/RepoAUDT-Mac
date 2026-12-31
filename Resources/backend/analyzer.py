@@ -22,7 +22,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 import authorization_audit
 import security_audit_engine
 import source_revision
@@ -1365,7 +1365,8 @@ def fetch_github_posture(
 
     default_branch = str(repo_data.get("default_branch") or "").strip()
     if default_branch:
-        prot = _run_gh_json(f"repos/{owner_repo}/branches/{default_branch}/protection")
+        branch_url = f"repos/{owner_repo}/branches/{quote(default_branch, safe='')}"
+        prot = _run_gh_json(f"{branch_url}/protection")
         if isinstance(prot, dict):
             if "url" in prot or "required_status_checks" in prot or "enforce_admins" in prot:
                 posture["default_branch_protected"] = True
@@ -1373,6 +1374,12 @@ def fetch_github_posture(
                 posture["default_branch_protected"] = False
         elif prot is False:
             posture["default_branch_protected"] = False
+
+        # A missing protection detail response alone cannot establish protection.
+        if posture["default_branch_protected"] == "unknown":
+            branch = _run_gh_json(branch_url)
+            if isinstance(branch, dict) and isinstance(branch.get("protected"), bool):
+                posture["default_branch_protected"] = branch["protected"]
 
     return posture
 
