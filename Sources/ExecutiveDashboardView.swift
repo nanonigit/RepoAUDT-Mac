@@ -796,6 +796,10 @@ struct ExecutiveDashboardView: View {
 
     // MARK: - Row 2 Right: Recent Commit Activity
 
+    @Environment(\.uiFontScale) private var activityFontScale
+
+    private var activityRowHeight: CGFloat { 10 + 40 * CGFloat(activityFontScale) }
+
     private var recentActivityCard: some View {
         let events = Array(filteredRecentUpdates.prefix(5))
         return cardContainer(
@@ -808,141 +812,153 @@ struct ExecutiveDashboardView: View {
             actions.onSwitchToClassic("monitor")
         } content: {
             MonitorScopePicker(scope: $monitorScope, english: english)
-            if events.isEmpty {
-                emptyState(icon: "clock.arrow.circlepath", text: t("該当する履歴はありません", "No matching events"))
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(events) { ev in
-                        let isExpanded = expandedResolvedEventIds.contains(ev.id)
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Image(systemName: ev.resolvedCount > 0 ? "checkmark.seal.fill" : "arrow.triangle.branch")
-                                    .uiFont(.caption)
-                                    .foregroundStyle(ev.resolvedCount > 0 ? SemanticColors.role("successText") : SemanticColors.role("infoText"))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    if monitorScope != .commits {
-                                        Text(ev.phaseLabel).uiFont(.caption2.bold()).foregroundStyle(ev.phaseColor)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    Text(ev.repo)
-                                        .uiFont(.caption.weight(.semibold))
-                                        .lineLimit(1)
-                                    HStack(spacing: 5) {
-                                        if !ev.oldCommit.isEmpty || !ev.newCommit.isEmpty {
-                                            Text(ev.oldCommit.isEmpty ? ev.newCommit : "\(ev.oldCommit)→\(ev.newCommit)")
-                                                .uiFont(.caption2.monospaced())
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if !ev.timeLabel.isEmpty {
-                                            let rel = ev.relativeLabel.isEmpty ? "" : " (\(ev.relativeLabel))"
-                                            Text("· \(ev.timeLabel)\(rel)")
-                                                .uiFont(.caption2.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        } else if !ev.relativeLabel.isEmpty {
-                                            Text("· \(ev.relativeLabel)")
-                                                .uiFont(.caption2)
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                    }
-                                }.help(ev.allTimes)
-                                Spacer()
-                                if ev.resolvedCount > 0 {
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.18)) {
-                                            if isExpanded {
-                                                expandedResolvedEventIds.remove(ev.id)
-                                            } else {
-                                                expandedResolvedEventIds.insert(ev.id)
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Text(t("✓ \(ev.resolvedCount)件解消", "✓ \(ev.resolvedCount) fixed"))
-                                                .uiFont(.caption2.bold().monospacedDigit())
-                                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                                .uiFont(.system(size: 8, weight: .bold))
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            SemanticColors.role("successText").opacity(isExpanded ? 0.28 : 0.16),
-                                            in: Capsule()
-                                        )
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(
-                                                    SemanticColors.role("successText").opacity(isExpanded ? 0.65 : 0.0),
-                                                    lineWidth: 1
-                                                )
-                                        )
-                                        .foregroundStyle(SemanticColors.role("successText"))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(t("クリックして解消された対象を表示", "Click to view resolved findings"))
-                                    .onHover { hovering in
-                                        hovering ? NSCursor.pointingHand.push() : NSCursor.pop()
-                                    }
-                                } else if monitorScope != .commits && ["completed", "legacy"].contains(ev.phase) {
-                                    Text(t("指摘 \(ev.findings)件", "\(ev.findings) items"))
-                                        .uiFont(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+            // Reserve five rows and four gaps even when the selected scope is empty.
+            ScrollView(.vertical) {
+                activityRows(events)
+            }
+            .id(monitorScope)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: activityRowHeight * 5 + 4 * 6, alignment: .top)
+        }
+    }
 
-                            if isExpanded && ev.resolvedCount > 0 {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    if ev.resolvedFindings.isEmpty {
-                                        Text(t("このコミットで解消された詳細項目は記録されていません。", "No detailed resolved items recorded for this commit."))
-                                            .uiFont(.caption2)
+    @ViewBuilder
+    private func activityRows(_ events: [ExecCommitEvent]) -> some View {
+        if events.isEmpty {
+            emptyState(icon: "clock.arrow.circlepath", text: t("該当する履歴はありません", "No matching events"))
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(events) { ev in
+                    let isExpanded = expandedResolvedEventIds.contains(ev.id)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: ev.resolvedCount > 0 ? "checkmark.seal.fill" : "arrow.triangle.branch")
+                                .uiFont(.caption)
+                                .foregroundStyle(ev.resolvedCount > 0 ? SemanticColors.role("successText") : SemanticColors.role("infoText"))
+                            VStack(alignment: .leading, spacing: 1) {
+                                if monitorScope != .commits {
+                                    Text(ev.phaseLabel).uiFont(.caption2.bold()).foregroundStyle(ev.phaseColor)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Text(ev.repo)
+                                    .uiFont(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                HStack(spacing: 5) {
+                                    if !ev.oldCommit.isEmpty || !ev.newCommit.isEmpty {
+                                        Text(ev.oldCommit.isEmpty ? ev.newCommit : "\(ev.oldCommit)→\(ev.newCommit)")
+                                            .uiFont(.caption2.monospaced())
                                             .foregroundStyle(.secondary)
-                                    } else {
-                                        ForEach(ev.resolvedFindings) { rf in
-                                            let badge = resolvedSeverityBadge(rf.severity)
-                                            HStack(alignment: .top, spacing: 6) {
-                                                Text(badge.label)
-                                                    .uiFont(.caption2.bold())
-                                                    .foregroundStyle(badge.color)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(badge.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(rf.title)
-                                                        .uiFont(.caption2.weight(.medium))
-                                                        .foregroundStyle(.primary)
-                                                        .fixedSize(horizontal: false, vertical: true)
-                                                    HStack(spacing: 6) {
-                                                        if !rf.file.isEmpty {
-                                                            Text(rf.file)
-                                                                .uiFont(.caption2.monospaced())
-                                                                .foregroundStyle(.secondary)
-                                                                .lineLimit(1)
-                                                                .truncationMode(.middle)
-                                                        }
-                                                        if rf.requiresRevoke {
-                                                            Text(t("🔑 キー失効要確認", "🔑 Revoke key"))
-                                                                .uiFont(.caption2.weight(.semibold))
-                                                                .foregroundStyle(.orange)
-                                                        }
-                                                    }
-                                                }
-                                                Spacer(minLength: 0)
-                                            }
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 5)
-                                            .background(Color(nsColor: .textBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
-                                        }
+                                    }
+                                    if !ev.timeLabel.isEmpty {
+                                        let rel = ev.relativeLabel.isEmpty ? "" : " (\(ev.relativeLabel))"
+                                        Text("· \(ev.timeLabel)\(rel)")
+                                            .uiFont(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    } else if !ev.relativeLabel.isEmpty {
+                                        Text("· \(ev.relativeLabel)")
+                                            .uiFont(.caption2)
+                                            .foregroundStyle(.tertiary)
                                     }
                                 }
-                                .padding(.leading, 20)
-                                .padding(.top, 2)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }.help(ev.allTimes)
+                            Spacer()
+                            if ev.resolvedCount > 0 {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        if isExpanded {
+                                            expandedResolvedEventIds.remove(ev.id)
+                                        } else {
+                                            expandedResolvedEventIds.insert(ev.id)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(t("✓ \(ev.resolvedCount)件解消", "✓ \(ev.resolvedCount) fixed"))
+                                            .uiFont(.caption2.bold().monospacedDigit())
+                                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                            .uiFont(.system(size: 8, weight: .bold))
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        SemanticColors.role("successText").opacity(isExpanded ? 0.28 : 0.16),
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(
+                                                SemanticColors.role("successText").opacity(isExpanded ? 0.65 : 0.0),
+                                                lineWidth: 1
+                                            )
+                                    )
+                                    .foregroundStyle(SemanticColors.role("successText"))
+                                }
+                                .buttonStyle(.plain)
+                                .help(t("クリックして解消された対象を表示", "Click to view resolved findings"))
+                                .onHover { hovering in
+                                    hovering ? NSCursor.pointingHand.push() : NSCursor.pop()
+                                }
+                            } else if monitorScope != .commits && ["completed", "legacy"].contains(ev.phase) {
+                                Text(t("指摘 \(ev.findings)件", "\(ev.findings) items"))
+                                    .uiFont(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+
+                        if isExpanded && ev.resolvedCount > 0 {
+                            VStack(alignment: .leading, spacing: 5) {
+                                if ev.resolvedFindings.isEmpty {
+                                    Text(t("このコミットで解消された詳細項目は記録されていません。", "No detailed resolved items recorded for this commit."))
+                                        .uiFont(.caption2)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    ForEach(ev.resolvedFindings) { rf in
+                                        let badge = resolvedSeverityBadge(rf.severity)
+                                        HStack(alignment: .top, spacing: 6) {
+                                            Text(badge.label)
+                                                .uiFont(.caption2.bold())
+                                                .foregroundStyle(badge.color)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(badge.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(rf.title)
+                                                    .uiFont(.caption2.weight(.medium))
+                                                    .foregroundStyle(.primary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                HStack(spacing: 6) {
+                                                    if !rf.file.isEmpty {
+                                                        Text(rf.file)
+                                                            .uiFont(.caption2.monospaced())
+                                                            .foregroundStyle(.secondary)
+                                                            .lineLimit(1)
+                                                            .truncationMode(.middle)
+                                                    }
+                                                    if rf.requiresRevoke {
+                                                        Text(t("🔑 キー失効要確認", "🔑 Revoke key"))
+                                                            .uiFont(.caption2.weight(.semibold))
+                                                            .foregroundStyle(.orange)
+                                                    }
+                                                }
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(Color(nsColor: .textBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                                    }
+                                }
+                            }
+                            .padding(.leading, 20)
+                            .padding(.top, 2)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(minHeight: activityRowHeight)
+                    .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
                 }
             }
         }
