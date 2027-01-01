@@ -17,6 +17,27 @@ import server  # noqa: E402
 
 
 class TestCommitMonitor(unittest.TestCase):
+    def test_review_notices(self):
+        import notifier
+        for blocked,label in [(True,"検証不能"), (False,"要確認")]:
+            messages = notifier._build_notification_messages(
+                [dict(repo="demo",resolved_count=5,verification_blocked=blocked)], {})
+            for message in messages:
+                self.assertNotIn("解消",message)
+                self.assertIn(label,message)
+
+    def test_old_undetected_request(self):
+        state = dict(remediation_requests={"old":dict(repo="demo",status="resolved",resolution_evidence="undetected")})
+        summary = server.analyzer.get_remediation_summary(state)
+        self.assertEqual(summary["requested_count"],1)
+        self.assertEqual(summary["resolved_count"],0)
+        old = state["remediation_requests"]["old"]
+        old.pop("resolution_evidence")
+        self.assertEqual(server.analyzer.get_remediation_summary(state)["resolved_count"], 0)
+        self.assertEqual(old["status"], "resolved")
+        old["resolution_evidence"] = "manual"
+        self.assertEqual(server.analyzer.get_remediation_summary(state)["resolved_count"], 1)
+
     def setUp(self):
         # Never send fixture results to macOS or a configured webhook.
         patcher = mock.patch("notifier.dispatch_monitor_notifications")
@@ -192,6 +213,7 @@ class TestCommitMonitor(unittest.TestCase):
                 self.assertEqual(status["detected_updates"][0]["repo"], "example-org/updated")
                 self.assertEqual(status["detected_updates"][0]["new_commit"], "3333333")
                 self.assertEqual(status["detected_updates"][0]["findings"], 1)
+                self.assertTrue(status["detected_updates"][0]["verification_blocked"])
                 self.assertEqual(status["detected_updates"][0]["resolved_count"], 1)
                 self.assertEqual(status["detected_updates"][0]["resolved_high_count"], 1)
                 self.assertEqual(

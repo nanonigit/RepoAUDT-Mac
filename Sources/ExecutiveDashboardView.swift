@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Charts
 import SwiftUI
 import UniformTypeIdentifiers
@@ -54,6 +55,9 @@ struct ExecResolvedFinding: Identifiable {
 }
 
 struct ExecCommitEvent: Identifiable {
+    let blocked: Bool
+    let remaining: Int
+    let revision: String
     let id: String
     let repo: String
     let oldCommit: String
@@ -825,9 +829,9 @@ struct ExecutiveDashboardView: View {
                     let isExpanded = expandedResolvedEventIds.contains(ev.id)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Image(systemName: ev.resolvedCount > 0 ? "checkmark.seal.fill" : "arrow.triangle.branch")
+                            Image(systemName: ev.resolvedCount > 0 ? "questionmark.circle" : "arrow.triangle.branch")
                                 .uiFont(.caption)
-                                .foregroundStyle(ev.resolvedCount > 0 ? SemanticColors.role("successText") : SemanticColors.role("infoText"))
+                                .foregroundStyle(ev.resolvedCount > 0 ? (ev.blocked ? Color.orange : Color.yellow) : SemanticColors.role("infoText"))
                             VStack(alignment: .leading, spacing: 1) {
                                 if monitorScope != .commits {
                                     Text(ev.phaseLabel).uiFont(.caption2.bold()).foregroundStyle(ev.phaseColor)
@@ -856,6 +860,10 @@ struct ExecutiveDashboardView: View {
                                 }
                             }.help(ev.allTimes)
                             Spacer()
+                            if ev.remaining > 0 && monitorScope != .commits {
+                                Text(t("未解消 \(ev.remaining)件","\(ev.remaining) still present"))
+                                    .uiFont(.caption2).foregroundStyle(.red)
+                            }
                             if ev.resolvedCount > 0 {
                                 Button {
                                     withAnimation(.easeInOut(duration: 0.18)) {
@@ -867,7 +875,8 @@ struct ExecutiveDashboardView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text(t("✓ \(ev.resolvedCount)件再検出なし", "✓ \(ev.resolvedCount) not detected"))
+                                        Text(ev.blocked ? t("\(ev.resolvedCount)件 検証不能", "\(ev.resolvedCount) unverifiable") :
+                                            t("\(ev.resolvedCount)件 再検出なし", "\(ev.resolvedCount) not detected"))
                                             .uiFont(.caption2.bold().monospacedDigit())
                                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                                             .uiFont(.system(size: 8, weight: .bold))
@@ -875,20 +884,20 @@ struct ExecutiveDashboardView: View {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(
-                                        SemanticColors.role("successText").opacity(isExpanded ? 0.28 : 0.16),
+                                        (ev.blocked ? Color.orange : Color.yellow).opacity(isExpanded ? 0.28 : 0.16),
                                         in: Capsule()
                                     )
                                     .overlay(
                                         Capsule()
                                             .stroke(
-                                                SemanticColors.role("successText").opacity(isExpanded ? 0.65 : 0.0),
+                                                (ev.blocked ? Color.orange : Color.yellow).opacity(isExpanded ? 0.65 : 0.0),
                                                 lineWidth: 1
                                             )
                                     )
-                                    .foregroundStyle(SemanticColors.role("successText"))
+                                    .foregroundStyle((ev.blocked ? Color.orange : Color.yellow))
                                 }
                                 .buttonStyle(.plain)
-                                .help(t("クリックして再検出されなかった対象を表示", "Click to view resolved findings"))
+                                .help(t("クリックして再検出されなかった対象を表示", "Review missing findings"))
                                 .onHover { hovering in
                                     hovering ? NSCursor.pointingHand.push() : NSCursor.pop()
                                 }
@@ -901,11 +910,18 @@ struct ExecutiveDashboardView: View {
 
                         if isExpanded && ev.resolvedCount > 0 {
                             VStack(alignment: .leading, spacing: 5) {
+                                Text(ev.blocked
+                                     ? t("検査が未完了です。検査状況を確認して再解析してください。","Incomplete checks. Review coverage and rerun.")
+                                     : t("要確認 · 再検出なしだけでは修正を確認できません。","Needs review · Absence alone does not verify a fix."))
+                                    .uiFont(.caption2).foregroundStyle(.secondary)
                                 if ev.resolvedFindings.isEmpty {
-                                    Text(t("このコミットで再検出されなかった詳細項目は記録されていません。", "No detailed resolved items recorded for this commit."))
+                                    Text(t("このコミットで再検出されなかった詳細項目は記録されていません。", "No details recorded for this commit."))
                                         .uiFont(.caption2)
                                         .foregroundStyle(.secondary)
                                 } else {
+                                    if ev.resolvedCount > ev.resolvedFindings.count {
+                                        Text(t("保存された明細は先頭","Only the first ") + String(ev.resolvedFindings.count) + t("件です。"," details were saved.")).uiFont(.caption2)
+                                    }
                                     ForEach(ev.resolvedFindings) { rf in
                                         let badge = resolvedSeverityBadge(rf.severity)
                                         HStack(alignment: .top, spacing: 6) {
@@ -916,6 +932,7 @@ struct ExecutiveDashboardView: View {
                                                 .padding(.vertical, 1)
                                                 .background(badge.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
                                             VStack(alignment: .leading, spacing: 2) {
+                                                FindingReviewControl(event: ev, finding: rf, english: english)
                                                 Text(rf.title)
                                                     .uiFont(.caption2.weight(.medium))
                                                     .foregroundStyle(.primary)
@@ -1277,7 +1294,7 @@ struct ExecutiveDashboardView: View {
                         color: scopedOverdueCount > 0 ? .orange : .secondary
                     )
                     miniStatTile(
-                        label: t("再検出なし", "Not detected"),
+                        label: t("依頼で確認済み", "Confirmed requests"),
                         value: "\(scopedResolvedCount)",
                         color: SemanticColors.role("successText")
                     )
@@ -1701,5 +1718,64 @@ private extension ExecutiveDashboardView {
                 executionGrid(["gitleaks","semgrep","trivy","ruff","checkov","trufflehog"])
             }
         }
+    }
+}
+
+/// Local review of one historical finding. Never changes scanner output or revocation records.
+private struct FindingReviewControl: View {
+    let event: ExecCommitEvent
+    let finding: ExecResolvedFinding
+    let english: Bool
+    @AppStorage private var review: String
+    @State private var showing = false
+    @State private var diff = false
+    @State private var retested = false
+
+    init(event: ExecCommitEvent, finding: ExecResolvedFinding, english: Bool) {
+        self.event = event
+        self.finding = finding
+        self.english = english
+        let identity = [event.repo, event.id, event.revision, finding.title, finding.file, finding.severity]
+        let digest = SHA256.hash(data: Data(identity.joined(separator: "\u{0}").utf8))
+        _review = AppStorage(wrappedValue: "", "monitor.review." + Data(digest).base64EncodedString())
+    }
+
+    var body: some View {
+        HStack {
+            if event.blocked {
+                Text(english ? "Unverifiable" : "検証不能").foregroundStyle(.orange)
+            } else {
+                switch review {
+                case "confirmed":
+                    Text(english ? "Manually verified" : "修正確認済み（手動）").foregroundStyle(.green)
+                case "open":
+                    Text(english ? "Unresolved" : "未解消").foregroundStyle(.red)
+                default:
+                    Text(english ? "Needs review" : "要確認").foregroundStyle(.yellow)
+                }
+                Button(english ? "Review…" : "判定を記録…") {
+                    diff = false
+                    retested = false
+                    showing = true
+                }
+                .buttonStyle(.link)
+                .popover(isPresented: $showing) {
+                    VStack(alignment:.leading, spacing:10) {
+                        Text(event.repo + " · " + event.newCommit).bold()
+                        Text(finding.title).fixedSize(horizontal:false,vertical:true)
+                        Text(english ? "Local record for this audit only. Requests and key revocation are tracked separately." : "この監査の端末内記録です。修正依頼とキー失効は別途確認してください。")
+                            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        Toggle(english ? "Reviewed the fix in the diff" : "差分で修正内容を確認した", isOn:$diff)
+                        Toggle(english ? "Verified the fix by retesting this revision" : "このコミットで再検査し、修正を確認した", isOn:$retested)
+                        HStack {
+                            Button(english ? "Reset" : "要確認に戻す") { review = ""; showing = false }
+                            Button(english ? "Unresolved" : "未解消") { review = "open"; showing = false }
+                            Button(english ? "Confirm fix" : "修正確認済み") { review = "confirmed"; showing = false }
+                                .disabled(!diff || !retested || event.revision.isEmpty)
+                        }.buttonStyle(.bordered)
+                    }.frame(width:360).padding()
+                }
+            }
+        }.uiFont(.caption2.bold())
     }
 }

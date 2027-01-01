@@ -132,6 +132,7 @@ def _build_notification_messages(
     total_new_p0 = 0
     total_new_p1 = 0
     total_resolved = 0
+    blocked_count = 0
     matched_repos: List[str] = []
 
     for upd in updated_items:
@@ -156,6 +157,9 @@ def _build_notification_messages(
         total_new_p0 += len(new_p0)
         total_new_p1 += len(new_p1)
         total_resolved += resolved_cnt
+        blocked = bool(upd.get("verification_blocked"))
+        if blocked:
+            blocked_count += resolved_cnt
 
         if fire_p0:
             highest_severity = "p0"
@@ -170,7 +174,8 @@ def _build_notification_messages(
         if len(new_p1) > 0:
             parts.append(f"⚠️ 新規P1 +{len(new_p1)}件")
         if resolved_cnt > 0:
-            parts.append(f"✅ 解消 {resolved_cnt}件")
+            label = "検証不能" if blocked else "再検出なし・要確認"
+            parts.append(f"{label} {resolved_cnt}件")
         if not parts:
             parts.append(f"残存指摘 {findings_cnt}件")
 
@@ -184,12 +189,17 @@ def _build_notification_messages(
     if not matched_lines_chat:
         return None
 
+    review = []
+    if blocked_count:
+        review.append(f"検証不能 {blocked_count}件")
+    if total_resolved > blocked_count:
+        review.append(f"再検出なし・要確認 {total_resolved - blocked_count}件")
     if highest_severity == "p0":
         title = f"🚨 RepoAUDT Mac — 新規 P0 検出 (+{total_new_p0}件)"
     elif highest_severity == "p1":
         title = f"⚠️ RepoAUDT Mac — 新規 P1 検出 (+{total_new_p1}件)"
     elif highest_severity == "resolved":
-        title = f"✅ RepoAUDT Mac — {total_resolved}件の指摘が解消"
+        title = "RepoAUDT Mac — " + " / ".join(review)
     else:
         title = f"🔄 RepoAUDT Mac — 新着コミット検知 ({len(matched_repos)}件)"
 
@@ -199,7 +209,7 @@ def _build_notification_messages(
     if total_new_p1 > 0:
         summary_bits.append(f"新規P1: +{total_new_p1}件")
     if total_resolved > 0:
-        summary_bits.append(f"解消: {total_resolved}件")
+        summary_bits.extend(review)
     repo_preview = ", ".join(matched_repos[:2]) + (f" 他{len(matched_repos) - 2}件" if len(matched_repos) > 2 else "")
     macos_body = f"{repo_preview}" + (f" — {' / '.join(summary_bits)}" if summary_bits else " を再監査しました")
 

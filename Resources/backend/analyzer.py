@@ -2940,12 +2940,12 @@ def delete_saved_diagram(diagram_id: Optional[str] = None, category: Optional[st
 
 
 def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
-    """Reconcile requested remediations against current active findings to auto-detect fixes.
+    """Reconcile requested remediations against current active findings without inferring fixes from absence.
 
     - Migrates tracked requests whose fingerprint format changed (e.g. adding :line)
       when the same (repo, file, title) finding is still active, instead of falsely
       marking them resolved.
-    - Skips auto-resolution for repositories whose latest scan errored.
+    - Records absence only when the latest scan has complete evidence.
     """
     raw_reqs = state.get("remediation_requests")
     if not isinstance(raw_reqs, dict) or not raw_reqs:
@@ -2992,6 +2992,15 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
             continue
         repo_name = str(rec.get("repo") or "").strip()
         status = str(rec.get("status") or "requested").lower()
+        if status == "resolved" and rec.get("resolution_evidence") == "undetected":
+            rec["status"] = status = "requested"
+            rec["undetected_commit"] = rec.pop("resolved_commit", None)
+            rec["undetected_at"] = rec.pop("resolved_at", None)
+            changed = True
+        if fp in active_fps and rec.get("resolution_evidence") == "undetected":
+            for field in ("resolution_evidence", "undetected_at", "undetected_commit"):
+                rec.pop(field, None)
+            changed = True
         if fp in active_fps:
             if status == "resolved":
                 rec.pop("resolution_evidence", None)
@@ -3021,12 +3030,11 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
         if repo_name and repo_name in errored_repos:
             continue
 
-        # Only mark resolved if the repository still exists in saved analyses
-        if status == "requested" and repo_name and repo_commits.get(repo_name):
-            rec["status"] = "resolved"
+        sha = repo_commits.get(repo_name)
+        if status == "requested" and sha and rec.get("undetected_commit") != sha:
             rec["resolution_evidence"] = "undetected"
-            rec["resolved_at"] = now_iso
-            rec["resolved_commit"] = repo_commits.get(repo_name, "")
+            rec["undetected_at"] = now_iso
+            rec["undetected_commit"] = sha
             changed = True
     return changed
 
@@ -3067,6 +3075,10 @@ def get_remediation_summary(state: Optional[Dict[str, Any]] = None) -> Dict[str,
         if not isinstance(rec, dict):
             continue
         entry = dict(rec)
+        # Keep old records intact. An old automatic closure has no proof of a fix.
+        if entry.get("status") == "resolved" and entry.get("resolution_evidence") != "manual":
+            entry["previous_status"] = "resolved"
+            entry["status"] = "requested"
         entry.setdefault("fingerprint", fp)
         matched = by_fp.get(fp)
         if matched is None:
@@ -3166,6 +3178,7 @@ def mark_remediation_requests(
                 "file": str(it.get("file") or existing.get("file") or "").strip(),
                 "tier": str(it.get("tier") or it.get("priority_tier") or existing.get("tier") or "P1").upper(),
                 "status": item_status,
+                "resolution_evidence": "manual" if item_status == "resolved" else None,
                 "requested_at": str(it.get("requested_at") or existing.get("requested_at") or now_iso),
                 "resolved_at": it.get("resolved_at") if item_status == "resolved" else None,
                 "resolved_commit": it.get("resolved_commit") if item_status == "resolved" else None,

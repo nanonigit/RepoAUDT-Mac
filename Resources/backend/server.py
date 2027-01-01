@@ -621,6 +621,8 @@ class SyncDaemon:
                         failures += 1
                         self._publish_events([event])
                         continue
+                    from aspm_engine import evidence_gaps
+                    gaps = evidence_gaps(new_diagram)
                     after_sigs = self._collect_finding_signatures(new_diagram)
                     resolved_list = [
                         info for k, info in before_sigs.items() if k not in after_sigs
@@ -666,6 +668,10 @@ class SyncDaemon:
                         "old_commit": saved_commit[:7] if saved_commit else "",
                         "new_commit": latest_sha[:7],
                         "findings": findings_cnt,
+                        # Legacy resolved_* keys mean absent from the new report only.
+                        "verification_blocked": bool(gaps),
+                        "verification_gaps": gaps,
+                        "persisting_count": len(before_sigs.keys() & after_sigs.keys()),
                         "resolved_count": len(resolved_list),
                         "resolved_high_count": resolved_high_count,
                         "resolved_findings": resolved_list[:15],

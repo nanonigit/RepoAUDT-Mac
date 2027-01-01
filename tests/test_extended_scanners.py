@@ -188,10 +188,10 @@ class TestExtendedScanners(unittest.TestCase):
                     }
                 })
                 after_fix = analyzer.get_remediation_summary()
-                self.assertEqual(after_fix["requested_count"], 0)
-                self.assertEqual(after_fix["resolved_count"], 1)
-                self.assertEqual(after_fix["requests"][fp]["status"], "resolved")
-                self.assertEqual(after_fix["requests"][fp]["resolved_commit"], "2222bbbb")
+                self.assertEqual(after_fix["requested_count"], 1)
+                self.assertEqual(after_fix["resolved_count"], 0)
+                self.assertEqual(after_fix["requests"][fp]["status"], "requested")
+                self.assertEqual(after_fix["requests"][fp]["undetected_commit"], "2222bbbb")
 
                 # 3. Unmark/clear removes record
                 cleared = analyzer.mark_remediation_requests([{"fingerprint": fp}], requested=False)

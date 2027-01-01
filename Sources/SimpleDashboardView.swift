@@ -567,7 +567,7 @@ struct SimpleDashboardView: View {
                 simpleSummaryCard(
                     title: t("修正確認済み", "Verified Fixed"),
                     value: t("\(snapshot.remediationResolvedCount) 件", "\(snapshot.remediationResolvedCount)"),
-                    subtext: t("再チェックで解消を確認済み", "Confirmed resolved on rescan"),
+                    subtext: t("修正依頼で手動確認済み", "Confirmed in request tracker"),
                     valueColor: SemanticColors.role("successText"),
                     subtextColor: .secondary
                 ) {

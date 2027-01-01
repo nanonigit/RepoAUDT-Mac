@@ -357,6 +357,8 @@ struct MainContentView: View {
     }
 
     private struct MonitorUpdateEvent: Identifiable, MonitorRecord {
+        let blocked: Bool
+        let remaining: Int
         let revision: String
         let failedAt: String
         let id: String
@@ -1010,7 +1012,7 @@ struct MainContentView: View {
                             Text(english ? "All" : "すべて").tag("all")
                             Text(english ? "Unrequested" : "未依頼").tag("unrequested")
                             Text(english ? "Requested" : "依頼済").tag("requested")
-                            Text(english ? "Not detected (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
+                            Text(english ? "Not detected (\(resolvedRecords.count))" : "再検出なし (\(resolvedRecords.count))").tag("resolved")
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
@@ -1189,7 +1191,7 @@ struct MainContentView: View {
                                         Text(localizedFindingTitle(rec.title))
                                             .uiFont(.subheadline.weight(.semibold))
                                             .lineLimit(2)
-                                        Text(english ? "Not detected" : "✓ 再検出なし")
+                                        Text(english ? "Not detected" : "再検出なし・要確認")
                                             .uiFont(.caption2.bold())
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1)
@@ -3109,6 +3111,7 @@ struct MainContentView: View {
         }
         let execUpdates: [ExecCommitEvent] = monitorScope.rows(monitorUpdates).map { u in
             ExecCommitEvent(
+                blocked: u.blocked, remaining: u.remaining, revision: u.revision,
                 id: u.id,
                 repo: u.repo,
                 oldCommit: monitorScope == .commits ? "" : u.oldCommit,
@@ -3767,7 +3770,7 @@ struct MainContentView: View {
                                     .foregroundStyle(scoreDelta > 0 ? SemanticColors.role("dangerText") : SemanticColors.role("successText"))
                             }
                         }
-                        Text(english ? "New: +\(totalNew) · Resolved: -\(totalResolved)" : "新規: +\(totalNew) · 解消: -\(totalResolved)")
+                        Text(english ? "New: +\(totalNew) · Not detected: -\(totalResolved)" : "新規: +\(totalNew) · 再検出なし: -\(totalResolved)")
                             .uiFont(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
@@ -3830,7 +3833,7 @@ struct MainContentView: View {
                                             .foregroundStyle(SemanticColors.role("dangerText"))
                                     }
                                     if pt.resolvedCount > 0 {
-                                        Text(english ? "-\(pt.resolvedCount) fixed" : "解消-\(pt.resolvedCount)")
+                                        Text(english ? "-\(pt.resolvedCount) not detected" : "再検出なし-\(pt.resolvedCount)")
                                             .uiFont(.caption2.monospacedDigit())
                                             .foregroundStyle(SemanticColors.role("successText"))
                                     }
@@ -4018,13 +4021,13 @@ struct MainContentView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     } else {
-                        // 1b. Confirmed Resolved Findings (when delta < 0)
+                        // 1b. Confirmed Findings to review (when delta < 0)
                         GroupBox {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(
                                 english
-                                    ? "Resolved Findings (\(resolvedReqs.count + monitorResolved.count))"
-                                    : "修正・解消が確認された項目（\(resolvedReqs.count + monitorResolved.count)件）",
+                                    ? "Findings to review (\(resolvedReqs.count + monitorResolved.count))"
+                                    : "再検出なし・確認対象（\(resolvedReqs.count + monitorResolved.count)件）",
                                 systemImage: "checkmark.seal.fill"
                             )
                             .uiFont(.subheadline.weight(.semibold))
@@ -4893,7 +4896,7 @@ struct MainContentView: View {
                     Text(english ? "All" : "すべて").tag("all")
                     Text(english ? "Unrequested" : "未依頼").tag("unrequested")
                     Text(english ? "Requested" : "依頼済").tag("requested")
-                    Text(english ? "Not detected (\(resolvedRecords.count))" : "修正済 (\(resolvedRecords.count))").tag("resolved")
+                    Text(english ? "Not detected (\(resolvedRecords.count))" : "再検出なし (\(resolvedRecords.count))").tag("resolved")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -6147,7 +6150,7 @@ struct MainContentView: View {
                             .uiFont(.subheadline)
                     }
                     Toggle(isOn: $notifEventResolved) {
-                        Text(english ? "Existing findings are resolved by a commit" : "✅ 新着コミットで既存指摘が解消されたとき")
+                        Text(english ? "Previous findings not detected on re-audit" : "再監査で指摘が再検出されなかったとき")
                             .uiFont(.subheadline)
                     }
                     Toggle(isOn: $notifEventNewCommit) {
@@ -6594,7 +6597,7 @@ struct MainContentView: View {
         case "running", "interrupted", "superseded": return .orange
         case "failed": return .red
         case "history": return .secondary
-        default: return event.newCount > 0 ? .red : event.resolvedCount > 0 ? .green : .secondary
+        default: return event.newCount > 0 ? .red : event.resolvedCount > 0 ? .orange : .secondary
         }
     }
 
@@ -6643,12 +6646,9 @@ struct MainContentView: View {
                                 .background(pill.color.opacity(0.16), in: Capsule())
                                 .foregroundStyle(pill.color)
                         }
-                        Text(english ? "✓ \(upd.resolvedCount) resolved" : "✓ \(upd.resolvedCount)件解消")
+                        Text((upd.blocked ? (english ? "Unverifiable " : "検証不能 ") : (english ? "Review " : "再検出なし・要確認 ")) + String(upd.resolvedCount))
                             .uiFont(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(SemanticColors.role("successText").opacity(0.16), in: Capsule())
-                            .foregroundStyle(SemanticColors.role("successText"))
+                            .foregroundStyle(.orange)
                     }
                 } else if ["legacy", "completed"].contains(upd.phase) {
                     Text(english ? "Remaining: \(upd.findings)" : "残存指摘: \(upd.findings)件")
@@ -6663,7 +6663,7 @@ struct MainContentView: View {
                 Text(
                     english
                         ? "No findings resolved since the prior audit."
-                        : "前回監査から解消された既存指摘はありません（現在の指摘: \(upd.findings)件）。"
+                        : "前回監査から再検出されなかった指摘はありません（現在の指摘: \(upd.findings)件）。"
                 )
                 .uiFont(.caption)
                 .foregroundStyle(.secondary)
@@ -6673,7 +6673,7 @@ struct MainContentView: View {
                         resolvedFindingRow(item, repo: upd.repo)
                     }
                     if upd.resolvedCount > 8 {
-                        Text(english ? "…and \(upd.resolvedCount - 8) more resolved" : "…ほか \(upd.resolvedCount - 8) 件解消")
+                        Text(english ? "…and \(upd.resolvedCount - 8) more not detected" : "…ほか \(upd.resolvedCount - 8) 件再検出なし")
                             .uiFont(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -7056,6 +7056,8 @@ struct MainContentView: View {
                     )
                 }
                 let evt = MonitorUpdateEvent(
+                    blocked: u["verification_blocked"] as? Bool ?? false,
+                    remaining: u["persisting_count"] as? Int ?? 0,
                     revision: u["commit_sha"] as? String ?? newCommit,
                     failedAt: u["failed_at"] as? String ?? "",
                     id: key,
@@ -10373,7 +10375,7 @@ struct MainContentView: View {
         }
         lines.append("---")
         lines.append("")
-        lines.append("# ✅ 再検出されなかった指摘の AI 確認依頼（\(tierLabel) · 再検出なし \(records.count)件）")
+        lines.append("# 再検出されなかった指摘の AI 確認依頼（\(tierLabel) · 再検出なし \(records.count)件）")
         lines.append("")
         lines.append("RepoAUDT Mac で再検出なしとなった上記 \(records.count) 件について、以下を確認してください：")
         lines.append("1. 最新コード（HEAD）から脆弱性・ハードコードされた認証情報が完全に除去されているか。")
