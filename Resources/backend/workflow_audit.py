@@ -39,13 +39,13 @@ def workflow_files(repo):
     )
 
 
-def read_small_file(path):
+def read_small_file(path, *, limit=MAX_FILE_BYTES):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             return None
-        content = stream.read(MAX_FILE_BYTES + 1)
-    return content if len(content) <= MAX_FILE_BYTES else None
+        content = stream.read(limit + 1)
+    return content if len(content) <= limit else None
 
 
 def parse_sarif(raw, staged, match_component):

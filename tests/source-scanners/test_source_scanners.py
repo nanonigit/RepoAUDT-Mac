@@ -28,6 +28,57 @@ class SourceScannerTests(unittest.TestCase):
             ["/usr/bin/git", *args], cwd=self.repo, check=True, capture_output=True
         )
 
+    def test_semgrep_process_success_with_errors(self):
+        raw = json.dumps(dict(results=[], errors=[dict(type="Timeout", message="private"), dict(type="Syntax error")])).encode()
+        with patch.object(source_scanners, "stage_sources", return_value=({"app.ts": 2},False)), patch.object(
+            source_scanners, "_semgrep_config",return_value="fixture.yaml"), patch.object(
+            source_scanners, "executable",side_effect=lambda tool: tool if tool=="semgrep" else None), patch.object(
+            source_scanners,"run_read_only",side_effect=[raw,b'{"results":[]}',b'{}']):
+            scan = lambda: source_scanners.scan_semgrep_and_trivy(self.repo,str)[2]
+            status = scan()
+            self.assertEqual(status["semgrep"], "partial")
+            self.assertEqual(status["semgrep_errors"], {"total":2,"timeouts":1})
+            self.assertNotIn("private",str(status))
+            self.assertEqual(scan()["semgrep"], "complete")
+            self.assertEqual(scan()["semgrep"], "tool_error")
+
+    def test_use_shared_public_rules(self):
+        body = b"rules:\n- id: fixture\n"
+        with patch.object(source_scanners, "_rule_cache", (0, b"")), patch.object(
+            source_scanners, "run_read_only", side_effect=[b"not yaml", body]) as get:
+            self.assertEqual(source_scanners._semgrep_config(self.root), "p/security-audit")
+            for directory in (self.root, self.repo):
+                config = Path(source_scanners._semgrep_config(directory))
+                self.assertEqual(config.parent, directory)
+                self.assertEqual(config.read_bytes(), body)
+            self.assertEqual(get.call_count, 2)
+
+    def test_large_lock_staged_without_truncation(self):
+        data = b"x" * 530000
+        (self.repo / "package-lock.json").write_bytes(data)
+        self.git("add", "package-lock.json")
+        stage = self.root / "stage"
+        stage.mkdir()
+        _, partial = source_scanners.stage_sources(self.repo,stage,{},python_only=False)
+        self.assertFalse(partial)
+        self.assertEqual((stage / "package-lock.json").read_bytes(),data)
+        with patch.object(source_scanners,"MAX_SOURCE_BYTES",100):
+            files, partial = source_scanners.stage_sources(self.repo,stage,{},python_only=False)
+            self.assertTrue(partial)
+            self.assertFalse(files)
+
+    def test_detector_bytes(self):
+        sample = {"DetectorName":"Example","Raw":"do-not-record",
+                  "SourceMetadata":{"Data":{"Filesystem":{"file": "src/app.ts","line":7}}}}
+        with patch.object(source_scanners,"executable",return_value="trufflehog"), patch.object(
+            source_scanners,"run_read_only",side_effect=[json.dumps(sample).encode(),b"{broken",b""]):
+            items, status = source_scanners.scan_trufflehog(self.repo,str)
+            self.assertEqual(status,"complete")
+            self.assertEqual(len(items),1)
+            self.assertNotIn("do-not-record",str(items))
+            self.assertEqual(source_scanners.scan_trufflehog(self.repo,str)[1],"tool_error")
+            self.assertEqual(source_scanners.scan_trufflehog(self.repo,str),([], "complete"))
+
     def test_only_tracked_regular_files_are_staged(self):
         (self.repo / "tracked.py").write_text("x = 1\n")
         (self.repo / "untracked.py").write_text("x = 2\n")

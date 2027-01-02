@@ -207,4 +207,7 @@ class WorkflowAuditTests(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0]["scanner"], "actionlint")
         self.assertEqual(findings[0]["rule_id"], "actionlint-shellcheck")
+        self.assertEqual(findings[0]["severity"], "low")
+        errors = raw.replace(b"SC2086:", b"SC2086:error:")
+        findings = workflow_audit.parse_actionlint(errors, {uri: 10}, lambda _: "CI")
         self.assertEqual(findings[0]["severity"], "medium")

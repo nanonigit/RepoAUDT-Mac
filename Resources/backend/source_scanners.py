@@ -6,12 +6,16 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from workflow_audit import MAX_REPORT_BYTES, read_small_file
 
-MAX_TRACKED_FILES = 3000
-MAX_SOURCE_BYTES = 32 * 1024 * 1024
+MAX_TRACKED_FILES = 12000
+MAX_SOURCE_FILE_BYTES = 16 * 1024 * 1024
+MAX_SCAN_OUTPUT = 32 * 1024 * 1024
+MAX_SOURCE_BYTES = 512 * 1024 * 1024
 TOOL_DIRS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
 RULE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 RUFF_RULES = {
@@ -31,7 +35,7 @@ def executable(name):
     )
 
 
-def run_read_only(command, directory, environment, *, allowed=(0,), timeout=30):
+def run_read_only(command, directory, environment, *, allowed=(0,), timeout=30, output_limit=MAX_REPORT_BYTES):
     with tempfile.TemporaryFile() as output:
         result = subprocess.run(
             command,
@@ -46,8 +50,8 @@ def run_read_only(command, directory, environment, *, allowed=(0,), timeout=30):
         if result.returncode not in allowed:
             raise ValueError("Scanner failed")
         output.seek(0)
-        raw = output.read(MAX_REPORT_BYTES + 1)
-        if len(raw) > MAX_REPORT_BYTES:
+        raw = output.read(output_limit + 1)
+        if len(raw) > output_limit:
             raise ValueError("Scanner output exceeded limit")
         return raw
 
@@ -90,7 +94,7 @@ def stage_sources(repo, directory, environment, *, python_only):
             partial = True
             continue
         try:
-            content = read_small_file(source)
+            content = read_small_file(source, limit=min(MAX_SOURCE_FILE_BYTES, bytes_left))
         except OSError:
             partial = True
             continue
@@ -100,7 +104,7 @@ def stage_sources(repo, directory, environment, *, python_only):
         target = directory / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
-        files[path] = len(content.splitlines())
+        files[path] = content.count(b"\n") + int(bool(content) and not content.endswith(b"\n"))
         bytes_left -= len(content)
     return files, partial
 
@@ -380,6 +384,7 @@ def scan_source(repo, match_component, *, include_quality=True):
                     directory,
                     environment,
                     allowed=(0, 1) if name == "ruff" else (0, 10),
+                    timeout=120, output_limit=MAX_SCAN_OUTPUT,
                 )
                 findings.extend(
                     parse_findings(name, raw, directory, selected, match_component)
@@ -646,8 +651,6 @@ def _is_safe_dynamic_urllib(relative: str, src_lines: List[str], line: int) -> b
 def parse_semgrep(raw, directory, files, match_component):
     """Parse Semgrep JSON output into normalized SAST findings."""
     text = raw.decode("utf-8", errors="ignore").strip() if isinstance(raw, (bytes, bytearray)) else str(raw).strip()
-    if not text:
-        return []
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("Unexpected Semgrep JSON output")
@@ -937,8 +940,6 @@ def _is_internal_alb_terraform(repo_dir: Optional[Path], target: str) -> bool:
 def parse_trivy(raw, files, match_component, *, repo_dir: Optional[Path] = None):
     """Parse Trivy FS JSON output into (misconfig_findings, vulnerability_advisories)."""
     text = raw.decode("utf-8", errors="ignore").strip() if isinstance(raw, (bytes, bytearray)) else str(raw).strip()
-    if not text:
-        return [], []
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("Unexpected Trivy JSON output")
@@ -1037,6 +1038,32 @@ def parse_trivy(raw, files, match_component, *, repo_dir: Optional[Path] = None)
     return findings, advisories
 
 
+_RULE_LOCK = threading.Lock()
+_rule_cache = (0.0, b"")
+
+
+def _semgrep_config(root):
+    """Share the official public rules between scans, never a repository's configuration."""
+    global _rule_cache
+    with _RULE_LOCK:
+        expires, body = _rule_cache
+        if time.monotonic() >= expires or not body:
+            try:
+                body = run_read_only(
+                    ["/usr/bin/curl", "-q", "-fsS", "--max-time", "30", "--max-filesize",
+                     str(MAX_REPORT_BYTES), "https://semgrep.dev/c/p/security-audit"],
+                    root, {"PATH": "/usr/bin:/bin"}, timeout=35,
+                )
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                return "p/security-audit"
+            if not body.startswith(b"rules:") or b"\n- id:" not in body:
+                return "p/security-audit"
+            _rule_cache = (time.monotonic() + 3600, body)
+    path = root / "security-audit.yaml"
+    path.write_bytes(body)
+    return str(path)
+
+
 def scan_semgrep_and_trivy(repo, match_component, *, include_sast=True, include_vuln=True):
     """Run Semgrep and Trivy on tracked working-tree files with bounded timeouts."""
     binaries = {
@@ -1088,21 +1115,34 @@ def scan_semgrep_and_trivy(repo, match_component, *, include_sast=True, include_
                 binaries["semgrep"],
                 "scan",
                 "--config",
-                "p/security-audit",
+                _semgrep_config(root),
+                "--no-rewrite-rule-ids",
+                "--jobs",
+                "2",
                 "--json",
                 "--quiet",
                 "--no-git-ignore",
                 "--metrics=off",
                 "--timeout",
-                "10",
+                "45",
                 "--max-target-bytes",
-                "262144",
+                str(MAX_SOURCE_FILE_BYTES),
                 ".",
             ]
             try:
-                raw = run_read_only(cmd, directory, base_env, allowed=(0, 1), timeout=35)
+                raw = run_read_only(cmd, directory, base_env, allowed=(0, 1), timeout=900, output_limit=MAX_SCAN_OUTPUT)
+                report = json.loads(raw)
+                if not isinstance(report, dict) or not isinstance(report.get("results"), list):
+                    raise ValueError("Missing Semgrep results")
+                errors = report.get("errors", [])
+                if not isinstance(errors, list):
+                    raise ValueError("Invalid Semgrep diagnostics")
                 sast_findings.extend(parse_semgrep(raw, directory, files, match_component))
-                statuses["semgrep"] = "partial" if partial else "complete"
+                if errors:
+                    # Store counts only. Diagnostics may contain source snippets.
+                    timeouts = sum(isinstance(e, dict) and e.get("type") == "Timeout" for e in errors)
+                    statuses["semgrep_errors"] = {"total": len(errors), "timeouts": timeouts}
+                statuses["semgrep"] = "partial" if partial or errors else "complete"
             except subprocess.TimeoutExpired:
                 statuses["semgrep"] = "timeout"
             except (OSError, ValueError, KeyError, TypeError):
@@ -1123,11 +1163,11 @@ def scan_semgrep_and_trivy(repo, match_component, *, include_sast=True, include_
                 "json",
                 "--quiet",
                 "--timeout",
-                "30s",
+                "240s",
                 ".",
             ]
             try:
-                raw = run_read_only(cmd, directory, base_env, allowed=(0,), timeout=35)
+                raw = run_read_only(cmd, directory, base_env, allowed=(0,), timeout=255, output_limit=MAX_SCAN_OUTPUT)
                 misconfs, vulns = parse_trivy(raw, files, match_component, repo_dir=directory)
                 lic_findings, lic_summary = parse_trivy_licenses(raw, files, match_component)
                 if include_sast:
@@ -1228,7 +1268,7 @@ def scan_git_history_secrets(repo: Path, match_component, *, max_commits: int = 
     ]
     base_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
     try:
-        raw = run_read_only(cmd, repo_path, base_env, allowed=(0, 10), timeout=35)
+        raw = run_read_only(cmd, repo_path, base_env, allowed=(0, 10), timeout=240, output_limit=MAX_SCAN_OUTPUT)
         return parse_gitleaks_git(raw, match_component, repo_root=repo_path), "complete"
     except subprocess.TimeoutExpired:
         return [], "timeout"
@@ -1306,20 +1346,18 @@ def scan_hadolint(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], st
         return [], "tool_error"
 
 
-def parse_trufflehog(raw: str, match_component) -> List[Dict[str, Any]]:
+def parse_trufflehog(raw, match_component) -> List[Dict[str, Any]]:
     """Parse TruffleHog NDJSON output without ever exposing raw secret values."""
     findings: List[Dict[str, Any]] = []
     seen = set()
-    for line_str in (raw or "").splitlines():
-        line_str = line_str.strip()
-        if not line_str or not line_str.startswith("{"):
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+    for line_str in raw.splitlines():
+        if not line_str.strip():
             continue
-        try:
-            item = json.loads(line_str)
-        except ValueError:
-            continue
+        item = json.loads(line_str)
         if not isinstance(item, dict):
-            continue
+            raise ValueError("Unexpected detector response")
         detector = str(item.get("DetectorName") or item.get("DetectorType") or "Secret").strip()
         fs_meta = (
             (item.get("SourceMetadata") or {}).get("Data") or {}
@@ -1378,7 +1416,7 @@ pnpm-lock\.yaml$
         ]
         base_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
         try:
-            raw = run_read_only(cmd, repo_path, base_env, allowed=(0, 183), timeout=35)
+            raw = run_read_only(cmd, repo_path, base_env, allowed=(0, 183), timeout=120, output_limit=MAX_SCAN_OUTPUT)
             return parse_trufflehog(raw, match_component), "complete"
         except subprocess.TimeoutExpired:
             return [], "timeout"
