@@ -2079,6 +2079,78 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             force_flag = "force=1" in self.path
             self._send_json(200, collect_audit_engines_status(force=force_flag))
             return
+        if self.path.startswith("/api/orchestrator/tasks"):
+            import audit_orchestrator
+            state = analyzer.load_saved_analyses()
+            self._send_json(200, audit_orchestrator.sync_tasks_from_state(state))
+            return
+        if self.path.startswith("/api/finding/snippet"):
+            import audit_orchestrator
+            parsed_url = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            did = (qs.get("diagram_id") or [""])[0].strip()
+            repo_q = (qs.get("repo") or [""])[0].strip()
+            file_q = (qs.get("file") or [""])[0].strip()
+            try:
+                radius = max(2, min(20, int((qs.get("radius") or ["6"])[0])))
+            except ValueError:
+                radius = 6
+            state = analyzer.load_saved_analyses()
+            local_path = ""
+            repo_name = repo_q
+            for d in state.get("diagrams") or []:
+                if not isinstance(d, dict) or d.get("is_root"):
+                    continue
+                if (did and str(d.get("id") or "") == did) or (repo_q and str(d.get("repo") or "") == repo_q):
+                    local_path = str(d.get("local_path") or "").strip()
+                    repo_name = str(d.get("repo") or repo_name).strip()
+                    break
+            if (not local_path or not Path(local_path).is_dir()) and repo_name and "/" in repo_name:
+                cand = Path.home() / "Git" / repo_name
+                if cand.is_dir():
+                    local_path = str(cand)
+            clean_file = file_q.split(" (Target:", 1)[0].strip()
+            parts = clean_file.split(":")
+            rel = parts[0].strip().lstrip("/")
+            line_no = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+            if not local_path or not rel:
+                self._send_json(200, {"ok": False, "error": "ローカルリポジトリが見つかりません", "lines": []})
+                return
+            try:
+                base = Path(local_path).resolve()
+                target = (base / rel).resolve()
+                if not str(target).startswith(str(base)) or not target.is_file():
+                    self._send_json(200, {"ok": False, "error": f"ファイルが見つかりません: {rel}", "lines": []})
+                    return
+                raw_bytes = target.read_bytes()
+                if b"\x00" in raw_bytes[:2048]:
+                    self._send_json(200, {"ok": False, "error": f"バイナリファイルのためコード表示できません ({len(raw_bytes):,} bytes)", "lines": []})
+                    return
+                all_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+                start = max(0, line_no - 1 - radius)
+                end = min(len(all_lines), line_no + radius)
+                out_lines = []
+                was_redacted = False
+                for idx in range(start, end):
+                    orig = all_lines[idx]
+                    safe = audit_orchestrator._redact_secrets(orig)
+                    if safe != orig:
+                        was_redacted = True
+                    out_lines.append({
+                        "num": idx + 1,
+                        "text": safe[:260],
+                        "is_target": (idx + 1) == line_no,
+                    })
+                self._send_json(200, {
+                    "ok": True,
+                    "path": rel,
+                    "target_line": line_no,
+                    "redacted": was_redacted,
+                    "lines": out_lines,
+                })
+            except Exception as exc:
+                self._send_json(200, {"ok": False, "error": str(exc)[:200], "lines": []})
+            return
         if self.path.startswith("/api/dast/state"):
             self._send_json(200, get_dast_state())
             return
@@ -2729,6 +2801,106 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             if hasattr(self.server, "news"):
                 self.server.news.start(True)
             self._send_json(200, _SYNC_DAEMON.trigger_check_async())
+            return
+
+        if self.path.startswith("/api/orchestrator/sync"):
+            try:
+                import audit_orchestrator
+                state = analyzer.load_saved_analyses()
+                self._send_json(200, audit_orchestrator.sync_tasks_from_state(state))
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if self.path.startswith("/api/orchestrator/verify"):
+            try:
+                import audit_orchestrator
+                body = json.loads(body_raw) if body_raw else {}
+                raw_ids = body.get("task_ids")
+                task_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else None
+                limit = int(body.get("limit") or 10)
+                self._send_json(200, audit_orchestrator.trigger_verify_async(task_ids=task_ids, limit=limit))
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if self.path.startswith("/api/orchestrator/approve"):
+            try:
+                import audit_orchestrator
+                body = json.loads(body_raw) if body_raw else {}
+                task_id = str(body.get("task_id") or "").strip()
+                create_issue = bool(body.get("create_issue", False))
+                assign_copilot = bool(body.get("assign_copilot", True))
+                note = str(body.get("note") or "").strip()
+
+                def _mark_rem(task_obj: Dict[str, Any]) -> None:
+                    analyzer.set_remediation_requests(
+                        [{
+                            "fingerprint": task_obj.get("fingerprint") or task_obj.get("id"),
+                            "repo": task_obj.get("repo") or "",
+                            "title": task_obj.get("title") or "",
+                            "file": task_obj.get("file") or "",
+                            "tier": task_obj.get("priority_tier") or "P1",
+                        }],
+                        requested=True,
+                    )
+
+                res = audit_orchestrator.approve_task(
+                    task_id,
+                    create_issue=create_issue,
+                    assign_copilot=assign_copilot,
+                    note=note,
+                    remediation_marker=_mark_rem,
+                )
+                self._send_json(200, res)
+            except KeyError as exc:
+                self._send_json(404, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if self.path.startswith("/api/orchestrator/dismiss"):
+            try:
+                import audit_orchestrator
+                body = json.loads(body_raw) if body_raw else {}
+                task_id = str(body.get("task_id") or "").strip()
+                suppress = bool(body.get("suppress", True))
+                note = str(body.get("note") or "").strip()
+
+                def _suppress_finding(task_obj: Dict[str, Any]) -> None:
+                    if not suppress:
+                        return
+                    fp = str(task_obj.get("fingerprint") or "").strip()
+                    if fp:
+                        analyzer.set_finding_triage(
+                            fp,
+                            action="ignore",
+                            reason="false_positive",
+                            note=note or "Dismissed via Audit Task Board",
+                        )
+
+                res = audit_orchestrator.dismiss_task(
+                    task_id,
+                    note=note,
+                    suppressor=_suppress_finding if suppress else None,
+                )
+                self._send_json(200, res)
+            except KeyError as exc:
+                self._send_json(404, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if self.path.startswith("/api/orchestrator/reopen"):
+            try:
+                import audit_orchestrator
+                body = json.loads(body_raw) if body_raw else {}
+                task_id = str(body.get("task_id") or "").strip()
+                self._send_json(200, audit_orchestrator.reopen_task(task_id))
+            except KeyError as exc:
+                self._send_json(404, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
             return
 
         if self.path.startswith("/api/engines/update-db"):

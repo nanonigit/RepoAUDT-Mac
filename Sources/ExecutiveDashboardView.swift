@@ -32,6 +32,108 @@ struct ExecRepoSummary: Identifiable, Hashable {
     var totalFindings: Int { p0 + p1 + p2 + p3 }
 }
 
+struct DatedMetricPoint: Identifiable {
+    let id: String
+    let date: Date
+    let value: Int
+}
+
+struct DateSparklineView: View {
+    let points: [DatedMetricPoint]
+    let color: Color
+    var height: CGFloat = 32
+
+    private var sortedPoints: [DatedMetricPoint] {
+        points.sorted { $0.date < $1.date }
+    }
+
+    private func formatTick(_ date: Date, spanSeconds: TimeInterval) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        if spanSeconds < 36 * 3600 {
+            fmt.dateFormat = "M/d HH:mm"
+        } else {
+            fmt.dateFormat = "M/d"
+        }
+        return fmt.string(from: date)
+    }
+
+    var body: some View {
+        let pts = sortedPoints
+        let minDate = pts.first?.date
+        let maxDate = pts.last?.date
+        let spanSec = (minDate != nil && maxDate != nil) ? maxDate!.timeIntervalSince(minDate!) : 0
+        let minVal = pts.map(\.value).min() ?? 0
+        let maxVal = pts.map(\.value).max() ?? 0
+        let yLow = max(0, minVal - 1)
+        let yHigh = max(yLow + 2, maxVal + max(1, (maxVal - minVal) / 5))
+
+        VStack(alignment: .leading, spacing: 2) {
+            if pts.count >= 2 && spanSec > 0 {
+                Chart(pts) { pt in
+                    AreaMark(
+                        x: .value("Date", pt.date),
+                        yStart: .value("Base", yLow),
+                        yEnd: .value("Count", pt.value)
+                    )
+                    .interpolationMethod(.monotone)
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [color.opacity(0.22), color.opacity(0.01)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    LineMark(
+                        x: .value("Date", pt.date),
+                        y: .value("Count", pt.value)
+                    )
+                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(color.opacity(0.9))
+
+                    if pt.id == pts.last?.id {
+                        PointMark(
+                            x: .value("Date", pt.date),
+                            y: .value("Count", pt.value)
+                        )
+                        .symbolSize(16)
+                        .foregroundStyle(color)
+                    }
+                }
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .chartYScale(domain: yLow...yHigh)
+                .frame(height: height)
+            } else {
+                GeometryReader { geo in
+                    Path { p in
+                        let y = geo.size.height * 0.5
+                        p.move(to: CGPoint(x: 0, y: y))
+                        p.addLine(to: CGPoint(x: geo.size.width, y: y))
+                    }
+                    .stroke(Color.secondary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
+                .frame(height: height)
+            }
+
+            if let firstD = minDate, let lastD = maxDate {
+                HStack {
+                    Text(formatTick(firstD, spanSeconds: spanSec))
+                    Spacer(minLength: 4)
+                    if spanSec > 60 {
+                        Text(formatTick(lastD, spanSeconds: spanSec))
+                    }
+                }
+                .uiFont(.system(size: 8.5).monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+            }
+        }
+    }
+}
+
 struct ExecHistoryPoint: Identifiable {
     let id: String
     var repo = ""
@@ -563,7 +665,8 @@ struct ExecutiveDashboardView: View {
                         detail: delta(0),
                         icon: "flame.fill",
                         accent: p0Total > 0 ? Color(red: 0.92, green: 0.24, blue: 0.28) : .secondary,
-                        highlight: p0Total > 0
+                        highlight: p0Total > 0,
+                        sparklinePoints: tierDateSeries(tierIndex: 0, liveValue: p0Total)
                     ) {
                         actions.onOpenTier("P0", selectedRepoIdOrNil, "\(selectedRepoNamePrefix)" + t("P0 緊急対応一覧", "P0 Critical Findings"))
                     }
@@ -574,7 +677,8 @@ struct ExecutiveDashboardView: View {
                         detail: delta(1),
                         icon: "exclamationmark.triangle.fill",
                         accent: p1Total > 0 ? .orange : .secondary,
-                        highlight: p1Total > 0
+                        highlight: p1Total > 0,
+                        sparklinePoints: tierDateSeries(tierIndex: 1, liveValue: p1Total)
                     ) {
                         actions.onOpenTier("P1", selectedRepoIdOrNil, "\(selectedRepoNamePrefix)" + t("P1 最優先対応一覧", "P1 High Findings"))
                     }
@@ -585,7 +689,8 @@ struct ExecutiveDashboardView: View {
                         detail: delta(2),
                         icon: "wrench.and.screwdriver.fill",
                         accent: p2Total > 0 ? .yellow : .secondary,
-                        highlight: false
+                        highlight: false,
+                        sparklinePoints: tierDateSeries(tierIndex: 2, liveValue: p2Total)
                     ) {
                         actions.onOpenTier("P2", selectedRepoIdOrNil, "\(selectedRepoNamePrefix)" + t("P2 計画対応一覧", "P2 Planned Findings"))
                     }
@@ -596,7 +701,8 @@ struct ExecutiveDashboardView: View {
                         detail: delta(3),
                         icon: "info.circle.fill",
                         accent: p3Total > 0 ? SemanticColors.role("infoText") : .secondary,
-                        highlight: false
+                        highlight: false,
+                        sparklinePoints: tierDateSeries(tierIndex: 3, liveValue: p3Total)
                     ) {
                         actions.onOpenTier("P3", selectedRepoIdOrNil, "\(selectedRepoNamePrefix)" + t("P3 低優先一覧", "P3 Low Findings"))
                     }
@@ -649,6 +755,27 @@ struct ExecutiveDashboardView: View {
         )
     }
 
+    private func tierDateSeries(tierIndex: Int, liveValue: Int) -> [DatedMetricPoint] {
+        let scopedRepoName = isSingleRepoSelected ? (filteredRepos.first?.name ?? "") : ""
+        let rawPoints: [(Date, Int)] = snapshot.history.compactMap { pt in
+            if isSingleRepoSelected {
+                guard pt.repo == scopedRepoName, pt.tiers.indices.contains(tierIndex) else { return nil }
+                return (pt.date, pt.tiers[tierIndex])
+            } else {
+                if pt.totals.indices.contains(tierIndex) {
+                    return (pt.date, pt.totals[tierIndex])
+                }
+                if tierIndex == 0 { return (pt.date, pt.orgP0) }
+                if tierIndex == 1 { return (pt.date, pt.orgP1) }
+                return nil
+            }
+        }
+        let series = AuditPresentation.trend(rawPoints, comparison: comparison, now: Date(), live: liveValue)
+        return series.enumerated().map { idx, pair in
+            DatedMetricPoint(id: "t\(tierIndex)-\(comparison)-\(idx)", date: pair.0, value: pair.1)
+        }
+    }
+
     private func execKpiCard(
         title: String,
         value: String,
@@ -656,6 +783,7 @@ struct ExecutiveDashboardView: View {
         icon: String,
         accent: Color,
         highlight: Bool,
+        sparklinePoints: [DatedMetricPoint] = [],
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -678,6 +806,10 @@ struct ExecutiveDashboardView: View {
                     .foregroundStyle(highlight ? accent : .primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
+                if !sparklinePoints.isEmpty {
+                    DateSparklineView(points: sparklinePoints, color: accent, height: 28)
+                        .padding(.vertical, 2)
+                }
                 Text(detail)
                     .uiFont(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)

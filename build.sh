@@ -34,6 +34,35 @@ swiftc -O -parse-as-library -target arm64-apple-macos14.0 \
 
 echo "[2/4] Bundling Info.plist, AppIcon.icns, backend analyzer engine, and WebUI resources..."
 cp "$DIR/Info.plist" "$APP/Contents/Info.plist"
+if command -v git >/dev/null 2>&1 && git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    BUILD_NUMBER="$(git -C "$DIR" rev-list --count HEAD 2>/dev/null || echo 1)"
+    SHORT_VERSION=""
+    if TAG_DESC="$(git -C "$DIR" describe --tags --long --match 'v[0-9]*' 2>/dev/null)"; then
+        # e.g. v1.3.0-5-gabcdef1 -> 1.3.5
+        TAG_NAME="${TAG_DESC%%-*}"
+        COMMITS_SINCE_TAG="$(echo "$TAG_DESC" | awk -F- '{print $(NF-1)}')"
+        BASE_CLEAN="${TAG_NAME#v}"
+        IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$BASE_CLEAN"
+        V_PAT="${V_PAT:-0}"
+        SHORT_VERSION="${V_MAJ}.${V_MIN}.$((V_PAT + COMMITS_SINCE_TAG))"
+    else
+        PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$DIR/Info.plist" 2>/dev/null || echo '1.2.0')"
+        IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$PLIST_VER"
+        V_PAT="${V_PAT:-0}"
+        BASE_COMMIT="$(git -C "$DIR" log -n 1 --format=%H -- Info.plist 2>/dev/null || true)"
+        if [[ -n "$BASE_COMMIT" ]]; then
+            COMMITS_SINCE_PLIST="$(git -C "$DIR" rev-list --count "${BASE_COMMIT}..HEAD" 2>/dev/null || echo 0)"
+        else
+            COMMITS_SINCE_PLIST=0
+        fi
+        SHORT_VERSION="${V_MAJ}.${V_MIN}.$((V_PAT + COMMITS_SINCE_PLIST))"
+    fi
+    if [[ -n "$SHORT_VERSION" ]]; then
+        /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${SHORT_VERSION}" "$APP/Contents/Info.plist"
+        /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "$APP/Contents/Info.plist"
+        echo "   Version: v${SHORT_VERSION} (build ${BUILD_NUMBER})"
+    fi
+fi
 if [[ -f "$DIR/AppIcon.icns" ]]; then
     cp "$DIR/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi

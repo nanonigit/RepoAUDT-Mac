@@ -1632,3 +1632,131 @@ def export_masked_findings_csv(snapshot: Dict[str, Any]) -> str:
 def export_masked_findings_json(snapshot: Dict[str, Any]) -> str:
     """Serialize unified findings snapshot to masked JSON (zero raw secret values)."""
     return json.dumps(snapshot, ensure_ascii=False, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Verifiability Classification (Permanent Unverifiable vs Temporarily Unverifiable)
+# ---------------------------------------------------------------------------
+
+def classify_verifiability(
+    item: Dict[str, Any],
+    *,
+    diagram: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    """Deterministically classify whether a finding is verifiable, temporarily unverifiable,
+    or permanently unverifiable via static/local code auditing.
+
+    Returns:
+        {
+          "verifiability_status": "verifiable" | "temporary_unverifiable" | "permanent_unverifiable",
+          "verifiability_reason_ja": str,
+          "verifiability_reason_en": str,
+          "verifiability_unblock_ja": str,
+          "verifiability_unblock_en": str,
+        }
+    """
+    if not isinstance(item, dict):
+        return {
+            "verifiability_status": "verifiable",
+            "verifiability_reason_ja": "",
+            "verifiability_reason_en": "",
+            "verifiability_unblock_ja": "",
+            "verifiability_unblock_en": "",
+        }
+
+    vs = str(item.get("verification_status") or "").strip().lower()
+    title_l = str(item.get("title") or "").lower()
+    cat_l = str(item.get("category") or "").strip().lower()
+
+    # 1. Temporarily unverifiable (actionable steps exist to unlock verification)
+    if vs == "manifest_only_unverified":
+        return {
+            "verifiability_status": "temporary_unverifiable",
+            "verifiability_reason_ja": "lockfile が未照合のため宣言版（manifest）のみの暫定判定です",
+            "verifiability_reason_en": "Only manifest version checked; lockfile resolved version is missing.",
+            "verifiability_unblock_ja": "lockfile（package-lock.json / yarn.lock / poetry.lock 等）をコミットして再スキャンすると実解決版で自動検証できます",
+            "verifiability_unblock_en": "Commit lockfile (package-lock.json / yarn.lock / poetry.lock) and re-scan to verify the resolved version.",
+        }
+
+    # Check if the parent diagram has incomplete scan evidence for this finding's domain
+    if isinstance(diagram, dict):
+        try:
+            from aspm_engine import evidence_gaps
+            gaps = evidence_gaps(diagram)
+            domain_match = (
+                ("sast" in gaps and cat_l in ("sast", "code", ""))
+                or ("secrets" in gaps and cat_l == "secrets")
+                or ("sca" in gaps and cat_l == "sca")
+                or ("cicd" in gaps and cat_l == "cicd")
+                or ("iac" in gaps and cat_l == "iac")
+                or ("sync" in gaps)
+            )
+            if domain_match:
+                gap_str = ", ".join(gaps[:3])
+                return {
+                    "verifiability_status": "temporary_unverifiable",
+                    "verifiability_reason_ja": f"対象リポジトリの監査が一部未完了のため検証を確定できません（{gap_str}）",
+                    "verifiability_reason_en": f"Repository scan is incomplete ({gap_str}), so verification is deferred.",
+                    "verifiability_unblock_ja": "対象リポジトリを完全再スキャン（または不足ツールの導入・更新）すると検証可能になります",
+                    "verifiability_unblock_en": "Run a full re-scan on this repository (or install/update missing scanners) to verify.",
+                }
+        except Exception:
+            pass
+
+    # 2. Permanently unverifiable (fundamentally outside static code analysis scope)
+    if vs == "workflow_pattern_matched_ops_unverified":
+        return {
+            "verifiability_status": "permanent_unverifiable",
+            "verifiability_reason_ja": "GitHub 管理者設定（フォークPR承認・ランナー隔離・実権限）はリポジトリ外のため静的監査では検証不能です",
+            "verifiability_reason_en": "GitHub repository admin settings (fork PR approval, runner isolation, live permissions) exist outside source code and cannot be verified statically.",
+            "verifiability_unblock_ja": "",
+            "verifiability_unblock_en": "",
+        }
+
+    if vs in ("stored_preview_traced", "unverified_html_prop", "dynamic_html_unsanitized"):
+        return {
+            "verifiability_status": "permanent_unverifiable",
+            "verifiability_reason_ja": "外部 API・DB・CMS 側の上流サニタイズや書き込み権限はコード単体では検証不能です",
+            "verifiability_reason_en": "Upstream sanitization and write permissions in external APIs/DBs/CMS cannot be verified from source code alone.",
+            "verifiability_unblock_ja": "",
+            "verifiability_unblock_en": "",
+        }
+
+    if vs in ("active_code_candidate", "tracked_env_candidate"):
+        return {
+            "verifiability_status": "permanent_unverifiable",
+            "verifiability_reason_ja": "認証情報の有効性・権限範囲・不正利用履歴はプロバイダ管理画面でのみ確認可能で、静的監査では検証不能です",
+            "verifiability_reason_en": "Credential liveness, scope, and unauthorized usage logs can only be confirmed on the provider console.",
+            "verifiability_unblock_ja": "",
+            "verifiability_unblock_en": "",
+        }
+
+    if "[github設定監査]" in title_l or "branch protection" in title_l:
+        return {
+            "verifiability_status": "permanent_unverifiable",
+            "verifiability_reason_ja": "GitHub 組織・ブランチ保護の運用ポリシー実態はコード監査では検証不能です",
+            "verifiability_reason_en": "Live GitHub organization and branch protection governance policies cannot be verified from code alone.",
+            "verifiability_unblock_ja": "",
+            "verifiability_unblock_en": "",
+        }
+
+    return {
+        "verifiability_status": "verifiable",
+        "verifiability_reason_ja": "",
+        "verifiability_reason_en": "",
+        "verifiability_unblock_ja": "",
+        "verifiability_unblock_en": "",
+    }
+
+
+def annotate_verifiability(
+    item: Dict[str, Any],
+    *,
+    diagram: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Attach verifiability_status/reason/unblock fields to a finding dict in-place."""
+    if not isinstance(item, dict):
+        return item
+    info = classify_verifiability(item, diagram=diagram)
+    item.update(info)
+    return item

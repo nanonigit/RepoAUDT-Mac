@@ -82,7 +82,7 @@ struct WorkspaceSnapshot: Decodable {
 }
 
 enum WorkspacePage: String, CaseIterable, Identifiable {
-    case dashboard, news, audit, chat, architecture, sequence, ai, mcp, system
+    case dashboard, tasks, news, audit, chat, architecture, sequence, ai, mcp, system
 
     var id: String { rawValue }
     var command: String {
@@ -91,13 +91,14 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .chat: return "chat"
         case .architecture: return "arch"
         case .sequence: return "seq"
-        case .news, .ai, .mcp, .system: return ""
+        case .tasks, .news, .ai, .mcp, .system: return ""
         }
     }
     var symbol: String {
         switch self {
         case .news: return "newspaper"
         case .dashboard: return "square.grid.2x2"
+        case .tasks: return "checklist"
         case .audit: return "checkmark.shield"
         case .chat: return "bubble.left.and.bubble.right"
         case .architecture: return "square.3.layers.3d"
@@ -111,6 +112,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         switch self {
         case .news: return english ? "Security News" : "セキュリティ情報"
         case .dashboard: return english ? "Dashboard" : "ダッシュボード"
+        case .tasks: return english ? "Task Board" : "タスク管理"
         case .audit: return english ? "Audit results" : "監査結果"
         case .chat: return english ? "Chat" : "チャット"
         case .architecture: return english ? "Architecture & Flows" : "構成・フロー"
@@ -148,6 +150,7 @@ struct MainContentView: View {
     @State private var lastCompletedSyncAt: String?
     @State private var didInitializeLaunchPage = false
     @State private var triggerSidebarAppUpdate = false
+    @State private var focusRuntimeScanners = false
     @State private var headerCommit = ""
     @State private var lastUpdateCheckLabel = ""
     @State private var githubConnectionIssue: String?
@@ -168,6 +171,7 @@ struct MainContentView: View {
     @State private var drilldownSortNewest = false
     @State private var expandedDrilldownGroups: Set<String> = []
     @State private var expandedDrilldownItemIDs: Set<String> = []
+    @State private var findingSnippetCache: [String: FindingSnippetState] = [:]
     @State private var drilldownCopyNotice: String?
     @State private var remediationRequests: [String: RemediationRequestRecord] = [:]
     @State private var pendingUnmarkItems: [DrilldownFindingItem] = []
@@ -410,7 +414,7 @@ struct MainContentView: View {
         if page == .audit, let id = selectedRepositoryID, detailedAuditRepositoryID == id {
             return false
         }
-        return [.dashboard, .news, .audit, .ai, .mcp, .system].contains(page)
+        return [.dashboard, .tasks, .news, .audit, .ai, .mcp, .system].contains(page)
     }
     private var english: Bool { language == "en" }
     private var page: WorkspacePage { coordinator.page }
@@ -615,7 +619,7 @@ struct MainContentView: View {
                 Section(english ? "Workspace" : "ワークスペース") {
                     let visibleWorkspacePages: [WorkspacePage] = dashboardLayoutStyle == "simple"
                         ? [.dashboard, .audit, .news]
-                        : [.dashboard, .audit, .news, .chat, .architecture]
+                        : [.dashboard, .tasks, .audit, .news, .chat, .architecture]
                     ForEach(visibleWorkspacePages) { item in
                         let labelTitle = (dashboardLayoutStyle == "simple" && item == .dashboard)
                             ? (english ? "Home" : "ホーム")
@@ -745,6 +749,17 @@ struct MainContentView: View {
                 }
                 if !coordinator.ready {
                     loadingView
+                } else if page == .tasks {
+                    TaskOrchestratorView(
+                        port: backend.port,
+                        english: english,
+                        onOpenRepo: { diagramId in
+                            selection = ["repo:\(diagramId)"]
+                            coordinator.page = .audit
+                            coordinator.send("repository", value: diagramId)
+                            coordinator.send("page", value: WorkspacePage.audit.command)
+                        }
+                    )
                 } else if page == .news {
                     securityNewsPage
                 } else if page == .dashboard {
@@ -760,7 +775,12 @@ struct MainContentView: View {
                 } else if page == .mcp {
                     MCPConnectionView(english: english, port: backend.port)
                 } else if page == .system {
-                    SystemUpdateView(english: english, port: backend.port, autoRunUpdate: $triggerSidebarAppUpdate)
+                    SystemUpdateView(
+                        english: english,
+                        port: backend.port,
+                        autoRunUpdate: $triggerSidebarAppUpdate,
+                        focusScanners: $focusRuntimeScanners
+                    )
                 }
                 }
             }
@@ -1007,17 +1027,19 @@ struct MainContentView: View {
 
                 // Row 2: Filters, view switcher, and copy actions
                 if !drilldownItems.isEmpty || !resolvedRecords.isEmpty {
-                    HStack(spacing: 8) {
-                        Picker("", selection: $drilldownRequestFilter) {
-                            Text(english ? "All" : "すべて").tag("all")
-                            Text(english ? "Unrequested" : "未依頼").tag("unrequested")
-                            Text(english ? "Requested" : "依頼済").tag("requested")
-                            Text(english ? "Not detected (\(resolvedRecords.count))" : "再検出なし (\(resolvedRecords.count))").tag("resolved")
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
+                    let unverifiableCount = tierScopedItems.filter(\.isUnverifiable).count
+                    let requestPicker = Picker("", selection: $drilldownRequestFilter) {
+                        Text(english ? "All" : "すべて").tag("all")
+                        Text(english ? "Unrequested" : "未依頼").tag("unrequested")
+                        Text(english ? "Requested" : "依頼済").tag("requested")
+                        Text(english ? "Unverifiable (\(unverifiableCount))" : "検証不能 (\(unverifiableCount))").tag("unverifiable")
+                        Text(english ? "Not detected (\(resolvedRecords.count))" : "再検出なし (\(resolvedRecords.count))").tag("resolved")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
 
+                    let actions = HStack(spacing: 8) {
                         if !isResolvedTab {
                             Picker("", selection: $drilldownGrouped) {
                                 Text(english ? "Grouped (\(groups.count))" : "グループ (\(groups.count))").tag(true)
@@ -1094,12 +1116,19 @@ struct MainContentView: View {
                                 }
                                 .disabled(groups.isEmpty)
                             } label: {
-                                Label(
-                                    unrequestedItems.isEmpty
-                                        ? (english ? "Copy Fix Requests" : "修正依頼コピー")
-                                        : (english ? "Copy Unrequested (\(unrequestedItems.count))" : "未依頼コピー (\(unrequestedItems.count))"),
-                                    systemImage: "doc.on.doc"
-                                )
+                                if drilldownCopyNotice != nil {
+                                    Label(
+                                        english ? "Copied" : "コピー済",
+                                        systemImage: "checkmark.circle.fill"
+                                    )
+                                } else {
+                                    Label(
+                                        unrequestedItems.isEmpty
+                                            ? (english ? "Copy Fix Requests" : "修正依頼コピー")
+                                            : (english ? "Copy Unrequested (\(unrequestedItems.count))" : "未依頼コピー (\(unrequestedItems.count))"),
+                                        systemImage: "doc.on.doc"
+                                    )
+                                }
                             } primaryAction: {
                                 if !unrequestedItems.isEmpty {
                                     copyDrilldownFixPrompt(for: unrequestedGroups)
@@ -1108,11 +1137,23 @@ struct MainContentView: View {
                                 }
                             }
                             .menuStyle(.borderedButton)
+                            .tint(drilldownCopyNotice != nil ? SemanticColors.role("successText") : nil)
                             .controlSize(.small)
                             .fixedSize()
                             .disabled(groups.isEmpty && unrequestedItems.isEmpty)
                         }
                     }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            requestPicker
+                            actions
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            requestPicker
+                            actions
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if filter.tier == nil && !drilldownItems.isEmpty {
                     let subTiers = ["P0", "P1", "P2", "P3"]
@@ -1310,6 +1351,9 @@ struct MainContentView: View {
                                                         : "OWASP Top 10:\(ov) — \(rep.owaspId): \(rep.owaspLabel)"
                                                 )
                                         }
+                                        if let rep = group.items.first, rep.isUnverifiable {
+                                            verifiabilityBadge(for: rep)
+                                        }
                                         Spacer()
                                         if !reqMatches.isEmpty {
                                             let badgeColor: Color = maxElapsed >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
@@ -1421,7 +1465,8 @@ struct MainContentView: View {
                                                     : "OWASP Top 10:\(ov) — \(item.owaspId): \(item.owaspLabel)"
                                             )
                                     }
-                                    if let rec, isReq {
+                                                            verifiabilityBadge(for: item)
+                                                            if let rec, isReq {
                                                                 let col: Color = rec.elapsedDays >= 3 ? SemanticColors.role("warningText") : SemanticColors.role("infoText")
                                                                 Text(rec.elapsedDays >= 1
                                                                     ? (english ? "Requested \(rec.elapsedDays)d ago" : "依頼済 \(rec.elapsedDays)日経過")
@@ -1453,6 +1498,7 @@ struct MainContentView: View {
                                                                 .foregroundStyle(.tertiary)
                                                                 .lineLimit(1)
                                                         }
+                                                        verifiabilityInlineNote(for: item)
                                                     }
                                                     Spacer()
                                                     Button {
@@ -1566,6 +1612,7 @@ struct MainContentView: View {
                                                     : "OWASP Top 10:\(ov) — \(item.owaspId): \(item.owaspLabel)"
                                             )
                                     }
+                                    verifiabilityBadge(for: item)
                                     if let rec, isReq {
                                         Text(rec.elapsedDays >= 1 ? (english ? "Requested \(rec.elapsedDays)d" : "依頼済 \(rec.elapsedDays)日") : (english ? "Requested" : "依頼済"))
                                             .uiFont(.caption2.bold())
@@ -1585,6 +1632,7 @@ struct MainContentView: View {
                                         .foregroundStyle(.tertiary)
                                         .lineLimit(1)
                                 }
+                                verifiabilityInlineNote(for: item)
                             }
                             Spacer()
                             Button {
@@ -1626,7 +1674,7 @@ struct MainContentView: View {
             }
             .padding(20)
             .frame(minWidth: 960, minHeight: 560)
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .topTrailing) {
                 if let notice = drilldownCopyNotice {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
@@ -1634,15 +1682,19 @@ struct MainContentView: View {
                     }
                     .uiFont(.caption.weight(.semibold))
                     .foregroundStyle(SemanticColors.role("successText"))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
                     .background(.ultraThinMaterial, in: Capsule())
                     .overlay(Capsule().stroke(SemanticColors.role("successText").opacity(0.45), lineWidth: 1))
                     .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
-                    .padding(.bottom, 16)
+                    .padding(.top, 96)
+                    .padding(.trailing, 20)
                     .allowsHitTesting(false)
-                    .transition(.opacity)
-                } else if !lastUnmarkedRecords.isEmpty {
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !lastUnmarkedRecords.isEmpty {
                     undoUnmarkToastBar()
                 }
             }
@@ -2330,26 +2382,14 @@ struct MainContentView: View {
                             let p1Requested = remediationRequests.values.filter { $0.status == "requested" && $0.tier == "P1" }.count
                             let liveOrgRisk = aspmRepos.isEmpty ? nil : Int((Double(aspmRepos.reduce(0) { $0 + $1.riskScore }) / Double(aspmRepos.count)).rounded())
                             let tierHistoryPts = Array(aspmHistory.filter { $0.orgP0Count != nil && $0.orgP1Count != nil }.suffix(20))
-                            let p0Series: [Int] = {
-                                var vals = tierHistoryPts.compactMap(\.orgP0Count)
-                                if vals.last != p0Total { vals.append(p0Total) }
-                                return vals
-                            }()
-                            let p1Series: [Int] = {
-                                var vals = tierHistoryPts.compactMap(\.orgP1Count)
-                                if vals.last != p1Total { vals.append(p1Total) }
-                                return vals
-                            }()
-                            let p2Series: [Int] = {
-                                var vals = tierHistoryPts.compactMap(\.orgP2Count)
-                                if vals.last != p2Total { vals.append(p2Total) }
-                                return vals
-                            }()
-                            let p3Series: [Int] = {
-                                var vals = tierHistoryPts.compactMap(\.orgP3Count)
-                                if vals.last != p3Total { vals.append(p3Total) }
-                                return vals
-                            }()
+                            let p0Dated = buildOrgDatedPoints(tierHistoryPts, keyPath: \.orgP0Count, live: p0Total, tag: "org-p0")
+                            let p1Dated = buildOrgDatedPoints(tierHistoryPts, keyPath: \.orgP1Count, live: p1Total, tag: "org-p1")
+                            let p2Dated = buildOrgDatedPoints(tierHistoryPts, keyPath: \.orgP2Count, live: p2Total, tag: "org-p2")
+                            let p3Dated = buildOrgDatedPoints(tierHistoryPts, keyPath: \.orgP3Count, live: p3Total, tag: "org-p3")
+                            let p0Series = p0Dated.map(\.value)
+                            let p1Series = p1Dated.map(\.value)
+                            let p2Series = p2Dated.map(\.value)
+                            let p3Series = p3Dated.map(\.value)
 
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 12) {
@@ -2449,7 +2489,8 @@ struct MainContentView: View {
                                         symbol: "flame.fill",
                                         accent: SemanticColors.tierAccent("P0"),
                                         textTint: SemanticColors.tierColor("P0"),
-                                        trendSeries: p0Series
+                                        trendSeries: p0Series,
+                                        datedTrend: p0Dated
                                     ) {
                                         openDrilldown(tier: "P0", title: english ? "P0 Critical Findings" : "P0 緊急対応一覧（シークレット・マルウェア）")
                                     }
@@ -2470,7 +2511,8 @@ struct MainContentView: View {
                                         symbol: "exclamationmark.triangle.fill",
                                         accent: SemanticColors.tierAccent("P1"),
                                         textTint: SemanticColors.tierColor("P1"),
-                                        trendSeries: p1Series
+                                        trendSeries: p1Series,
+                                        datedTrend: p1Dated
                                     ) {
                                         openDrilldown(tier: "P1", title: english ? "P1 High Findings" : "P1 最優先対応一覧（KEV / RCE 等）")
                                     }
@@ -2485,7 +2527,8 @@ struct MainContentView: View {
                                         symbol: "wrench.and.screwdriver.fill",
                                         accent: SemanticColors.tierAccent("P2"),
                                         textTint: SemanticColors.tierColor("P2"),
-                                        trendSeries: p2Series
+                                        trendSeries: p2Series,
+                                        datedTrend: p2Dated
                                     ) {
                                         openDrilldown(tier: "P2", title: english ? "P2 Planned Findings" : "P2 計画対応一覧")
                                     }
@@ -2500,7 +2543,8 @@ struct MainContentView: View {
                                         symbol: "tray.full.fill",
                                         accent: SemanticColors.tierAccent("P3"),
                                         textTint: SemanticColors.tierColor("P3"),
-                                        trendSeries: p3Series
+                                        trendSeries: p3Series,
+                                        datedTrend: p3Dated
                                     ) {
                                         openDrilldown(tier: "P3", title: english ? "P3 Backlog Findings" : "P3 低優先バックログ一覧")
                                     }
@@ -4194,7 +4238,10 @@ struct MainContentView: View {
                         isNew: isNewFlag,
                         owaspId: (it["owasp_id"] as? String) ?? "",
                         owaspLabel: (english ? (it["owasp_label_en"] as? String) : (it["owasp_label_ja"] as? String)) ?? (it["owasp_label_ja"] as? String) ?? "",
-                        owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion
+                        owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion,
+                        verifiabilityStatus: (it["verifiability_status"] as? String) ?? "verifiable",
+                        verifiabilityReason: (english ? (it["verifiability_reason_en"] as? String) : (it["verifiability_reason_ja"] as? String)) ?? (it["verifiability_reason_ja"] as? String) ?? "",
+                        verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? ""
                     )
                     if isNewFlag {
                         newOnly.append(item)
@@ -4206,6 +4253,48 @@ struct MainContentView: View {
             let chosen = !newOnly.isEmpty ? newOnly : fallbackFromIncreasedRepos
             tierDeltaNewItems = chosen.sorted { $0.detectedAt > $1.detectedAt }
         }
+    }
+
+    private func buildOrgDatedPoints(
+        _ historyPts: [AspmHistoryPoint],
+        keyPath: KeyPath<AspmHistoryPoint, Int?>,
+        live: Int,
+        tag: String
+    ) -> [DatedMetricPoint] {
+        var pts = historyPts.compactMap { h -> DatedMetricPoint? in
+            guard let d = h.parsedDate, let v = h[keyPath: keyPath] else { return nil }
+            return DatedMetricPoint(id: "\(tag)-\(h.id)", date: d, value: v)
+        }
+        let now = Date()
+        if let last = pts.last {
+            if now.timeIntervalSince(last.date) > 60 || last.value != live {
+                pts.append(DatedMetricPoint(id: "\(tag)-live", date: now, value: live))
+            }
+        } else {
+            pts.append(DatedMetricPoint(id: "\(tag)-live", date: now, value: live))
+        }
+        return pts
+    }
+
+    private func buildRepoDatedPoints(
+        _ historyPts: [AspmHistoryPoint],
+        keyPath: KeyPath<AspmHistoryPoint, Int>,
+        live: Int,
+        tag: String
+    ) -> [DatedMetricPoint] {
+        var pts = historyPts.compactMap { h -> DatedMetricPoint? in
+            guard let d = h.parsedDate else { return nil }
+            return DatedMetricPoint(id: "\(tag)-\(h.id)", date: d, value: h[keyPath: keyPath])
+        }
+        let now = Date()
+        if let last = pts.last {
+            if now.timeIntervalSince(last.date) > 60 || last.value != live {
+                pts.append(DatedMetricPoint(id: "\(tag)-live", date: now, value: live))
+            }
+        } else {
+            pts.append(DatedMetricPoint(id: "\(tag)-live", date: now, value: live))
+        }
+        return pts
     }
 
     private func priorityHeroCard(
@@ -4220,6 +4309,7 @@ struct MainContentView: View {
         accent: Color,
         textTint: Color,
         trendSeries: [Int] = [],
+        datedTrend: [DatedMetricPoint] = [],
         isSelected: Bool = false,
         showReverify: Bool = true,
         onReverify: (() -> Void)? = nil,
@@ -4229,187 +4319,128 @@ struct MainContentView: View {
     ) -> some View {
         let effectiveAccent = count > 0 ? accent : Color.secondary
         let effectiveText = count > 0 ? textTint : Color.secondary
+        let highlight = (tier == "P0" || tier == "P1") && count > 0
         let badgeTint = statusIsPositive ? SemanticColors.role("successText") : effectiveText
         let trendDelta: Int? = trendSeries.count >= 2 ? ((trendSeries.last ?? 0) - (trendSeries.first ?? 0)) : nil
         let isReverifyingThis = isReverifyingOverride || (onReverify == nil && reverifyingTier == tier)
-        return HStack(spacing: 0) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(effectiveAccent)
-                .frame(width: 4)
-                .padding(.vertical, 8)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(tier)
-                        .uiFont(.caption.monospaced().bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(effectiveAccent.opacity(0.18), in: Capsule())
-                        .foregroundStyle(effectiveText)
-                    Text(title)
-                        .uiFont(.caption.weight(.semibold))
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .uiFont(.caption)
+                    .foregroundStyle(effectiveAccent)
+                Text("\(tier) \(title)")
+                    .uiFont(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if showReverify && count > 0 {
+                    Button {
+                        if let custom = onReverify {
+                            custom()
+                        } else {
+                            Task { await reloadAndAnalyzeRepositories(force: true, tier: tier) }
+                        }
+                    } label: {
+                        if isReverifyingThis {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.clockwise")
+                                    .uiFont(.system(size: 9, weight: .semibold))
+                                Text(english ? "Re-verify" : "再検査")
+                                    .uiFont(.system(size: 9.5, weight: .medium))
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(refreshingList || !backend.isReady)
+                    .help(english ? "Force re-scan repositories with \(tier) findings" : "\(tier) 指摘のあるリポジトリを強制再検査")
+                }
+                Image(systemName: "chevron.right")
+                    .uiFont(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+            }
+            Button(action: action) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(count)")
+                            .uiFont(.title3.bold().monospacedDigit())
+                            .foregroundStyle(highlight ? effectiveAccent : (count > 0 ? .primary : .secondary))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text(String(format: "%.0f%%", sharePct))
+                            .uiFont(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                        Spacer(minLength: 0)
+                        if let badge = statusBadge {
+                            Text(badge)
+                                .uiFont(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(badgeTint.opacity(0.16), in: Capsule())
+                                .foregroundStyle(badgeTint)
+                        }
+                    }
+
+                    // Date-axis mini sparkline + delta badge (unified with Dashboard)
+                    HStack(alignment: .center, spacing: 6) {
+                        DateSparklineView(points: datedTrend, color: effectiveAccent, height: 28)
+
+                        if let delta = trendDelta {
+                            let deltaColor: Color = delta < 0
+                                ? SemanticColors.role("successText")
+                                : (delta > 0 ? SemanticColors.role("dangerText") : Color.secondary)
+                            let deltaText = delta < 0 ? "▼\(delta)" : (delta > 0 ? "▲+\(delta)" : "±0")
+                            Text(deltaText)
+                                .uiFont(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(deltaColor)
+                                .padding(.horizontal, delta != 0 ? 5 : 0)
+                                .padding(.vertical, delta != 0 ? 1.5 : 0)
+                                .background(delta != 0 ? deltaColor.opacity(0.14) : Color.clear, in: Capsule())
+                                .contentShape(Capsule())
+                                .onTapGesture {
+                                    if delta != 0 {
+                                        tierDeltaSheetContext = TierDeltaContext(tier: tier, repo: repoScope, delta: delta)
+                                    } else {
+                                        action()
+                                    }
+                                }
+                                .help(
+                                    delta != 0
+                                        ? (english ? "Click to see what changed (\(deltaText))" : "クリックして \(deltaText) の内訳（修正済・推移）を確認")
+                                        : ""
+                                )
+                        }
+                    }
+                    .padding(.vertical, 2)
+
+                    Text(subtitle)
+                        .uiFont(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if showReverify && count > 0 {
-                        Button {
-                            if let custom = onReverify {
-                                custom()
-                            } else {
-                                Task { await reloadAndAnalyzeRepositories(force: true, tier: tier) }
-                            }
-                        } label: {
-                            if isReverifyingThis {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "arrow.clockwise")
-                                        .uiFont(.system(size: 9, weight: .semibold))
-                                    Text(english ? "Re-verify" : "再検査")
-                                        .uiFont(.system(size: 10, weight: .medium))
-                                }
-                                .foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(refreshingList || !backend.isReady)
-                        .help(english ? "Force re-scan repositories with \(tier) findings" : "\(tier) 指摘のあるリポジトリを強制再検査")
-                    }
-                    Image(systemName: symbol)
-                        .uiFont(.caption)
-                        .foregroundStyle(effectiveText.opacity(0.9))
                 }
-                Button(action: action) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("\(count)")
-                                .uiFont(.system(size: 28, weight: .bold).monospacedDigit())
-                                .foregroundStyle(count > 0 ? .primary : .secondary)
-                            Text(String(format: "%.0f%%", sharePct))
-                                .uiFont(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                            Spacer(minLength: 0)
-                            if let badge = statusBadge {
-                                Text(badge)
-                                    .uiFont(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(badgeTint.opacity(0.16), in: Capsule())
-                                    .foregroundStyle(badgeTint)
-                            }
-                        }
-
-                        // Inline mini sparkline + delta badge
-                        HStack(spacing: 6) {
-                            GeometryReader { geo in
-                                let w = max(1, geo.size.width)
-                                let h = max(1, geo.size.height)
-                                let padY: CGFloat = 3
-                                let usableH = max(1, h - padY * 2)
-                                if trendSeries.count >= 2 {
-                                    let lo = Double(trendSeries.min() ?? 0)
-                                    let hi = Double(trendSeries.max() ?? 0)
-                                    let span = max(1.0, hi - lo)
-                                    let isFlat = (hi - lo) == 0
-                                    ZStack {
-                                        Path { path in
-                                            for (idx, val) in trendSeries.enumerated() {
-                                                let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
-                                                let norm = isFlat ? 0.5 : (Double(val) - lo) / span
-                                                let y = padY + usableH * CGFloat(1.0 - norm)
-                                                if idx == 0 {
-                                                    path.move(to: CGPoint(x: x, y: h))
-                                                    path.addLine(to: CGPoint(x: x, y: y))
-                                                } else {
-                                                    path.addLine(to: CGPoint(x: x, y: y))
-                                                }
-                                            }
-                                            path.addLine(to: CGPoint(x: w, y: h))
-                                            path.closeSubpath()
-                                        }
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [effectiveAccent.opacity(0.20), effectiveAccent.opacity(0.01)],
-                                                startPoint: .top,
-                                                endPoint: .bottom
-                                            )
-                                        )
-
-                                        Path { path in
-                                            for (idx, val) in trendSeries.enumerated() {
-                                                let x = w * CGFloat(idx) / CGFloat(max(1, trendSeries.count - 1))
-                                                let norm = isFlat ? 0.5 : (Double(val) - lo) / span
-                                                let y = padY + usableH * CGFloat(1.0 - norm)
-                                                if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
-                                                else { path.addLine(to: CGPoint(x: x, y: y)) }
-                                            }
-                                        }
-                                        .stroke(effectiveAccent.opacity(0.85), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-
-                                        let lastNorm = isFlat ? 0.5 : (Double(trendSeries.last ?? 0) - lo) / span
-                                        Circle()
-                                            .fill(effectiveAccent)
-                                            .frame(width: 4.5, height: 4.5)
-                                            .position(x: w - 2.25, y: padY + usableH * CGFloat(1.0 - lastNorm))
-                                    }
-                                } else {
-                                    Path { p in
-                                        p.move(to: CGPoint(x: 0, y: h * 0.5))
-                                        p.addLine(to: CGPoint(x: w, y: h * 0.5))
-                                    }
-                                    .stroke(Color.secondary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                                }
-                            }
-                            .frame(height: 20)
-
-                            if let delta = trendDelta {
-                                let deltaColor: Color = delta < 0
-                                    ? SemanticColors.role("successText")
-                                    : (delta > 0 ? SemanticColors.role("dangerText") : Color.secondary)
-                                let deltaText = delta < 0 ? "▼\(delta)" : (delta > 0 ? "▲+\(delta)" : "±0")
-                                        Text(deltaText)
-                                            .uiFont(.system(size: 10, weight: .semibold).monospacedDigit())
-                                            .foregroundStyle(deltaColor)
-                                            .padding(.horizontal, delta != 0 ? 5 : 0)
-                                            .padding(.vertical, delta != 0 ? 1.5 : 0)
-                                            .background(delta != 0 ? deltaColor.opacity(0.14) : Color.clear, in: Capsule())
-                                            .contentShape(Capsule())
-                                            .onTapGesture {
-                                                if delta != 0 {
-                                                    tierDeltaSheetContext = TierDeltaContext(tier: tier, repo: repoScope, delta: delta)
-                                                } else {
-                                                    action()
-                                                }
-                                            }
-                                            .help(
-                                                delta != 0
-                                                    ? (english ? "Click to see what changed (\(deltaText))" : "クリックして \(deltaText) の内訳（修正済・推移）を確認")
-                                                    : ""
-                                            )
-                            }
-                        }
-
-                        HStack(spacing: 4) {
-                            Text(subtitle)
-                                .uiFont(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right")
-                                .uiFont(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .buttonStyle(.plain)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator.opacity(0.5)))
+        .background(
+            highlight ? effectiveAccent.opacity(0.11) : Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(
+                    isSelected
+                        ? effectiveAccent
+                        : (highlight ? effectiveAccent.opacity(0.42) : Color.secondary.opacity(0.22)),
+                    lineWidth: isSelected ? 1.5 : 1
+                )
+        )
     }
 
     private func summaryMetricCard(
@@ -4775,31 +4806,15 @@ struct MainContentView: View {
             let p1Badge = tierStatusBadge("P1", p1Count)
             let p2Badge = tierStatusBadge("P2", p2Count)
             let p3Badge = tierStatusBadge("P3", p3Count)
-            let repoHist = aspmHistory.filter { $0.repo == repo.name }
-            let p0Series: [Int] = {
-                var arr = Array(repoHist.suffix(12).map(\.p0Count))
-                if arr.isEmpty { return [p0Count, p0Count] }
-                if arr.last != p0Count { arr.append(p0Count) }
-                return arr.count == 1 ? [arr[0], arr[0]] : arr
-            }()
-            let p1Series: [Int] = {
-                var arr = Array(repoHist.suffix(12).map(\.p1Count))
-                if arr.isEmpty { return [p1Count, p1Count] }
-                if arr.last != p1Count { arr.append(p1Count) }
-                return arr.count == 1 ? [arr[0], arr[0]] : arr
-            }()
-            let p2Series: [Int] = {
-                var arr = Array(repoHist.suffix(12).map(\.p2Count))
-                if arr.isEmpty { return [p2Count, p2Count] }
-                if arr.last != p2Count { arr.append(p2Count) }
-                return arr.count == 1 ? [arr[0], arr[0]] : arr
-            }()
-            let p3Series: [Int] = {
-                var arr = Array(repoHist.suffix(12).map(\.p3Count))
-                if arr.isEmpty { return [p3Count, p3Count] }
-                if arr.last != p3Count { arr.append(p3Count) }
-                return arr.count == 1 ? [arr[0], arr[0]] : arr
-            }()
+            let repoHist = Array(aspmHistory.filter { $0.repo == repo.name }.suffix(12))
+            let p0Dated = buildRepoDatedPoints(repoHist, keyPath: \.p0Count, live: p0Count, tag: "repo-p0")
+            let p1Dated = buildRepoDatedPoints(repoHist, keyPath: \.p1Count, live: p1Count, tag: "repo-p1")
+            let p2Dated = buildRepoDatedPoints(repoHist, keyPath: \.p2Count, live: p2Count, tag: "repo-p2")
+            let p3Dated = buildRepoDatedPoints(repoHist, keyPath: \.p3Count, live: p3Count, tag: "repo-p3")
+            let p0Series = p0Dated.map(\.value)
+            let p1Series = p1Dated.map(\.value)
+            let p2Series = p2Dated.map(\.value)
+            let p3Series = p3Dated.map(\.value)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                 priorityHeroCard(
                     tier: "P0",
@@ -4813,6 +4828,7 @@ struct MainContentView: View {
                     accent: SemanticColors.tierAccent("P0"),
                     textTint: SemanticColors.tierColor("P0"),
                     trendSeries: p0Series,
+                    datedTrend: p0Dated,
                     isSelected: repoAuditTierFilter == "P0",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
@@ -4835,6 +4851,7 @@ struct MainContentView: View {
                     accent: SemanticColors.tierAccent("P1"),
                     textTint: SemanticColors.tierColor("P1"),
                     trendSeries: p1Series,
+                    datedTrend: p1Dated,
                     isSelected: repoAuditTierFilter == "P1",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
@@ -4857,6 +4874,7 @@ struct MainContentView: View {
                     accent: SemanticColors.tierAccent("P2"),
                     textTint: SemanticColors.tierColor("P2"),
                     trendSeries: p2Series,
+                    datedTrend: p2Dated,
                     isSelected: repoAuditTierFilter == "P2",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
@@ -4879,6 +4897,7 @@ struct MainContentView: View {
                     accent: SemanticColors.tierAccent("P3"),
                     textTint: SemanticColors.tierColor("P3"),
                     trendSeries: p3Series,
+                    datedTrend: p3Dated,
                     isSelected: repoAuditTierFilter == "P3",
                     showReverify: true,
                     onReverify: { Task { await rescanSingleRepository(repo) } },
@@ -4990,12 +5009,19 @@ struct MainContentView: View {
                             }
                         }
                     } label: {
-                        Label(
-                            unrequestedItems.isEmpty
-                                ? (english ? "Copy \(tierPrefix)Fix Requests" : "\(tierPrefix)修正依頼コピー")
-                                : (english ? "Copy \(tierPrefix)Unrequested (\(unrequestedItems.count))" : "\(tierPrefix)未依頼コピー (\(unrequestedItems.count))"),
-                            systemImage: "doc.on.doc"
-                        )
+                        if drilldownCopyNotice != nil {
+                            Label(
+                                english ? "Copied" : "コピー済",
+                                systemImage: "checkmark.circle.fill"
+                            )
+                        } else {
+                            Label(
+                                unrequestedItems.isEmpty
+                                    ? (english ? "Copy \(tierPrefix)Fix Requests" : "\(tierPrefix)修正依頼コピー")
+                                    : (english ? "Copy \(tierPrefix)Unrequested (\(unrequestedItems.count))" : "\(tierPrefix)未依頼コピー (\(unrequestedItems.count))"),
+                                systemImage: "doc.on.doc"
+                            )
+                        }
                     } primaryAction: {
                         if !unrequestedItems.isEmpty {
                             copyDrilldownFixPrompt(for: unrequestedGroups)
@@ -5004,6 +5030,7 @@ struct MainContentView: View {
                         }
                     }
                     .menuStyle(.borderedButton)
+                    .tint(drilldownCopyNotice != nil ? SemanticColors.role("successText") : nil)
                     .controlSize(.small)
                     .disabled(groups.isEmpty && unrequestedItems.isEmpty && repoAuditItems.isEmpty)
                 }
@@ -5380,8 +5407,188 @@ struct MainContentView: View {
     }
 
     @ViewBuilder
+    private func verifiabilityBadge(for item: DrilldownFindingItem) -> some View {
+        if item.verifiabilityStatus == "permanent_unverifiable" {
+            Label(english ? "Unverifiable" : "検証不能", systemImage: "nosign")
+                .uiFont(.caption2.weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.purple.opacity(0.18), in: Capsule())
+                .foregroundStyle(Color.purple)
+                .help(item.verifiabilityReason.isEmpty
+                      ? (english ? "Cannot be verified by static code analysis alone" : "静的コード監査だけでは検証不能")
+                      : item.verifiabilityReason)
+        } else if item.verifiabilityStatus == "temporary_unverifiable" {
+            Label(english ? "Temp. Unverifiable" : "一時検証不能", systemImage: "hourglass")
+                .uiFont(.caption2.weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.orange.opacity(0.18), in: Capsule())
+                .foregroundStyle(.orange)
+                .help(item.verifiabilityUnblock.isEmpty ? item.verifiabilityReason : item.verifiabilityUnblock)
+        }
+    }
+
+    private func openRuntimeForMissingTools() {
+        drilldownFilter = nil
+        focusRuntimeScanners = true
+        showPage(.system)
+    }
+
+    @ViewBuilder
+    private func verifiabilityInlineNote(for item: DrilldownFindingItem) -> some View {
+        if item.verifiabilityStatus == "temporary_unverifiable" && !item.verifiabilityUnblock.isEmpty {
+            Button {
+                openRuntimeForMissingTools()
+            } label: {
+                HStack(alignment: .top, spacing: 4) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .uiFont(.caption2)
+                        .foregroundStyle(.orange)
+                    Text((english ? "To make verifiable: " : "検証可能にするには: ") + item.verifiabilityUnblock)
+                        .uiFont(.caption2)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 2) {
+                        Text(english ? "Open Runtime" : "実行環境を開く")
+                            .uiFont(.caption2.weight(.semibold))
+                        Image(systemName: "arrow.right")
+                            .uiFont(.caption2)
+                    }
+                    .foregroundStyle(.orange)
+                    .fixedSize()
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(english ? "Open Runtime & Update to install or update missing scanners" : "「実行環境・更新」を開いて不足ツールを導入・更新します")
+        } else if item.verifiabilityStatus == "permanent_unverifiable" && !item.verifiabilityReason.isEmpty && drilldownRequestFilter == "unverifiable" {
+            HStack(alignment: .top, spacing: 4) {
+                Image(systemName: "nosign")
+                    .uiFont(.caption2)
+                    .foregroundStyle(.purple)
+                Text((english ? "Why unverifiable: " : "検証不能理由: ") + item.verifiabilityReason)
+                    .uiFont(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func loadFindingSnippet(for item: DrilldownFindingItem) async {
+        let key = item.id
+        if let existing = findingSnippetCache[key], existing.loaded || existing.loading { return }
+        await MainActor.run {
+            findingSnippetCache[key] = FindingSnippetState(loading: true, loaded: false, path: "", redacted: false, lines: [], error: "")
+        }
+        guard backend.isReady,
+              var comps = URLComponents(string: "http://127.0.0.1:\(backend.port)/api/finding/snippet") else { return }
+        comps.queryItems = [
+            URLQueryItem(name: "diagram_id", value: item.diagramId),
+            URLQueryItem(name: "repo", value: item.repoName),
+            URLQueryItem(name: "file", value: item.file),
+            URLQueryItem(name: "radius", value: "6"),
+        ]
+        guard let url = comps.url else { return }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let ok = (json["ok"] as? Bool) ?? false
+                let pathStr = (json["path"] as? String) ?? ""
+                let redacted = (json["redacted"] as? Bool) ?? false
+                let errStr = (json["error"] as? String) ?? ""
+                let rawLines = (json["lines"] as? [[String: Any]]) ?? []
+                let parsedLines: [FindingSnippetLine] = rawLines.compactMap { row in
+                    guard let num = row["num"] as? Int, let text = row["text"] as? String else { return nil }
+                    let isTgt = (row["is_target"] as? Bool) ?? false
+                    return FindingSnippetLine(num: num, text: text, isTarget: isTgt)
+                }
+                await MainActor.run {
+                    findingSnippetCache[key] = FindingSnippetState(
+                        loading: false,
+                        loaded: true,
+                        path: pathStr,
+                        redacted: redacted,
+                        lines: ok ? parsedLines : [],
+                        error: ok ? "" : errStr
+                    )
+                }
+            }
+        } catch {
+            await MainActor.run {
+                findingSnippetCache[key] = FindingSnippetState(
+                    loading: false,
+                    loaded: true,
+                    path: "",
+                    redacted: false,
+                    lines: [],
+                    error: english ? "Failed to load code snippet" : "コードの読み込みに失敗しました"
+                )
+            }
+        }
+    }
+
     private func inlineFindingDetailBlock(_ item: DrilldownFindingItem) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let snippet = findingSnippetCache[item.id]
+        return VStack(alignment: .leading, spacing: 6) {
+            if item.verifiabilityStatus == "temporary_unverifiable" && !item.verifiabilityUnblock.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "hourglass")
+                        .uiFont(.caption2)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(english ? "Temporarily Unverifiable" : "一時的に検証不能")
+                            .uiFont(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        if !item.verifiabilityReason.isEmpty {
+                            Text(item.verifiabilityReason)
+                                .uiFont(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text((english ? "How to make verifiable: " : "検証可能にするには: ") + item.verifiabilityUnblock)
+                            .uiFont(.caption2.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Button {
+                            openRuntimeForMissingTools()
+                        } label: {
+                            Label(
+                                english ? "Open Runtime & Install Missing Tools" : "実行環境を開いて不足ツールを導入・更新",
+                                systemImage: "wrench.and.screwdriver"
+                            )
+                            .uiFont(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+            } else if item.verifiabilityStatus == "permanent_unverifiable" && !item.verifiabilityReason.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "nosign")
+                        .uiFont(.caption2)
+                        .foregroundStyle(.purple)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(english ? "Unverifiable by static audit alone" : "静的コード監査では検証不能")
+                            .uiFont(.caption2.weight(.semibold))
+                            .foregroundStyle(.purple)
+                        Text(item.verifiabilityReason)
+                            .uiFont(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.purple.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+            }
+
             if !item.verificationStatus.isEmpty || !item.nextVerificationStep.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
@@ -5431,6 +5638,70 @@ struct MainContentView: View {
                 Text(english ? "No additional details recorded." : "追加の詳細情報は記録されていません。")
                     .uiFont(.caption)
                     .foregroundStyle(.tertiary)
+            }
+            // Surrounding source code preview (loaded on demand with secrets redacted)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .uiFont(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(english ? "Surrounding Source Code" : "該当箇所の周辺コード")
+                        .uiFont(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if let s = snippet, !s.path.isEmpty {
+                        Text(s.path)
+                            .uiFont(.caption2.monospaced())
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    if snippet?.redacted == true {
+                        Text(english ? "Secrets redacted" : "秘密値マスク済")
+                            .uiFont(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if snippet == nil || snippet?.loading == true {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(english ? "Loading source context…" : "周辺コードを読み込み中…")
+                            .uiFont(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                } else if let s = snippet, !s.lines.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            ForEach(s.lines) { ln in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(String(format: "%4d", ln.num))
+                                        .uiFont(.caption2.monospacedDigit())
+                                        .foregroundStyle(ln.isTarget ? Color.orange : .secondary.opacity(0.65))
+                                        .frame(width: 36, alignment: .trailing)
+                                    Text(ln.text.isEmpty ? " " : ln.text)
+                                        .uiFont(.caption2.monospaced())
+                                        .foregroundStyle(ln.isTarget ? .primary : .secondary)
+                                        .textSelection(.enabled)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(ln.isTarget ? Color.orange.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 3))
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .background(Color(nsColor: .textBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.22), lineWidth: 1))
+                } else if let err = snippet?.error, !err.isEmpty {
+                    Text(err)
+                        .uiFont(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .task(id: item.id) {
+                await loadFindingSnippet(for: item)
             }
             if !item.fixCommand.isEmpty {
                 HStack(spacing: 8) {
@@ -5527,7 +5798,10 @@ struct MainContentView: View {
                     reachabilityStatus: (it["reachability_status"] as? String) ?? "",
                     owaspId: (it["owasp_id"] as? String) ?? "",
                     owaspLabel: (english ? (it["owasp_label_en"] as? String) : (it["owasp_label_ja"] as? String)) ?? (it["owasp_label_ja"] as? String) ?? "",
-                    owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion
+                    owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion,
+                    verifiabilityStatus: (it["verifiability_status"] as? String) ?? "verifiable",
+                    verifiabilityReason: (english ? (it["verifiability_reason_en"] as? String) : (it["verifiability_reason_ja"] as? String)) ?? (it["verifiability_reason_ja"] as? String) ?? "",
+                    verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? ""
                 )
                 collected.append((finding, kRank, cRank, sRank, epssVal))
             }
@@ -8103,7 +8377,10 @@ struct MainContentView: View {
                         reachabilityStatus: (it["reachability_status"] as? String) ?? "",
                         owaspId: (it["owasp_id"] as? String) ?? "",
                         owaspLabel: (english ? (it["owasp_label_en"] as? String) : (it["owasp_label_ja"] as? String)) ?? (it["owasp_label_ja"] as? String) ?? "",
-                        owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion
+                        owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion,
+                        verifiabilityStatus: (it["verifiability_status"] as? String) ?? "verifiable",
+                        verifiabilityReason: (english ? (it["verifiability_reason_en"] as? String) : (it["verifiability_reason_ja"] as? String)) ?? (it["verifiability_reason_ja"] as? String) ?? "",
+                        verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? ""
                     )
                     collected.append((finding, kRank, cRank, sRank, epssVal))
                 }
@@ -10399,6 +10676,8 @@ struct MainContentView: View {
             return items.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
         case "requested":
             return items.filter { remediationRequests[$0.fingerprint]?.status == "requested" }
+        case "unverifiable":
+            return items.filter(\.isUnverifiable)
         default:
             return items
         }
@@ -12215,6 +12494,13 @@ private struct RemediationRequestRecord: Identifiable {
     var owaspId: String = ""
     var owaspLabel: String = ""
     var owaspVersion: String = ""
+    var verifiabilityStatus: String = "verifiable"
+    var verifiabilityReason: String = ""
+    var verifiabilityUnblock: String = ""
+
+    var isUnverifiable: Bool {
+        verifiabilityStatus == "permanent_unverifiable" || verifiabilityStatus == "temporary_unverifiable"
+    }
 }
 
 private struct DashboardDrilldownFilter: Identifiable {
@@ -12265,6 +12551,13 @@ private struct DrilldownFindingItem: Identifiable {
     var owaspId: String = ""
     var owaspLabel: String = ""
     var owaspVersion: String = ""
+    var verifiabilityStatus: String = "verifiable"
+    var verifiabilityReason: String = ""
+    var verifiabilityUnblock: String = ""
+
+    var isUnverifiable: Bool {
+        verifiabilityStatus == "permanent_unverifiable" || verifiabilityStatus == "temporary_unverifiable"
+    }
 
     var tierColor: Color {
         switch tier {
@@ -12274,6 +12567,22 @@ private struct DrilldownFindingItem: Identifiable {
         default: return SemanticColors.role("infoText")
         }
     }
+}
+
+private struct FindingSnippetLine: Identifiable {
+    let num: Int
+    let text: String
+    let isTarget: Bool
+    var id: Int { num }
+}
+
+private struct FindingSnippetState {
+    let loading: Bool
+    let loaded: Bool
+    let path: String
+    let redacted: Bool
+    let lines: [FindingSnippetLine]
+    let error: String
 }
 
 private struct TierDeltaContext: Identifiable {

@@ -121,3 +121,41 @@ class HistoryTests(unittest.TestCase):
             self.assertNotIn("previously_excluded", after.log[1])
             self.assertEqual(after.log[1]["decision"], "likely")
             self.assertEqual(ai.call_count, 3)
+
+    def test_provider_specific_secret_stays_p0_when_unverified(self):
+        item = {
+            "file": "dist/config.js:10",
+            "scanner": "gitleaks",
+            "rule_id": "openai-api-key",
+            "title": "[gitleaks] Potential exposed credential (openai-api-key)",
+            "category": "secrets",
+            "priority_tier": "P0",
+            "credential_review": {
+                "use": "assignment",
+                "verdict": "unknown",
+                "provider": "unavailable",
+                "decision": "review",
+                "reason": "認証情報の代入候補",
+            },
+        }
+        cr.restore(item)
+        self.assertEqual(item["priority_tier"], "P0")
+        self.assertEqual(item["remediation_queue"], "security_p0_secret")
+
+        generic = {
+            "file": "src/lib/auth.ts:9",
+            "scanner": "gitleaks",
+            "rule_id": "generic-api-key",
+            "title": "[gitleaks] Potential exposed credential (generic-api-key)",
+            "category": "secrets",
+            "priority_tier": "P0",
+            "credential_review": {
+                "use": "assignment",
+                "verdict": "unknown",
+                "provider": "unavailable",
+                "decision": "review",
+                "reason": "認証情報の代入候補",
+            },
+        }
+        cr.restore(generic)
+        self.assertEqual(generic["priority_tier"], "P1")

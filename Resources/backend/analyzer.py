@@ -2217,8 +2217,9 @@ def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
     if not isinstance(cr, dict):
         return False
     from triage_engine import classify_priority_tier
-    from finding_verification import enrich_finding_verification, is_test_fixture_path
+    from finding_verification import annotate_verifiability, enrich_finding_verification, is_test_fixture_path
     from owasp_mapper import annotate_owasp, get_active_standard_version
+    from credential_review import restore as restore_credential_review
 
     active_owasp_ver = get_active_standard_version()
     rev = diagram.get("source_revision") if isinstance(diagram.get("source_revision"), dict) else {}
@@ -2236,6 +2237,15 @@ def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
                 annotate_owasp(item)
             if (item.get("owasp_id"), item.get("owasp_version")) != prev_owasp:
                 changed = True
+            prev_verif = item.get("verifiability_status")
+            annotate_verifiability(item, diagram=diagram)
+            if item.get("verifiability_status") != prev_verif:
+                changed = True
+            if isinstance(item.get("credential_review"), dict) and item["credential_review"]:
+                prev_cred = (item.get("priority_tier"), item.get("priority_reason"), item.get("title"))
+                restore_credential_review(item)
+                if (item.get("priority_tier"), item.get("priority_reason"), item.get("title")) != prev_cred:
+                    changed = True
             if not item.get("priority_tier") or not item.get("priority_reason"):
                 t, r = classify_priority_tier(item)
                 if not item.get("priority_tier"):
@@ -3054,6 +3064,11 @@ def reconcile_remediation_requests(state: Dict[str, Any]) -> bool:
             rec["undetected_at"] = now_iso
             rec["undetected_commit"] = sha
             changed = True
+    try:
+        import audit_orchestrator
+        audit_orchestrator.sync_tasks_from_state(state)
+    except Exception:
+        pass
     return changed
 
 
@@ -3093,8 +3108,13 @@ def get_remediation_summary(state: Optional[Dict[str, Any]] = None) -> Dict[str,
         if not isinstance(rec, dict):
             continue
         entry = dict(rec)
-        # Keep old records intact. An old automatic closure has no proof of a fix.
-        if entry.get("status") == "resolved" and entry.get("resolution_evidence") != "manual":
+        # Keep old records intact. An old automatic closure with no commit proof reverts to requested.
+        has_commit_proof = bool(str(entry.get("resolved_commit") or "").strip())
+        if (
+            entry.get("status") == "resolved"
+            and entry.get("resolution_evidence") != "manual"
+            and not has_commit_proof
+        ):
             entry["previous_status"] = "resolved"
             entry["status"] = "requested"
         entry.setdefault("fingerprint", fp)

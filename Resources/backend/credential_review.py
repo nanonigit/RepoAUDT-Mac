@@ -362,6 +362,44 @@ class Review:
         return kept
 
 
+_PROVIDER_SECRET_TOKENS = (
+    "openai",
+    "elevenlabs",
+    "ipinfo",
+    "aws-access-token",
+    "aws_access",
+    "private-key",
+    "privatekey",
+    "github-pat",
+    "github_pat",
+    "slack-access-token",
+    "slack",
+    "stripe",
+    "anthropic",
+    "sendgrid",
+    "twilio",
+    "google-api-key",
+    "gcp",
+    "azure",
+    "database-url",
+)
+
+
+def _is_provider_specific_secret(item):
+    """Return True for high-signal provider-specific credentials (not generic-api-key or CDN tokens)."""
+    rules = " ".join(
+        str(item.get(k) or "").lower() for k in ("rule_id", "gitleaks_rule_id")
+    )
+    if "generic-api-key" in rules or "fastly" in rules:
+        return False
+    if any(tok in rules for tok in _PROVIDER_SECRET_TOKENS):
+        return True
+    loc = str(item.get("file") or "").split(" (", 1)[0].split(":", 1)[0].lower()
+    if loc.endswith(".pem") or loc.endswith(".env.production") or loc == ".env.production":
+        return True
+    return False
+
+
 def restore(item):
     record = item.get("credential_review") or {}
     if not record:
@@ -376,12 +414,18 @@ def restore(item):
     if record.get("decision") not in ("urgent", "likely", "review"):
         return
     status = record["decision"]
-    tier = "P0" if status == "urgent" else "P1"
+    provider_secret = (
+        record.get("use") in ("assignment", "auth")
+        and _is_provider_specific_secret(item)
+    )
+    tier = "P0" if (status == "urgent" or provider_secret) else "P1"
     state = {
         "urgent": "有効性確認済み・緊急対応",
         "likely": "認証用途の可能性あり・有効性未確認",
         "review": "要確認・認証情報か未確定",
     }[status]
+    if provider_secret and status != "urgent":
+        state = "プロバイダ固有シークレット検出・即時確認/失効推奨"
     label = {"unavailable": "AI検証未完了", "primary": "設定AI", "local": "ローカルAI"}[
         record["provider"]
     ]
@@ -393,14 +437,21 @@ def restore(item):
         )
         if "漏洩" in item.get("title", ""):
             item["title"] = "認証情報候補・要確認"
+    elif item.get("title") == "認証情報候補・要確認":
+        rules = " ".join(
+            str(item.get(k) or "").lower() for k in ("rule_id", "gitleaks_rule_id")
+        )
+        if "openai" in rules:
+            loc_short = str(item.get("file") or "").split(" (", 1)[0].split("/")[-1]
+            item["title"] = f"🚨 [シークレット漏洩検知] OpenAI API Key が平文でハードコードされています ({loc_short})"
     item.setdefault("original_priority", item.get("priority_tier") or "P0")
     item.update(
         priority_tier=tier,
         priority_reason=reason,
         confidence="high" if tier == "P0" else "medium",
-        verification_status="credential_" + status,
+        verification_status="credential_" + ("urgent" if tier == "P0" else status),
         verification_evidence=[reason, "AI: " + record["verdict"]],
-        reachability_status="verified" if tier == "P0" else "unconfirmed",
+        reachability_status="verified" if status == "urgent" else "unconfirmed",
         remediation_queue="security_p0_secret" if tier == "P0" else "credential_review",
         next_verification_step="権限者が失効対応"
         if tier == "P0"

@@ -37,6 +37,13 @@ class TestCommitMonitor(unittest.TestCase):
         self.assertEqual(old["status"], "resolved")
         old["resolution_evidence"] = "manual"
         self.assertEqual(server.analyzer.get_remediation_summary(state)["resolved_count"], 1)
+        # Historical closure with a recorded resolved_commit stays resolved
+        state_commit = dict(remediation_requests={"fixed": dict(
+            repo="demo", status="resolved", resolved_commit="1a12cd02", resolution_evidence="undetected"
+        )})
+        summary_commit = server.analyzer.get_remediation_summary(state_commit)
+        self.assertEqual(summary_commit["resolved_count"], 1)
+        self.assertEqual(summary_commit["requested_count"], 0)
 
     def setUp(self):
         # Never send fixture results to macOS or a configured webhook.

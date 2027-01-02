@@ -844,8 +844,15 @@ struct SystemUpdateView: View {
     let english: Bool
     let port: Int
     @Binding var autoRunUpdate: Bool
+    @Binding var focusScanners: Bool
+    @State private var installingAllMissing = false
+
+    private var missingScanners: [ScannerDiagnostic] {
+        scanners.filter { !$0.installed }
+    }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -943,8 +950,33 @@ struct SystemUpdateView: View {
 
                 if !scanners.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(english ? "Security Scanners (CLI Engines)" : "セキュリティスキャナ（CLI エンジン）")
-                            .uiFont(.headline)
+                        HStack(spacing: 10) {
+                            Text(english ? "Security Scanners (CLI Engines)" : "セキュリティスキャナ（CLI エンジン）")
+                                .uiFont(.headline)
+                            Spacer()
+                            if !missingScanners.isEmpty {
+                                Button {
+                                    runInstallAllMissingScanners()
+                                } label: {
+                                    if installingAllMissing {
+                                        HStack(spacing: 6) {
+                                            ProgressView().controlSize(.small)
+                                            Text(english ? "Installing missing tools..." : "不足ツールを導入中...")
+                                        }
+                                    } else {
+                                        Label(
+                                            english
+                                                ? "Install Missing Tools (\(missingScanners.count))"
+                                                : "不足ツールをまとめて導入 (\(missingScanners.count)件)",
+                                            systemImage: "arrow.down.circle.fill"
+                                        )
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(store.busy || upgradingTool != nil || installingAllMissing)
+                            }
+                        }
                         ScannerUpdatePreference(english: english) { await loadDiagnosticsAndCheckUpdate(autoUpdate:false) }
                         GroupBox {
                             VStack(spacing: 0) {
@@ -960,7 +992,7 @@ struct SystemUpdateView: View {
                                              ? (sc.version.isEmpty ? sc.path : "\(sc.version) · \(sc.path)")
                                              : (english ? "Not installed (\(sc.installHint))" : "未導入（\(sc.installHint)）"))
                                             .uiFont(.callout.monospaced())
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(sc.installed ? .secondary : Color.orange)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         if sc.updateAvailable && !sc.latestVersion.isEmpty {
@@ -978,16 +1010,19 @@ struct SystemUpdateView: View {
                                             }
                                             .buttonStyle(.bordered)
                                             .controlSize(.small)
-                                            .disabled(store.busy || upgradingTool != nil)
+                                            .disabled(store.busy || upgradingTool != nil || installingAllMissing)
                                         }
                                     }
                                     .padding(.vertical, 10)
+                                    .padding(.horizontal, sc.installed ? 0 : 6)
+                                    .background(sc.installed ? Color.clear : Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                                 }
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 4)
                         }
                     }
+                    .id("scanners-section")
                 }
 
                 HStack(spacing: 12) {
@@ -1036,11 +1071,25 @@ struct SystemUpdateView: View {
             let shouldUpdate = autoRunUpdate
             autoRunUpdate = false
             await loadDiagnosticsAndCheckUpdate(autoUpdate: shouldUpdate)
+            if focusScanners && !scanners.isEmpty {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    scrollProxy.scrollTo("scanners-section", anchor: .top)
+                }
+                focusScanners = false
+            }
         }
         .onChange(of: autoRunUpdate) { _, shouldUpdate in
             guard shouldUpdate else { return }
             autoRunUpdate = false
             Task { await loadDiagnosticsAndCheckUpdate(autoUpdate: true) }
+        }
+        .onChange(of: focusScanners) { _, shouldFocus in
+            guard shouldFocus, !scanners.isEmpty else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                scrollProxy.scrollTo("scanners-section", anchor: .top)
+            }
+            focusScanners = false
+        }
         }
     }
 
@@ -1082,6 +1131,52 @@ struct SystemUpdateView: View {
             } catch {
                 appendLog("Error: \(error.localizedDescription)")
             }
+        }
+    }
+
+    private func runInstallAllMissingScanners() {
+        let targets = missingScanners.map(\.id)
+        guard !targets.isEmpty, !store.busy, upgradingTool == nil, !installingAllMissing else { return }
+        installingAllMissing = true
+        appendLog(
+            english
+                ? "Installing \(targets.count) missing scanner(s): \(targets.joined(separator: ", "))..."
+                : "不足しているスキャナ \(targets.count) 件をまとめて導入します: \(targets.joined(separator: ", "))…"
+        )
+        Task {
+            defer {
+                upgradingTool = nil
+                installingAllMissing = false
+            }
+            for tool in targets {
+                upgradingTool = tool
+                do {
+                    let res = try await store.request("/api/app/tool/upgrade", body: ["tool": tool])
+                    if let out = res["log"] as? String, !out.isEmpty {
+                        appendLog(out)
+                    }
+                    if let diag = res["diagnostics"] as? [String: Any] {
+                        let rawScanners = diag["scanners"] as? [[String: Any]] ?? []
+                        scanners = rawScanners.map { sc in
+                            ScannerDiagnostic(
+                                id: sc["name"] as? String ?? UUID().uuidString,
+                                label: sc["label"] as? String ?? (sc["name"] as? String ?? "Scanner"),
+                                installed: sc["installed"] as? Bool ?? false,
+                                path: sc["path"] as? String ?? "",
+                                version: sc["version"] as? String ?? "",
+                                installHint: sc["install_hint"] as? String ?? "",
+                                updateAvailable: sc["update_available"] as? Bool ?? false,
+                                latestVersion: sc["latest_version"] as? String ?? ""
+                            )
+                        }
+                    }
+                    appendLog(english ? "\(tool) installed." : "\(tool) の導入が完了しました。")
+                } catch {
+                    appendLog("Error (\(tool)): \(error.localizedDescription)")
+                }
+            }
+            upgradingTool = nil
+            await loadDiagnosticsAndCheckUpdate(autoUpdate: false)
         }
     }
 
