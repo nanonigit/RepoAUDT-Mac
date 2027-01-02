@@ -13,6 +13,7 @@ from pathlib import Path
 
 from workflow_audit import read_small_file
 
+LOCAL_ONLY = ContextVar("local_review", default=False)
 SESSION = ContextVar("credential_review", default=None)
 LOCK = threading.Lock()
 OPTIONS = ("credential", "benign", "unknown")
@@ -137,19 +138,95 @@ def local(features):
         return json.loads(data["message"]["content"])["use"]
 
 
+def secondary(features):
+    import security_audit_engine as engine
+
+    settings = engine.load_settings()
+    sec_provider = str(settings.get("secondary_provider") or "").strip().lower()
+    if not sec_provider or sec_provider in ("none", "local"):
+        return None
+    primary_spec = engine.choose_active_llm(settings)
+    if primary_spec and primary_spec[0] == sec_provider:
+        return None
+    key = (settings.get("keys") or {}).get(sec_provider, "")
+    model = (settings.get("secondary_model") or (settings.get("models") or {}).get(sec_provider) or "").strip()
+    if not key and sec_provider not in ("copilot", "gemini_cli"):
+        return None
+    return engine.call_llm_provider(sec_provider, key, model, PROMPT, json.dumps(features))
+
+
+def check_local_llm_health():
+    """Inspect local Ollama installation, running service, installed models, and available memory."""
+    import shutil
+
+    installed = bool(shutil.which("ollama") or Path("/opt/homebrew/bin/ollama").is_file() or Path("/usr/local/bin/ollama").is_file())
+    running = False
+    models = []
+    mem_gb = 0.0
+    try:
+        out = subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip()
+        mem_gb = round(int(out) / (1024 ** 3), 1)
+    except Exception:
+        mem_gb = 0.0
+    try:
+        tags = _ollama("/api/tags")
+        running = True
+        models = [
+            m["name"]
+            for m in (tags.get("models") or [])
+            if isinstance(m, dict)
+            and m.get("name")
+            and "cloud" not in m["name"].lower()
+            and not m.get("remote_host")
+            and "embed" not in m["name"].lower()
+        ]
+    except Exception:
+        running = False
+    return {
+        "installed": installed,
+        "running": running,
+        "models": models,
+        "has_model": bool(models),
+        "memory_gb": mem_gb,
+        "ready": bool(running and models),
+    }
+
+
+def _classify_ai_error(exc):
+    msg = str(exc or "").lower()
+    if "429" in msg or "rate limit" in msg or "quota" in msg or "resource_exhausted" in msg:
+        return "quota_or_rate_limit"
+    if "token" in msg or "context length" in msg or "max_tokens" in msg:
+        return "token_limit"
+    if "timeout" in msg or "timed out" in msg:
+        return "timeout"
+    if "401" in msg or "403" in msg or "auth" in msg or "api key" in msg or "unauthorized" in msg:
+        return "auth_error"
+    if "model" in msg and ("not found" in msg or "unavailable" in msg or "404" in msg):
+        return "model_unavailable"
+    if "json" in msg or "parse" in msg or "format" in msg:
+        return "invalid_format"
+    return "api_error"
+
+
 def decide(features):
     features = {
         "evidence": FACTS[features.get("use", "unknown")],
         "test_file": bool(features.get("test_file")),
         "verified": bool(features.get("verified")),
     }
-    for name, provider in (("primary", primary), ("local", local)):
+    providers = (
+        (("local", local),)
+        if LOCAL_ONLY.get()
+        else (("primary", primary), ("secondary", secondary), ("local", local))
+    )
+    for name, provider in providers:
         try:
             result = provider(features)
             if isinstance(result, str) and result.strip().lower() in OPTIONS:
                 return result.strip().lower(), name
-        except Exception:  # noqa: BLE001 - provider errors vary by SDK
-            logging.getLogger(__name__).debug("AI provider unavailable")
+        except Exception as exc:  # noqa: BLE001 - provider errors vary by SDK
+            logging.getLogger(__name__).debug("AI provider %s unavailable (%s)", name, _classify_ai_error(exc))
             continue
     return "unknown", "unavailable"
 

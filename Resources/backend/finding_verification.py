@@ -791,6 +791,7 @@ def resolve_repo_npm_lockfiles(repo_dir: Path) -> Dict[str, Any]:
 
     lockfile_path = ""
     lock_versions: Dict[str, List[str]] = {}
+    parse_errors: List[str] = []
     for fname, parser in (
         ("pnpm-lock.yaml", parse_pnpm_lock_versions),
         ("yarn.lock", parse_yarn_lock_versions),
@@ -803,11 +804,19 @@ def resolve_repo_npm_lockfiles(repo_dir: Path) -> Dict[str, Any]:
                 lockfile_path = fname
                 lock_versions = parsed
                 break
+            else:
+                try:
+                    if cand.stat().st_size > 0:
+                        parse_errors.append(fname)
+                except OSError:
+                    pass
 
     return {
+        "has_lockfile": bool(lockfile_path),
         "lockfile_path": lockfile_path,
         "lock_versions": lock_versions,
         "manifest_specs": manifest_specs,
+        "parse_errors": parse_errors,
     }
 
 
@@ -1667,15 +1676,71 @@ def classify_verifiability(
     vs = str(item.get("verification_status") or "").strip().lower()
     title_l = str(item.get("title") or "").lower()
     cat_l = str(item.get("category") or "").strip().lower()
+    ext_rev = item.get("external_review") if isinstance(item.get("external_review"), dict) else None
+    gh_ver = item.get("github_admin_verification") if isinstance(item.get("github_admin_verification"), dict) else None
+
+    # Already manually confirmed via external system review or verified via GitHub read-only API
+    if ext_rev and str(ext_rev.get("status") or "").lower() in (
+        "verified",
+        "safe",
+        "mitigated",
+        "accepted",
+        "needs_fix",
+        "vulnerable",
+        "confirmed_safe",
+        "confirmed_risk",
+    ):
+        return {
+            "verifiability_status": "verifiable",
+            "verification_state": "verified",
+            "verifiability_reason_ja": "",
+            "verifiability_reason_en": "",
+            "verifiability_unblock_ja": "",
+            "verifiability_unblock_en": "",
+        }
+    if gh_ver and gh_ver.get("verified") is True:
+        return {
+            "verifiability_status": "verifiable",
+            "verification_state": "verified",
+            "verifiability_reason_ja": "",
+            "verifiability_reason_en": "",
+            "verifiability_unblock_ja": "",
+            "verifiability_unblock_en": "",
+        }
 
     # 1. Temporarily unverifiable (actionable steps exist to unlock verification)
-    if vs == "manifest_only_unverified":
+    cred_rev = item.get("credential_review") if isinstance(item.get("credential_review"), dict) else None
+    if cred_rev and str(cred_rev.get("provider") or "").strip().lower() == "unavailable":
         return {
             "verifiability_status": "temporary_unverifiable",
-            "verifiability_reason_ja": "lockfile が未照合のため宣言版（manifest）のみの暫定判定です",
-            "verifiability_reason_en": "Only manifest version checked; lockfile resolved version is missing.",
-            "verifiability_unblock_ja": "lockfile（package-lock.json / yarn.lock / poetry.lock 等）をコミットして再スキャンすると実解決版で自動検証できます",
-            "verifiability_unblock_en": "Commit lockfile (package-lock.json / yarn.lock / poetry.lock) and re-scan to verify the resolved version.",
+            "verification_state": "ai_review_pending",
+            "verifiability_reason_ja": "認証情報候補の AI 検証が未完了（利用枠超過・接続失敗・未実行）です",
+            "verifiability_reason_en": "AI credential verification did not complete (quota exceeded, connection error, or unavailable).",
+            "verifiability_unblock_ja": "ローカルAI（Ollama等）または代替AIで再検証を実行してください",
+            "verifiability_unblock_en": "Re-verify with local AI (Ollama) or fallback AI.",
+        }
+
+    if vs == "manifest_only_unverified":
+        lock_file_hint = str(item.get("file") or "package-lock.json").split(" (Target:")[0].split(":")[0]
+        return {
+            "verifiability_status": "temporary_unverifiable",
+            "verification_state": "dep_version_unconfirmed",
+            "verifiability_reason_ja": "lockfile の実解決バージョン照合が未完了のため暫定判定です",
+            "verifiability_reason_en": "Lockfile resolved version has not been verified yet.",
+            "verifiability_unblock_ja": f"{lock_file_hint} / 対象コミットの lockfile とのバージョン照合を実行してください",
+            "verifiability_unblock_en": f"Verify resolved dependency version against lockfile ({lock_file_hint}) at the audited commit.",
+        }
+
+    # Credential AI review pending / unavailable
+    cred_rev = item.get("credential_review") if isinstance(item.get("credential_review"), dict) else None
+    if vs == "credential_review" and cred_rev and str(cred_rev.get("provider") or "") == "unavailable":
+        return {
+            "verifiability_status": "temporary_unverifiable",
+            "verification_state": "ai_review_pending",
+            "verifiability_reason_ja": "AI 検証が完了していません（メインAI障害・利用枠超過・またはローカルLLM未応答）",
+            "verifiability_reason_en": "AI credential verification did not complete (primary AI unavailable or local LLM not reached).",
+            "verifiability_unblock_ja": "ローカルAI（Ollama）または代替AIで再検証を実行してください",
+            "verifiability_unblock_en": "Re-verify using local LLM (Ollama) or an available fallback AI provider.",
         }
 
     # Check if the parent diagram has incomplete scan evidence for this finding's domain
@@ -1692,23 +1757,49 @@ def classify_verifiability(
                 or ("sync" in gaps)
             )
             if domain_match:
+                report = diagram.get("coderabbit") if isinstance(diagram.get("coderabbit"), dict) else {}
+                scan = dict(report.get("source_scan") or {})
+                if cat_l == "cicd":
+                    scan = dict(report.get("workflow_scan") or {})
+                r_kind, r_tool = recovery_route(item, scan)
+                if r_kind == "install":
+                    return {
+                        "verifiability_status": "temporary_unverifiable",
+                        "verification_state": "tool_missing",
+                        "verifiability_reason_ja": f"{r_tool} がインストールされていません",
+                        "verifiability_reason_en": f"{r_tool} is not installed.",
+                        "verifiability_unblock_ja": f"{r_tool} をインストールしてから再検査してください",
+                        "verifiability_unblock_en": f"Install {r_tool} and re-run the scan.",
+                    }
+                if r_kind == "local":
+                    return {
+                        "verifiability_status": "temporary_unverifiable",
+                        "verification_state": "ai_review_pending",
+                        "verifiability_reason_ja": "認証情報候補の AI 検証が一部未完了です",
+                        "verifiability_reason_en": "AI credential verification is partially incomplete.",
+                        "verifiability_unblock_ja": "ローカルAIで再検証を実行してください",
+                        "verifiability_unblock_en": "Re-verify with local AI (Ollama).",
+                    }
                 gap_str = ", ".join(gaps[:3])
+                tool_label = r_tool or gap_str
                 return {
                     "verifiability_status": "temporary_unverifiable",
-                    "verifiability_reason_ja": f"対象リポジトリの監査が一部未完了のため検証を確定できません（{gap_str}）",
-                    "verifiability_reason_en": f"Repository scan is incomplete ({gap_str}), so verification is deferred.",
-                    "verifiability_unblock_ja": "対象リポジトリを完全再スキャン（または不足ツールの導入・更新）すると検証可能になります",
-                    "verifiability_unblock_en": "Run a full re-scan on this repository (or install/update missing scanners) to verify.",
+                    "verification_state": "scanner_failed",
+                    "verifiability_reason_ja": f"スキャナー実行が一部未完了または失敗しました（{tool_label}）",
+                    "verifiability_reason_en": f"Scanner execution was partial or failed ({tool_label}).",
+                    "verifiability_unblock_ja": f"{tool_label} の失敗領域を再検査（分割スキャン／DB再取得）すると検証可能になります",
+                    "verifiability_unblock_en": f"Re-run failed scanner ({tool_label}) with split scan / DB refresh to verify.",
                 }
         except Exception:
             pass
 
-    # 2. Permanently unverifiable (fundamentally outside static code analysis scope)
-    if vs == "workflow_pattern_matched_ops_unverified":
+    # 2. Permanently / externally unverifiable (with explicit granular state)
+    if vs == "workflow_pattern_matched_ops_unverified" or "[github設定監査]" in title_l or "branch protection" in title_l:
         return {
             "verifiability_status": "permanent_unverifiable",
-            "verifiability_reason_ja": "GitHub 管理者設定（フォークPR承認・ランナー隔離・実権限）はリポジトリ外のため静的監査では検証不能です",
-            "verifiability_reason_en": "GitHub repository admin settings (fork PR approval, runner isolation, live permissions) exist outside source code and cannot be verified statically.",
+            "verification_state": "github_permission_missing",
+            "verifiability_reason_ja": "GitHub 管理者設定（Actions権限・Fork PR承認・Branch Protection等）の読み取り権限が不足しています",
+            "verifiability_reason_en": "Read permission for GitHub admin settings (Actions permissions, Fork PR approval, Branch Protection) is missing.",
             "verifiability_unblock_ja": "",
             "verifiability_unblock_en": "",
         }
@@ -1716,32 +1807,26 @@ def classify_verifiability(
     if vs in ("stored_preview_traced", "unverified_html_prop", "dynamic_html_unsanitized"):
         return {
             "verifiability_status": "permanent_unverifiable",
-            "verifiability_reason_ja": "外部 API・DB・CMS 側の上流サニタイズや書き込み権限はコード単体では検証不能です",
-            "verifiability_reason_en": "Upstream sanitization and write permissions in external APIs/DBs/CMS cannot be verified from source code alone.",
-            "verifiability_unblock_ja": "",
-            "verifiability_unblock_en": "",
+            "verification_state": "external_system_pending",
+            "verifiability_reason_ja": "外部 API・DB・CMS 側の上流サニタイズや書き込み権限の確認が必要です",
+            "verifiability_reason_en": "Upstream sanitization and write permissions in external API/DB/CMS must be confirmed.",
+            "verifiability_unblock_ja": "開発担当者向け確認依頼をコピーして確認し、結果と根拠を記録してください",
+            "verifiability_unblock_en": "Copy the confirmation request for the developer and record the verification outcome.",
         }
 
     if vs in ("active_code_candidate", "tracked_env_candidate"):
         return {
             "verifiability_status": "permanent_unverifiable",
-            "verifiability_reason_ja": "認証情報の有効性・権限範囲・不正利用履歴はプロバイダ管理画面でのみ確認可能で、静的監査では検証不能です",
-            "verifiability_reason_en": "Credential liveness, scope, and unauthorized usage logs can only be confirmed on the provider console.",
-            "verifiability_unblock_ja": "",
-            "verifiability_unblock_en": "",
-        }
-
-    if "[github設定監査]" in title_l or "branch protection" in title_l:
-        return {
-            "verifiability_status": "permanent_unverifiable",
-            "verifiability_reason_ja": "GitHub 組織・ブランチ保護の運用ポリシー実態はコード監査では検証不能です",
-            "verifiability_reason_en": "Live GitHub organization and branch protection governance policies cannot be verified from code alone.",
-            "verifiability_unblock_ja": "",
-            "verifiability_unblock_en": "",
+            "verification_state": "manual_review_needed",
+            "verifiability_reason_ja": "認証情報の有効性・権限範囲・不正利用履歴はプロバイダ管理画面での手動確認が必要です",
+            "verifiability_reason_en": "Credential liveness, scope, and usage logs require manual verification on the provider console.",
+            "verifiability_unblock_ja": "権限者がプロバイダ管理画面で有効性・失効状態を確認してください",
+            "verifiability_unblock_en": "Have an authorized owner verify liveness and revocation on the provider console.",
         }
 
     return {
         "verifiability_status": "verifiable",
+        "verification_state": "verified",
         "verifiability_reason_ja": "",
         "verifiability_reason_en": "",
         "verifiability_unblock_ja": "",
@@ -1759,4 +1844,249 @@ def annotate_verifiability(
         return item
     info = classify_verifiability(item, diagram=diagram)
     item.update(info)
+    kind, tool = "", ""
+    if info["verifiability_status"] == "temporary_unverifiable":
+        if item.get("verification_status") == "manifest_only_unverified":
+            kind, tool = "lock", "lockfile"
+        else:
+            report = (diagram or {}).get("coderabbit") or {}
+            scan = dict(report.get("source_scan") or {})
+            if str(item.get("category")).lower() == "cicd":
+                scan = report.get("workflow_scan") or {}
+            kind, tool = recovery_route(item, scan)
+    elif info["verifiability_status"] == "permanent_unverifiable":
+        kind = "manual"
+    item.update(recovery_kind=kind, recovery_tool=tool)
     return item
+
+
+def recovery_route(item, scan):
+    domain = str(item.get("category") or "sast").lower()
+    tools = {
+        "sast": ("semgrep", "ruff"), "code": ("semgrep", "ruff"),
+        "secrets": ("gitleaks", "gitleaks_git", "trufflehog", "credential_ai"),
+        "sca": ("trivy",), "iac": ("trivy", "checkov", "hadolint"),
+        "cicd": ("zizmor", "actionlint_status"),
+    }.get(domain, ())
+    for tool in tools:
+        if scan.get(tool) in ("missing", "not_installed") and tool != "credential_ai":
+            return "install", tool.replace("_git", "").replace("_status", "")
+    for tool in tools:
+        status = scan.get(tool)
+        if status in ("partial", "tool_error", "timeout", "timed_out", "error", "failed"):
+            if tool == "credential_ai":
+                return "local", "AI"
+            return "retry", f"{tool} ({status})"
+    return "inspect", domain
+
+
+def _parse_python_lockfile_versions(path: Path) -> Dict[str, List[str]]:
+    """Parse poetry.lock, uv.lock, or pinned requirements.txt into {pkg_lower: [versions]}."""
+    versions: Dict[str, set] = {}
+    name = path.name.lower()
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return {}
+    if name in ("poetry.lock", "uv.lock"):
+        cur_name = ""
+        for line in text.splitlines():
+            s = line.strip()
+            if s == "[[package]]":
+                cur_name = ""
+            elif s.startswith("name ="):
+                m = re.search(r'"([^"]+)"', s)
+                if m:
+                    cur_name = m.group(1).strip().lower()
+            elif cur_name and s.startswith("version ="):
+                m = re.search(r'"([^"]+)"', s)
+                if m:
+                    versions.setdefault(cur_name, set()).add(m.group(1).strip())
+                    cur_name = ""
+    elif name.startswith("requirements") and name.endswith(".txt"):
+        for line in text.splitlines():
+            s = line.split("#", 1)[0].strip()
+            m = re.match(r"^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)", s)
+            if m:
+                versions.setdefault(m.group(1).lower(), set()).add(m.group(2).strip())
+    return {k: sorted(v) for k, v in versions.items()}
+
+
+def _extract_pkg_and_ver_from_finding(item: Dict[str, Any]) -> Tuple[str, str]:
+    """Extract (package_name, version) from structured fields or RepoAUDT title patterns."""
+    pkg = str(item.get("package_name") or item.get("pkg") or "").strip()
+    ver = str(item.get("installed_version") or item.get("installed") or "").strip()
+    title = str(item.get("title") or "")
+    if not pkg or not ver:
+        # Pattern 1: "[node-forge 1.4.0] CVE-..."
+        m1 = re.match(r"^\[([@\w./-]+)\s+v?(\d+\.\d+\.\d+[\w.+-]*)\]", title)
+        if m1:
+            pkg = pkg or m1.group(1)
+            ver = ver or m1.group(2)
+    if not pkg or not ver:
+        # Pattern 2: "[依存関係脆弱性集約] next v13.1.2 (30件のCVE/GHSA → 15.5.29 へ更新)"
+        m2 = re.search(r"\]\s+([@\w./-]+)\s+v?(\d+\.\d+\.\d+[\w.+-]*)", title)
+        if m2:
+            pkg = pkg or m2.group(1)
+            ver = ver or m2.group(2)
+    if not pkg:
+        # Pattern 3: "[Trivy] @babel/traverse: ..."
+        m3 = re.match(r"^\[(?:Trivy|OSV[^\]]*)\]\s+([@\w./-]+)\s*:", title, re.IGNORECASE)
+        if m3:
+            pkg = m3.group(1)
+    return pkg, ver
+
+
+def bind_lock_evidence(root, items):
+    """Bind exact resolved package/version pairs from lockfiles (npm/yarn/pnpm/poetry/uv/requirements)
+    in the audited checkout, including monorepo subdirectories and transitive dependencies."""
+    root = Path(root)
+    npm_cache: Dict[Path, Dict[str, Any]] = {}
+    py_cache: Dict[Path, Dict[str, List[str]]] = {}
+    lock_names = (
+        "package.json",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "uv.lock",
+        "requirements.txt",
+    )
+
+    def _get_npm_info(folder: Path) -> Dict[str, Any]:
+        if folder not in npm_cache:
+            npm_cache[folder] = resolve_repo_npm_lockfiles(folder)
+        return npm_cache[folder]
+
+    # Pre-discover all lockfile directories in the repo (bounded depth <= 6) for monorepo fallback
+    monorepo_npm_dirs: Optional[List[Path]] = None
+
+    def _discover_npm_dirs() -> List[Path]:
+        nonlocal monorepo_npm_dirs
+        if monorepo_npm_dirs is not None:
+            return monorepo_npm_dirs
+        found: List[Path] = []
+        skip = {".git", "node_modules", ".next", "dist", "build", ".venv", "venv", "__pycache__"}
+        try:
+            for p in root.rglob("*"):
+                if any(part in skip for part in p.parts):
+                    continue
+                if p.name in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml") and not p.is_symlink():
+                    if p.parent not in found:
+                        found.append(p.parent)
+        except OSError:
+            pass
+        monorepo_npm_dirs = found
+        return found
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        is_sca = (
+            bool(item.get("cve"))
+            or str(item.get("category") or "").strip().lower() == "sca"
+            or str(item.get("verification_status") or "") == "manifest_only_unverified"
+        )
+        if not is_sca or item.get("lock_versions"):
+            continue
+
+        raw_file = str(item.get("file") or "").split(" (Target:")[0].split(":")[0].strip()
+        pkg, ver = _extract_pkg_and_ver_from_finding(item)
+        if not pkg:
+            continue
+
+        candidate_dirs: List[Path] = []
+        loc = Path(raw_file) if raw_file else Path("")
+        if raw_file and not loc.is_absolute() and ".." not in loc.parts and loc.name in lock_names:
+            folder = root / loc.parent
+            try:
+                if folder.resolve().is_relative_to(root.resolve()) and not any((folder / n).is_symlink() for n in lock_names):
+                    candidate_dirs.append(folder)
+            except OSError:
+                pass
+        # If file is generic ("SCA", "package.json") or root lacked lockfile, check monorepo lockfile dirs
+        if not candidate_dirs or loc.name in ("package.json", "SCA", ""):
+            for d in _discover_npm_dirs():
+                if d not in candidate_dirs:
+                    candidate_dirs.append(d)
+
+        # 1. Try JS/TS lockfiles (package-lock.json / yarn.lock / pnpm-lock.yaml)
+        matched = False
+        parse_err_file = ""
+        for folder in candidate_dirs:
+            info = _get_npm_info(folder)
+            if not info.get("has_lockfile"):
+                if info.get("parse_errors") and not parse_err_file:
+                    parse_err_file = info["parse_errors"][0]
+                continue
+            # If the finding specifically named a lockfile in this folder, ensure it matches
+            if loc.name in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml") and folder == (root / loc.parent):
+                if info.get("lockfile_path") and info["lockfile_path"] != loc.name:
+                    # Parse the exact named lockfile directly if folder has multiple lockfiles
+                    pass
+            versions = info["lock_versions"].get(pkg, [])
+            if not versions:
+                # Case-insensitive fallback
+                pkg_l = pkg.lower()
+                for k, vlist in info["lock_versions"].items():
+                    if k.lower() == pkg_l:
+                        versions = vlist
+                        break
+            if not versions:
+                continue
+            # Strict exact match if version was given, or bind all resolved versions if Trivy omitted version
+            if ver and ver not in versions:
+                # Still record lock_versions for version_differs_fixed analysis ONLY if package_name was explicitly set
+                if item.get("package_name") == pkg:
+                    rel_lp = str((folder / info["lockfile_path"]).relative_to(root))
+                    item.update(
+                        package_name=pkg,
+                        installed_version=ver,
+                        lock_versions=versions,
+                        lockfile_path=rel_lp,
+                        lockfile_status="version_differs",
+                    )
+                    if item.get("verification_status") == "manifest_only_unverified":
+                        item["verification_status"] = "lock_version_differs_fixed"
+                    matched = True
+                    break
+                continue
+            rel_lp = str((folder / info["lockfile_path"]).relative_to(root))
+            item.update(
+                package_name=pkg,
+                installed_version=ver or versions[0],
+                lock_versions=versions,
+                lockfile_path=rel_lp,
+                lockfile_status="matched",
+            )
+            if item.get("verification_status") == "manifest_only_unverified":
+                item["verification_status"] = "lock_version_matched"
+            matched = True
+            break
+
+        if matched:
+            continue
+
+        if parse_err_file:
+            item["lockfile_status"] = "parse_error"
+            item["lockfile_error"] = f"Failed to parse {parse_err_file}"
+
+        # 2. Try Python lockfiles (poetry.lock / uv.lock / requirements.txt)
+        for py_name in ("poetry.lock", "uv.lock", "requirements.txt"):
+            py_path = (root / loc.parent / py_name) if (raw_file and not loc.is_absolute() and ".." not in loc.parts) else (root / py_name)
+            if not py_path.is_file() or py_path.is_symlink():
+                continue
+            if py_path not in py_cache:
+                py_cache[py_path] = _parse_python_lockfile_versions(py_path)
+            py_vers = py_cache[py_path].get(pkg.lower(), [])
+            if py_vers and (not ver or ver in py_vers):
+                item.update(
+                    package_name=pkg,
+                    installed_version=ver or py_vers[0],
+                    lock_versions=py_vers,
+                    lockfile_path=str(py_path.relative_to(root)),
+                    lockfile_status="matched",
+                )
+                if item.get("verification_status") == "manifest_only_unverified":
+                    item["verification_status"] = "lock_version_matched"
+                break

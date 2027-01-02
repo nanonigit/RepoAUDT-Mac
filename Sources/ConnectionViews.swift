@@ -845,6 +845,7 @@ struct SystemUpdateView: View {
     let port: Int
     @Binding var autoRunUpdate: Bool
     @Binding var focusScanners: Bool
+    @Binding var highlightToolId: String?
     @State private var installingAllMissing = false
 
     private var missingScanners: [ScannerDiagnostic] {
@@ -982,11 +983,12 @@ struct SystemUpdateView: View {
                             VStack(spacing: 0) {
                                 ForEach(Array(scanners.enumerated()), id: \.element.id) { idx, sc in
                                     if idx > 0 { Divider() }
+                                    let isHighlighted = (highlightToolId?.lowercased() == sc.id.lowercased())
                                     HStack(spacing: 12) {
                                         Image(systemName: sc.installed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                                             .foregroundStyle(SemanticColors.role(sc.installed ? "successText" : "dangerText"))
                                         Text(sc.label)
-                                            .uiFont(.body.weight(.medium))
+                                            .uiFont(.body.weight(isHighlighted ? .bold : .medium))
                                         Spacer()
                                         Text(sc.installed
                                              ? (sc.version.isEmpty ? sc.path : "\(sc.version) · \(sc.path)")
@@ -1014,8 +1016,18 @@ struct SystemUpdateView: View {
                                         }
                                     }
                                     .padding(.vertical, 10)
-                                    .padding(.horizontal, sc.installed ? 0 : 6)
-                                    .background(sc.installed ? Color.clear : Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                                    .padding(.horizontal, (sc.installed && !isHighlighted) ? 0 : 8)
+                                    .background(
+                                        isHighlighted
+                                            ? Color.accentColor.opacity(0.16)
+                                            : (sc.installed ? Color.clear : Color.orange.opacity(0.08)),
+                                        in: RoundedRectangle(cornerRadius: 6)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .stroke(isHighlighted ? Color.accentColor.opacity(0.75) : Color.clear, lineWidth: 1.5)
+                                    )
+                                    .id("scanner-\(sc.id.lowercased())")
                                 }
                             }
                             .padding(.horizontal, 12)
@@ -1072,8 +1084,9 @@ struct SystemUpdateView: View {
             autoRunUpdate = false
             await loadDiagnosticsAndCheckUpdate(autoUpdate: shouldUpdate)
             if focusScanners && !scanners.isEmpty {
+                let targetId = (highlightToolId ?? "").isEmpty ? "scanners-section" : "scanner-\((highlightToolId ?? "").lowercased())"
                 withAnimation(.easeInOut(duration: 0.25)) {
-                    scrollProxy.scrollTo("scanners-section", anchor: .top)
+                    scrollProxy.scrollTo(targetId, anchor: .center)
                 }
                 focusScanners = false
             }
@@ -1085,8 +1098,9 @@ struct SystemUpdateView: View {
         }
         .onChange(of: focusScanners) { _, shouldFocus in
             guard shouldFocus, !scanners.isEmpty else { return }
+            let targetId = (highlightToolId ?? "").isEmpty ? "scanners-section" : "scanner-\((highlightToolId ?? "").lowercased())"
             withAnimation(.easeInOut(duration: 0.25)) {
-                scrollProxy.scrollTo("scanners-section", anchor: .top)
+                scrollProxy.scrollTo(targetId, anchor: .center)
             }
             focusScanners = false
         }

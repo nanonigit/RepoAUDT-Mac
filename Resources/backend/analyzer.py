@@ -1519,6 +1519,8 @@ def analyze_checkout(
     )
     for field in ("action_items", "findings"):
         coderabbit[field] = reviewer.apply(coderabbit[field])
+    from finding_verification import bind_lock_evidence
+    bind_lock_evidence(Path(repo_dir), coderabbit["action_items"] + coderabbit["findings"])
     coderabbit["credential_reviews"] = reviewer.log
     if reviewer.log:
         source = dict(coderabbit.get("source_scan") or {})
@@ -2237,10 +2239,6 @@ def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
                 annotate_owasp(item)
             if (item.get("owasp_id"), item.get("owasp_version")) != prev_owasp:
                 changed = True
-            prev_verif = item.get("verifiability_status")
-            annotate_verifiability(item, diagram=diagram)
-            if item.get("verifiability_status") != prev_verif:
-                changed = True
             if isinstance(item.get("credential_review"), dict) and item["credential_review"]:
                 prev_cred = (item.get("priority_tier"), item.get("priority_reason"), item.get("title"))
                 restore_credential_review(item)
@@ -2289,6 +2287,18 @@ def _ensure_all_action_items_triaged(diagram: Dict[str, Any]) -> bool:
                 enrich_finding_verification(item, audit_commit_sha=audit_sha, repo_dir=repo_dir)
                 if item.get("priority_tier") != prev_tier or item.get("verification_status") != prev_status or not prev_status:
                     changed = True
+            previous = (
+                item.get("verifiability_status"),
+                item.get("verification_state"),
+                item.get("recovery_tool"),
+            )
+            annotate_verifiability(item, diagram=diagram)
+            if previous != (
+                item.get("verifiability_status"),
+                item.get("verification_state"),
+                item.get("recovery_tool"),
+            ):
+                changed = True
     if not diagram.get("is_root"):
         from aspm_engine import _collect_active_findings
 
@@ -2399,6 +2409,10 @@ def _load_saved_analyses_unlocked() -> Dict[str, Any]:
             data.setdefault("techSpecs", {})
             data.setdefault("tableSchemas", {})
             data.setdefault("deleted_ids", [])
+            ext_reviews = data.setdefault("external_reviews", {})
+            if not isinstance(ext_reviews, dict):
+                ext_reviews = {}
+                data["external_reviews"] = ext_reviews
             supp = data.setdefault("suppressed_findings", {})
             if isinstance(supp, dict) and supp:
                 now_iso = datetime.now(timezone.utc).isoformat()
@@ -2465,6 +2479,14 @@ def _load_saved_analyses_unlocked() -> Dict[str, Any]:
                     for f in cr.get("findings") or []:
                         if not f.get("comment"):
                             f["comment"] = f.get("desc") or ""
+                    if ext_reviews:
+                        for lst_key in ("action_items", "findings"):
+                            for f_it in cr.get(lst_key) or []:
+                                if not isinstance(f_it, dict):
+                                    continue
+                                fp_val = str(f_it.get("fingerprint") or "").strip()
+                                if fp_val and isinstance(ext_reviews.get(fp_val), dict):
+                                    f_it["external_review"] = dict(ext_reviews[fp_val])
                 _ensure_all_action_items_triaged(d)
             _cleanup_orphaned_state(data, prune_empty_org_roots=False)
             if candidate == bak_file:
@@ -2481,6 +2503,55 @@ def _load_saved_analyses_unlocked() -> Dict[str, Any]:
 def load_saved_analyses() -> Dict[str, Any]:
     with _STATE_LOCK:
         return _load_saved_analyses_unlocked()
+
+
+def save_external_review(
+    fingerprint: str,
+    *,
+    status: str = "verified",
+    reviewer: str = "",
+    evidence: str = "",
+    note: str = "",
+) -> Dict[str, Any]:
+    """Persist a manual external-system confirmation (API/DB/CMS) and re-annotate verifiability."""
+    fp = str(fingerprint or "").strip()
+    if not fp:
+        return {"ok": False, "error": "fingerprint is required"}
+    clean_status = str(status or "verified").strip().lower()
+    if clean_status not in ("verified", "safe", "mitigated", "accepted", "vulnerable", "needs_fix"):
+        clean_status = "verified"
+    record = {
+        "status": clean_status,
+        "reviewer": str(reviewer or "").strip()[:120],
+        "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        "evidence": str(evidence or "").strip()[:1000],
+        "note": str(note or "").strip()[:500],
+    }
+    with _STATE_LOCK:
+        state = _load_saved_analyses_unlocked()
+        ext_reviews = state.setdefault("external_reviews", {})
+        if not isinstance(ext_reviews, dict):
+            ext_reviews = {}
+            state["external_reviews"] = ext_reviews
+        ext_reviews[fp] = record
+        matched = 0
+        for d in state.get("diagrams", []):
+            if not isinstance(d, dict):
+                continue
+            cr = d.get("coderabbit")
+            if not isinstance(cr, dict):
+                continue
+            hit = False
+            for lst_key in ("action_items", "findings"):
+                for item in cr.get(lst_key) or []:
+                    if isinstance(item, dict) and str(item.get("fingerprint") or "").strip() == fp:
+                        item["external_review"] = dict(record)
+                        matched += 1
+                        hit = True
+            if hit:
+                _ensure_all_action_items_triaged(d)
+        _write_json_atomic(STATE_FILE, state)
+    return {"ok": True, "fingerprint": fp, "matched": matched, "review": record}
 
 
 def set_finding_triage(

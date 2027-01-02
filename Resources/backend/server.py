@@ -727,6 +727,14 @@ class SyncDaemon:
                 notifier.dispatch_monitor_notifications(updated_items)
             except Exception as exc:
                 print(f"Notice: notification dispatch skipped: {exc}", file=sys.stderr)
+        try:
+            import verification_recovery
+            verification_recovery.maybe_trigger_periodic_recovery(
+                trigger="new_commit" if updated_items else "periodic_monitor",
+                tier="ALL",
+            )
+        except Exception as exc:
+            print(f"Notice: periodic recovery hook skipped: {exc}", file=sys.stderr)
         return self.status_dict()
 
     def trigger_check_async(self) -> Dict[str, Any]:
@@ -1284,6 +1292,16 @@ def update_audit_databases(target: str = "trivy") -> Dict[str, Any]:
             messages.append(f"OWASP カタログ確認エラー: {exc}")
 
     status = collect_audit_engines_status(force=True)
+    if any_ok:
+        try:
+            import verification_recovery
+            verification_recovery.maybe_trigger_periodic_recovery(
+                trigger=f"scanner_update:{tgt}",
+                tier="ALL",
+                min_interval_sec=300,
+            )
+        except Exception as exc:
+            print(f"Notice: post-update recovery hook skipped: {exc}", file=sys.stderr)
     return {
         "ok": any_ok,
         "target": tgt,
@@ -2012,6 +2030,55 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
             if isinstance(state, dict):
                 state["owasp_catalog"] = _get_owasp_catalog_status_safe()
             self._send_json(200, state)
+            return
+        if self.path.startswith("/api/recovery/summary"):
+            try:
+                import verification_recovery
+                parsed_url = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed_url.query)
+                tier_q = (qs.get("tier") or ["ALL"])[0].strip().upper()
+                repo_q = (qs.get("repo") or [""])[0].strip()
+                state = analyzer.load_saved_analyses()
+                summary = verification_recovery.summarize_recovery_causes(
+                    state,
+                    tier=tier_q,
+                    target_repo=repo_q,
+                )
+                summary["job"] = verification_recovery.get_recovery_job_state()
+                self._send_json(200, summary)
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+        if self.path.startswith("/api/recovery/status"):
+            try:
+                import verification_recovery
+                self._send_json(200, {"ok": True, "job": verification_recovery.get_recovery_job_state()})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+        if self.path.startswith("/api/recovery/manual-requests"):
+            try:
+                import verification_recovery
+                parsed_url = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed_url.query)
+                tier_q = (qs.get("tier") or ["ALL"])[0].strip().upper()
+                lang_q = (qs.get("lang") or ["ja"])[0].strip().lower()
+                state = analyzer.load_saved_analyses()
+                md = verification_recovery.build_manual_confirmation_requests(
+                    state,
+                    tier=tier_q,
+                    lang=lang_q,
+                )
+                self._send_json(200, {"ok": True, "tier": tier_q, "markdown": md})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+        if self.path.startswith("/api/recovery/local-llm-health"):
+            try:
+                import credential_review
+                self._send_json(200, {"ok": True, "health": credential_review.check_local_llm_health()})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
             return
         if self.path.startswith("/api/settings"):
             self._send_json(200, security_audit_engine.get_masked_settings())
@@ -2989,6 +3056,64 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
             return
 
+        if self.path.startswith("/api/recovery/run"):
+            try:
+                import verification_recovery
+                body = json.loads(body_raw) if body_raw else {}
+                mode = str(body.get("mode") or "all_auto").strip().lower()
+                tier = str(body.get("tier") or "ALL").strip().upper()
+                target_repo = str(body.get("target_repo") or body.get("repo") or "").strip()
+                local_only = bool(body.get("local_only", False))
+                run_sync = bool(body.get("sync", False))
+                if run_sync:
+                    res = verification_recovery.run_batch_recovery_sync(
+                        mode=mode,
+                        tier=tier,
+                        target_repo=target_repo,
+                        local_only=local_only,
+                    )
+                    self._send_json(200, res)
+                else:
+                    res = verification_recovery.start_batch_recovery_async(
+                        mode=mode,
+                        tier=tier,
+                        target_repo=target_repo,
+                        local_only=local_only,
+                    )
+                    self._send_json(200, res)
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if self.path.startswith("/api/recovery/cancel"):
+            try:
+                import verification_recovery
+                self._send_json(200, verification_recovery.cancel_recovery_job())
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        if self.path.startswith("/api/recovery/external-review"):
+            try:
+                body = json.loads(body_raw) if body_raw else {}
+                fp = str(body.get("fingerprint") or "").strip()
+                status_val = str(body.get("status") or "verified").strip().lower()
+                reviewer = str(body.get("reviewer") or "").strip()
+                evidence = str(body.get("evidence") or "").strip()
+                note = str(body.get("note") or "").strip()
+                res = analyzer.save_external_review(
+                    fp,
+                    status=status_val,
+                    reviewer=reviewer,
+                    evidence=evidence,
+                    note=note,
+                )
+                code = 200 if res.get("ok") else 400
+                self._send_json(code, res)
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
         if self.path.startswith("/api/sync"):
             if hasattr(self.server, "news"):
                 self.server.news.start(True)
@@ -3011,7 +3136,12 @@ class RepoAUDTRequestHandler(SimpleHTTPRequestHandler):
 
                 if target_url:
                     try:
-                        res = analyzer.analyze_any_github_target(target_url)
+                        import credential_review
+                        token = credential_review.LOCAL_ONLY.set(body.get("local_credential_review") is True)
+                        try:
+                            res = analyzer.analyze_any_github_target(target_url)
+                        finally:
+                            credential_review.LOCAL_ONLY.reset(token)
                         analyzer.save_analysis_result(res, respect_deleted=True)
                         synced_targets.append(target_url)
                     except Exception as exc:

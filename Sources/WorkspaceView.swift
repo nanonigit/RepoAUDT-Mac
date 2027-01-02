@@ -151,6 +151,23 @@ struct MainContentView: View {
     @State private var didInitializeLaunchPage = false
     @State private var triggerSidebarAppUpdate = false
     @State private var focusRuntimeScanners = false
+    @State private var highlightRuntimeToolId: String? = nil
+    @State private var drilldownCauseFilter = "ALL"
+    @State private var recoveryRunning = false
+    @State private var recoveryCurrentRepo = ""
+    @State private var recoveryCompleted = 0
+    @State private var recoverySucceeded = 0
+    @State private var recoveryFailed = 0
+    @State private var recoveryRemaining = 0
+    @State private var recoveryTotal = 0
+    @State private var recoveryLastDiff: RecoveryDiffSummary? = nil
+    @State private var recoveryStatusMessage = ""
+    @State private var externalReviewTarget: DrilldownFindingItem? = nil
+    @State private var externalReviewStatus = "verified"
+    @State private var externalReviewReviewer = ""
+    @State private var externalReviewEvidence = ""
+    @State private var scannerErrorDetailItemID: String? = nil
+    @State private var githubPermInfoItemID: String? = nil
     @State private var headerCommit = ""
     @State private var lastUpdateCheckLabel = ""
     @State private var githubConnectionIssue: String?
@@ -779,7 +796,8 @@ struct MainContentView: View {
                         english: english,
                         port: backend.port,
                         autoRunUpdate: $triggerSidebarAppUpdate,
-                        focusScanners: $focusRuntimeScanners
+                        focusScanners: $focusRuntimeScanners,
+                        highlightToolId: $highlightRuntimeToolId
                     )
                 }
                 }
@@ -1161,6 +1179,7 @@ struct MainContentView: View {
                         let allSel = drilldownSubTierFilter == "ALL"
                         Button {
                             drilldownSubTierFilter = "ALL"
+        drilldownCauseFilter = "ALL"
                         } label: {
                             Text(english ? "All (\(drilldownItems.count))" : "すべて (\(drilldownItems.count))")
                                 .uiFont(.caption.monospacedDigit().weight(allSel ? .bold : .medium))
@@ -1191,6 +1210,9 @@ struct MainContentView: View {
                         }
                         Spacer()
                     }
+                }
+                if !drilldownItems.isEmpty {
+                    recoveryControlPanel(tierScopedItems: tierScopedItems, filter: filter)
                 }
                 if !drilldownItems.isEmpty {
                     HStack(spacing: 6) {
@@ -1674,6 +1696,9 @@ struct MainContentView: View {
             }
             .padding(20)
             .frame(minWidth: 960, minHeight: 560)
+            .sheet(item: $externalReviewTarget) { target in
+                externalReviewSheetView(for: target)
+            }
             .overlay(alignment: .topTrailing) {
                 if let notice = drilldownCopyNotice {
                     HStack(spacing: 6) {
@@ -4241,7 +4266,12 @@ struct MainContentView: View {
                         owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion,
                         verifiabilityStatus: (it["verifiability_status"] as? String) ?? "verifiable",
                         verifiabilityReason: (english ? (it["verifiability_reason_en"] as? String) : (it["verifiability_reason_ja"] as? String)) ?? (it["verifiability_reason_ja"] as? String) ?? "",
-                        verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? ""
+                        verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? "",
+                        verificationState: (it["verification_state"] as? String) ?? "",
+                        recoveryKind: (it["recovery_kind"] as? String) ?? "",
+                        recoveryTool: (it["recovery_tool"] as? String) ?? "",
+                        recoveryRoute: (it["recovery_route"] as? String) ?? "",
+                        repoUrl: (d["url"] as? String) ?? ""
                     )
                     if isNewFlag {
                         newOnly.append(item)
@@ -5406,78 +5436,583 @@ struct MainContentView: View {
         .padding(.vertical, 9)
     }
 
+    private func verificationStateLabel(_ state: String) -> String {
+        switch state {
+        case "dep_version_unconfirmed": return english ? "Dep. Unconfirmed" : "依存バージョン未確認"
+        case "scanner_failed": return english ? "Scanner Failed" : "スキャナー実行失敗"
+        case "ai_review_pending": return english ? "AI Pending" : "AI検証未完了"
+        case "tool_missing": return english ? "Tool Missing" : "ツール不足"
+        case "github_permission_missing": return english ? "GitHub Perm." : "GitHub権限不足"
+        case "external_system_pending": return english ? "External Check" : "外部システム確認待ち"
+        case "manual_review_needed": return english ? "Manual Review" : "手動確認が必要"
+        case "technically_unverifiable": return english ? "Unverifiable" : "技術的に検証不可"
+        case "auto_reverify_ready": return english ? "Auto-Reverify Ready" : "自動再検証可能"
+        case "reverify_queued": return english ? "Queued" : "再検証待ち"
+        case "reverify_running": return english ? "Reverifying" : "再検証中"
+        case "investigating": return english ? "Investigating" : "原因調査中"
+        default: return english ? "Verified" : "検証済み"
+        }
+    }
+
+    private func verificationStateColor(_ state: String) -> Color {
+        switch state {
+        case "dep_version_unconfirmed", "scanner_failed", "ai_review_pending", "tool_missing", "auto_reverify_ready", "reverify_queued", "reverify_running":
+            return .orange
+        case "github_permission_missing", "external_system_pending":
+            return Color(red: 0.35, green: 0.56, blue: 0.96)
+        case "manual_review_needed", "technically_unverifiable":
+            return .purple
+        default:
+            return SemanticColors.role("successText")
+        }
+    }
+
     @ViewBuilder
     private func verifiabilityBadge(for item: DrilldownFindingItem) -> some View {
-        if item.verifiabilityStatus == "permanent_unverifiable" {
-            Label(english ? "Unverifiable" : "検証不能", systemImage: "nosign")
+        let state = item.normalizedVerificationState
+        if item.isUnverifiable {
+            let color = verificationStateColor(state)
+            let icon: String = {
+                switch state {
+                case "dep_version_unconfirmed": return "shippingbox"
+                case "scanner_failed": return "exclamationmark.triangle"
+                case "ai_review_pending": return "sparkles"
+                case "tool_missing": return "wrench.and.screwdriver"
+                case "github_permission_missing": return "lock.shield"
+                case "external_system_pending": return "network"
+                default: return "nosign"
+                }
+            }()
+            Label(verificationStateLabel(state), systemImage: icon)
                 .uiFont(.caption2.weight(.semibold))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1)
-                .background(Color.purple.opacity(0.18), in: Capsule())
-                .foregroundStyle(Color.purple)
-                .help(item.verifiabilityReason.isEmpty
-                      ? (english ? "Cannot be verified by static code analysis alone" : "静的コード監査だけでは検証不能")
-                      : item.verifiabilityReason)
-        } else if item.verifiabilityStatus == "temporary_unverifiable" {
-            Label(english ? "Temp. Unverifiable" : "一時検証不能", systemImage: "hourglass")
-                .uiFont(.caption2.weight(.semibold))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Color.orange.opacity(0.18), in: Capsule())
-                .foregroundStyle(.orange)
+                .background(color.opacity(0.18), in: Capsule())
+                .foregroundStyle(color)
                 .help(item.verifiabilityUnblock.isEmpty ? item.verifiabilityReason : item.verifiabilityUnblock)
         }
     }
 
-    private func openRuntimeForMissingTools() {
+    private func openRuntimeForMissingTools(tool: String? = nil) {
         drilldownFilter = nil
+        highlightRuntimeToolId = (tool?.isEmpty == false) ? tool : nil
         focusRuntimeScanners = true
         showPage(.system)
     }
 
+    private func githubSettingsURL(for item: DrilldownFindingItem) -> URL? {
+        let base = item.repoUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let repoSlug: String
+        if base.hasPrefix("https://github.com/") {
+            repoSlug = String(base.dropFirst("https://github.com/".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .replacingOccurrences(of: ".git", with: "")
+        } else if item.repoName.contains("/") {
+            repoSlug = item.repoName.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        } else {
+            return nil
+        }
+        guard !repoSlug.isEmpty else { return nil }
+        let suffix = item.file.lowercased().contains(".github/workflows") ? "/settings/actions" : "/settings/branches"
+        return URL(string: "https://github.com/\(repoSlug)\(suffix)")
+    }
+
     @ViewBuilder
     private func verifiabilityInlineNote(for item: DrilldownFindingItem) -> some View {
-        if item.verifiabilityStatus == "temporary_unverifiable" && !item.verifiabilityUnblock.isEmpty {
-            Button {
-                openRuntimeForMissingTools()
-            } label: {
-                HStack(alignment: .top, spacing: 4) {
-                    Image(systemName: "wrench.and.screwdriver")
+        let state = item.normalizedVerificationState
+        if item.isUnverifiable {
+            let tint = verificationStateColor(state)
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("【\(verificationStateLabel(state))】" + (item.verifiabilityReason.isEmpty ? item.verifiabilityUnblock : item.verifiabilityReason))
                         .uiFont(.caption2)
-                        .foregroundStyle(.orange)
-                    Text((english ? "To make verifiable: " : "検証可能にするには: ") + item.verifiabilityUnblock)
-                        .uiFont(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(state == "manual_review_needed" || state == "technically_unverifiable" ? .secondary : tint)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    HStack(spacing: 2) {
-                        Text(english ? "Open Runtime" : "実行環境を開く")
-                            .uiFont(.caption2.weight(.semibold))
-                        Image(systemName: "arrow.right")
-                            .uiFont(.caption2)
-                    }
-                    .foregroundStyle(.orange)
-                    .fixedSize()
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-                .contentShape(Rectangle())
+                Spacer(minLength: 6)
+                switch state {
+                case "scanner_failed":
+                    Button(english ? "Error Details" : "エラー詳細") {
+                        scannerErrorDetailItemID = (scannerErrorDetailItemID == item.id) ? nil : item.id
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .popover(isPresented: Binding(
+                        get: { scannerErrorDetailItemID == item.id },
+                        set: { if !$0 && scannerErrorDetailItemID == item.id { scannerErrorDetailItemID = nil } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(english ? "Scanner Failure Details" : "スキャナー実行エラー詳細")
+                                .uiFont(.headline)
+                            Text(item.verifiabilityReason.isEmpty ? "-" : item.verifiabilityReason)
+                                .uiFont(.callout)
+                            if !item.verifiabilityUnblock.isEmpty {
+                                Text(item.verifiabilityUnblock)
+                                    .uiFont(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(14)
+                        .frame(width: 360, alignment: .leading)
+                    }
+                    Button(english ? "Re-scan" : "再検査") {
+                        Task { await startRecoveryJob(mode: "scanner_failed", tier: item.tier, targetRepo: item.repoName, localOnly: false) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.mini)
+                    .disabled(recoveryRunning)
+
+                case "ai_review_pending":
+                    Button(english ? "Re-verify with Local AI" : "ローカルAIで再検証") {
+                        Task { await startRecoveryJob(mode: "ai_pending", tier: item.tier, targetRepo: item.repoName, localOnly: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.mini)
+                    .disabled(recoveryRunning)
+
+                case "dep_version_unconfirmed":
+                    Button(english ? "Re-check Lockfile" : "依存関係を再確認") {
+                        Task { await startRecoveryJob(mode: "lockfile", tier: item.tier, targetRepo: item.repoName, localOnly: false) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.mini)
+                    .disabled(recoveryRunning)
+
+                case "github_permission_missing":
+                    Button(english ? "Required Permissions" : "必要な権限を確認") {
+                        githubPermInfoItemID = (githubPermInfoItemID == item.id) ? nil : item.id
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .popover(isPresented: Binding(
+                        get: { githubPermInfoItemID == item.id },
+                        set: { if !$0 && githubPermInfoItemID == item.id { githubPermInfoItemID = nil } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(english ? "Required Read-Only GitHub Permissions" : "必要な GitHub 読み取り専用権限")
+                                .uiFont(.headline)
+                            Text(english
+                                 ? "RepoAUDT never modifies GitHub settings. Read-only access to Administration / Branch Protection / Actions Permissions is needed to verify this automatically."
+                                 : "RepoAUDT は GitHub 設定を自動変更しません。自動確認には Administration / Branch Protection / Actions Permissions の読み取り権限が必要です。")
+                                .uiFont(.caption)
+                                .foregroundStyle(.secondary)
+                            Button(english ? "Re-check via API" : "API で再確認") {
+                                githubPermInfoItemID = nil
+                                Task { await startRecoveryJob(mode: "github_admin", tier: item.tier, targetRepo: item.repoName, localOnly: false) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(recoveryRunning)
+                        }
+                        .padding(14)
+                        .frame(width: 360, alignment: .leading)
+                    }
+                    if let ghUrl = githubSettingsURL(for: item) {
+                        Button(english ? "Open GitHub Settings" : "GitHub設定を開く") {
+                            NSWorkspace.shared.open(ghUrl)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
+                case "external_system_pending":
+                    Button(english ? "Copy Request" : "確認依頼をコピー") {
+                        let reqText = """
+                        [\(item.tier)] \(item.repoName) · \(item.file)
+                        \(item.title)
+                        - 確認対象: 外部 API / DB / CMS 側のサニタイズ・権限制御
+                        - 根拠不足: \(item.verifiabilityReason)
+                        - 安全判断条件: 出力側エスケープ・CSP・書き込み認可が保証されていること
+                        """
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(reqText, forType: .string)
+                        withAnimation { drilldownCopyNotice = english ? "Copied external check request" : "外部確認依頼をコピーしました" }
+                        Task {
+                            try? await Task.sleep(nanoseconds: 2_200_000_000)
+                            await MainActor.run { drilldownCopyNotice = nil }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Button(english ? "Record Result" : "確認結果を記録") {
+                        externalReviewStatus = "verified"
+                        externalReviewReviewer = ""
+                        externalReviewEvidence = ""
+                        externalReviewTarget = item
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+
+                case "tool_missing":
+                    let toolLabel = item.recoveryTool.isEmpty ? (english ? "Tool" : "ツール") : item.recoveryTool
+                    Button(english ? "Install \(toolLabel)" : "\(toolLabel)をインストール") {
+                        openRuntimeForMissingTools(tool: item.recoveryTool)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.mini)
+
+                default:
+                    EmptyView()
+                }
             }
-            .buttonStyle(.plain)
-            .help(english ? "Open Runtime & Update to install or update missing scanners" : "「実行環境・更新」を開いて不足ツールを導入・更新します")
-        } else if item.verifiabilityStatus == "permanent_unverifiable" && !item.verifiabilityReason.isEmpty && drilldownRequestFilter == "unverifiable" {
-            HStack(alignment: .top, spacing: 4) {
-                Image(systemName: "nosign")
-                    .uiFont(.caption2)
-                    .foregroundStyle(.purple)
-                Text((english ? "Why unverifiable: " : "検証不能理由: ") + item.verifiabilityReason)
-                    .uiFont(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
+    @ViewBuilder
+    private func recoveryControlPanel(tierScopedItems: [DrilldownFindingItem], filter: DashboardDrilldownFilter) -> some View {
+        let unverifiable = tierScopedItems.filter(\.isUnverifiable)
+        let causeOrder = [
+            "dep_version_unconfirmed",
+            "scanner_failed",
+            "ai_review_pending",
+            "tool_missing",
+            "github_permission_missing",
+            "external_system_pending",
+            "manual_review_needed",
+            "technically_unverifiable",
+        ]
+        let causeCounts: [(String, Int)] = causeOrder.compactMap { code in
+            let cnt = unverifiable.filter { $0.normalizedVerificationState == code }.count
+            return cnt > 0 ? (code, cnt) : nil
+        }
+        let autoCount = unverifiable.filter {
+            ["dep_version_unconfirmed", "scanner_failed", "ai_review_pending", "github_permission_missing"].contains($0.normalizedVerificationState)
+        }.count
+        let aiCount = unverifiable.filter { $0.normalizedVerificationState == "ai_review_pending" }.count
+        let failCount = unverifiable.filter { $0.normalizedVerificationState == "scanner_failed" }.count
+        let manualCount = unverifiable.filter {
+            ["external_system_pending", "github_permission_missing", "manual_review_needed", "technically_unverifiable"].contains($0.normalizedVerificationState)
+        }.count
+        let tierParam = filter.tier ?? (drilldownSubTierFilter == "ALL" ? "ALL" : drilldownSubTierFilter)
+
+        if !unverifiable.isEmpty || recoveryRunning || recoveryLastDiff != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                if !causeCounts.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            let allSel = drilldownCauseFilter == "ALL"
+                            Button {
+                                drilldownCauseFilter = "ALL"
+                            } label: {
+                                Text(english ? "All Causes (\(unverifiable.count))" : "原因すべて (\(unverifiable.count))")
+                                    .uiFont(.caption2.monospacedDigit().weight(allSel ? .bold : .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(allSel ? Color.accentColor.opacity(0.22) : Color(nsColor: .controlBackgroundColor), in: Capsule())
+                                    .overlay(Capsule().stroke(allSel ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: 1))
+                                    .foregroundStyle(allSel ? Color.accentColor : .secondary)
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(causeCounts, id: \.0) { code, cnt in
+                                let isSel = drilldownCauseFilter == code
+                                let tint = verificationStateColor(code)
+                                Button {
+                                    drilldownCauseFilter = isSel ? "ALL" : code
+                                    if !isSel && drilldownRequestFilter != "unverifiable" && drilldownRequestFilter != "all" {
+                                        drilldownRequestFilter = "all"
+                                    }
+                                } label: {
+                                    Text("\(verificationStateLabel(code)) \(cnt)")
+                                        .uiFont(.caption2.monospacedDigit().weight(isSel ? .bold : .medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(isSel ? tint.opacity(0.22) : tint.opacity(0.08), in: Capsule())
+                                        .overlay(Capsule().stroke(isSel ? tint : tint.opacity(0.35), lineWidth: 1))
+                                        .foregroundStyle(tint)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await startRecoveryJob(mode: "all_auto", tier: tierParam, targetRepo: "", localOnly: false) }
+                    } label: {
+                        Label(
+                            english ? "Run All Auto-Reverify (\(autoCount))" : "自動再検証できる項目をすべて実行 (\(autoCount))",
+                            systemImage: "bolt.shield"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(recoveryRunning || autoCount == 0)
+
+                    Button {
+                        Task { await startRecoveryJob(mode: "ai_pending", tier: tierParam, targetRepo: "", localOnly: false) }
+                    } label: {
+                        Label(
+                            english ? "Retry AI Pending (\(aiCount))" : "AI検証未完了を再実行 (\(aiCount))",
+                            systemImage: "sparkles"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(recoveryRunning || aiCount == 0)
+
+                    Button {
+                        Task { await startRecoveryJob(mode: "scanner_failed", tier: tierParam, targetRepo: "", localOnly: false) }
+                    } label: {
+                        Label(
+                            english ? "Retry Scan Failures (\(failCount))" : "検査失敗を再実行 (\(failCount))",
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(recoveryRunning || failCount == 0)
+
+                    Button {
+                        Task { await copyManualConfirmationRequests(tier: tierParam) }
+                    } label: {
+                        Label(
+                            english ? "Copy Manual Checks (\(manualCount))" : "手動確認依頼をまとめてコピー (\(manualCount))",
+                            systemImage: "doc.on.clipboard"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(manualCount == 0)
+                    Spacer(minLength: 0)
+                }
+
+                if recoveryRunning {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                (english ? "Re-verifying: " : "自動再検証中: ")
+                                + (recoveryCurrentRepo.isEmpty ? "..." : recoveryCurrentRepo)
+                            )
+                            .uiFont(.caption.weight(.semibold))
+                            Text(
+                                english
+                                    ? "Done \(recoveryCompleted)/\(max(recoveryTotal, recoveryCompleted)) · OK \(recoverySucceeded) · Failed \(recoveryFailed) · Remaining \(recoveryRemaining)"
+                                    : "完了 \(recoveryCompleted)/\(max(recoveryTotal, recoveryCompleted)) · 成功 \(recoverySucceeded) · 失敗 \(recoveryFailed) · 残り \(recoveryRemaining)"
+                            )
+                            .uiFont(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(english ? "Cancel" : "キャンセル") {
+                            Task { await cancelRecoveryJobAction() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(8)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                } else if let diff = recoveryLastDiff {
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(english ? "Re-verification Summary" : "再検証結果サマリー")
+                                .uiFont(.caption.weight(.bold))
+                            HStack(spacing: 16) {
+                                Text("\(english ? "Before" : "再検証前") \(diff.beforeUnverifiable)件")
+                                Text("\(english ? "Became Verifiable" : "検証可能化") \(diff.becameVerifiable)件")
+                                    .foregroundStyle(SemanticColors.role("successText"))
+                                    .fontWeight(.semibold)
+                                Text("\(english ? "Still Unconfirmed" : "引き続き未確認") \(diff.stillUnconfirmed)件")
+                                    .foregroundStyle(.orange)
+                                Text("\(english ? "Not Re-detected" : "再検出なし") \(diff.notDetected)件")
+                                    .foregroundStyle(.secondary)
+                                Text("\(english ? "Failed" : "実行失敗") \(diff.executionFailed)件")
+                                    .foregroundStyle(diff.executionFailed > 0 ? SemanticColors.role("dangerText") : .secondary)
+                            }
+                            .uiFont(.caption.monospacedDigit())
+                        }
+                        Spacer()
+                        Button {
+                            recoveryLastDiff = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .uiFont(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(9)
+                    .background(SemanticColors.role("successText").opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(SemanticColors.role("successText").opacity(0.3), lineWidth: 1))
+                } else if !recoveryStatusMessage.isEmpty {
+                    Text(recoveryStatusMessage)
+                        .uiFont(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18), lineWidth: 1))
+        }
+    }
+
+    private func startRecoveryJob(mode: String, tier: String, targetRepo: String, localOnly: Bool) async {
+        guard backend.isReady, let url = URL(string: "http://127.0.0.1:\(backend.port)/api/recovery/run") else { return }
+        await MainActor.run {
+            recoveryRunning = true
+            recoveryStatusMessage = ""
+            recoveryCurrentRepo = targetRepo.isEmpty ? (english ? "Preparing..." : "準備中...") : targetRepo
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: [String: Any] = [
+            "mode": mode,
+            "tier": tier,
+            "target_repo": targetRepo,
+            "local_only": localOnly,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let job = json["job"] as? [String: Any] {
+                applyRecoveryJobJSON(job)
+            }
+            await pollRecoveryJobUntilDone()
+        } catch {
+            await MainActor.run {
+                recoveryRunning = false
+                recoveryStatusMessage = error.localizedDescription
             }
         }
+    }
+
+    private func pollRecoveryJobUntilDone() async {
+        guard let statusURL = URL(string: "http://127.0.0.1:\(backend.port)/api/recovery/status") else { return }
+        while true {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard let (data, _) = try? await URLSession.shared.data(from: statusURL),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let job = json["job"] as? [String: Any] else {
+                break
+            }
+            applyRecoveryJobJSON(job)
+            let running = (job["running"] as? Bool) ?? false
+            if !running {
+                break
+            }
+        }
+        if let filter = drilldownFilter {
+            openDrilldown(tier: filter.tier, title: filter.title)
+        }
+        await refreshAspmPortfolio()
+    }
+
+    @MainActor
+    private func applyRecoveryJobJSON(_ job: [String: Any]) {
+        recoveryRunning = (job["running"] as? Bool) ?? false
+        recoveryCurrentRepo = (job["current_repo"] as? String) ?? ""
+        recoveryCompleted = (job["completed"] as? Int) ?? 0
+        recoverySucceeded = (job["succeeded"] as? Int) ?? 0
+        recoveryFailed = (job["failed"] as? Int) ?? 0
+        recoveryRemaining = (job["remaining"] as? Int) ?? 0
+        recoveryTotal = (job["total"] as? Int) ?? 0
+        if let diff = job["diff"] as? [String: Any] {
+            recoveryLastDiff = RecoveryDiffSummary(
+                beforeUnverifiable: (diff["before_unverifiable"] as? Int) ?? 0,
+                becameVerifiable: (diff["became_verifiable"] as? Int) ?? 0,
+                stillUnconfirmed: (diff["still_unconfirmed"] as? Int) ?? 0,
+                notDetected: (diff["not_detected"] as? Int) ?? 0,
+                executionFailed: (diff["execution_failed"] as? Int) ?? 0
+            )
+        }
+    }
+
+    private func cancelRecoveryJobAction() async {
+        guard let url = URL(string: "http://127.0.0.1:\(backend.port)/api/recovery/cancel") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    private func copyManualConfirmationRequests(tier: String) async {
+        guard var comps = URLComponents(string: "http://127.0.0.1:\(backend.port)/api/recovery/manual-requests") else { return }
+        comps.queryItems = [
+            URLQueryItem(name: "tier", value: tier),
+            URLQueryItem(name: "lang", value: english ? "en" : "ja"),
+        ]
+        guard let url = comps.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let md = json["markdown"] as? String else { return }
+        await MainActor.run {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(md, forType: .string)
+            withAnimation { drilldownCopyNotice = english ? "Copied manual confirmation requests" : "手動確認依頼をまとめてコピーしました" }
+        }
+        try? await Task.sleep(nanoseconds: 2_400_000_000)
+        await MainActor.run { drilldownCopyNotice = nil }
+    }
+
+    private func submitExternalReview(for item: DrilldownFindingItem) async {
+        guard let url = URL(string: "http://127.0.0.1:\(backend.port)/api/recovery/external-review") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: [String: Any] = [
+            "fingerprint": item.fingerprint,
+            "status": externalReviewStatus,
+            "reviewer": externalReviewReviewer,
+            "evidence": externalReviewEvidence,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        _ = try? await URLSession.shared.data(for: req)
+        await MainActor.run { externalReviewTarget = nil }
+        if let filter = drilldownFilter {
+            openDrilldown(tier: filter.tier, title: filter.title)
+        }
+        await refreshAspmPortfolio()
+    }
+
+    @ViewBuilder
+    private func externalReviewSheetView(for item: DrilldownFindingItem) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(english ? "Record External System Verification" : "外部システム確認結果の記録")
+                .uiFont(.title3.bold())
+            Text("\(item.repoName) · \(item.file)")
+                .uiFont(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            Text(localizedFindingTitle(item.title))
+                .uiFont(.subheadline.weight(.semibold))
+            Picker(english ? "Result" : "確認結果", selection: $externalReviewStatus) {
+                Text(english ? "Verified Safe / Mitigated" : "安全・対策済みを確認").tag("verified")
+                Text(english ? "Needs Fix (Confirmed Vulnerable)" : "要修正（脆弱性を確認）").tag("needs_fix")
+            }
+            .pickerStyle(.segmented)
+            TextField(english ? "Reviewer name" : "確認者名", text: $externalReviewReviewer)
+                .textFieldStyle(.roundedBorder)
+            TextField(english ? "Evidence / URL / Ticket ID" : "確認根拠（管理画面設定・チケット番号・検証メモ等）", text: $externalReviewEvidence, axis: .vertical)
+                .lineLimit(3...5)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button(english ? "Cancel" : "キャンセル") {
+                    externalReviewTarget = nil
+                }
+                .buttonStyle(.bordered)
+                Button(english ? "Save" : "保存") {
+                    Task { await submitExternalReview(for: item) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(externalReviewEvidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
     }
 
     private func loadFindingSnippet(for item: DrilldownFindingItem) async {
@@ -5553,18 +6088,20 @@ struct MainContentView: View {
                         Text((english ? "How to make verifiable: " : "検証可能にするには: ") + item.verifiabilityUnblock)
                             .uiFont(.caption2.weight(.medium))
                             .foregroundStyle(.primary)
-                        Button {
-                            openRuntimeForMissingTools()
-                        } label: {
-                            Label(
-                                english ? "Open Runtime & Install Missing Tools" : "実行環境を開いて不足ツールを導入・更新",
-                                systemImage: "wrench.and.screwdriver"
-                            )
-                            .uiFont(.caption2.weight(.semibold))
+                        if item.normalizedVerificationState == "tool_missing" {
+                            Button {
+                                openRuntimeForMissingTools(tool: item.recoveryTool)
+                            } label: {
+                                Label(
+                                    english ? "Open Runtime & Install Missing Tools" : "実行環境を開いて不足ツールを導入・更新",
+                                    systemImage: "wrench.and.screwdriver"
+                                )
+                                .uiFont(.caption2.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .padding(.top, 2)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .padding(.top, 2)
                     }
                 }
                 .padding(8)
@@ -5801,7 +6338,12 @@ struct MainContentView: View {
                     owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion,
                     verifiabilityStatus: (it["verifiability_status"] as? String) ?? "verifiable",
                     verifiabilityReason: (english ? (it["verifiability_reason_en"] as? String) : (it["verifiability_reason_ja"] as? String)) ?? (it["verifiability_reason_ja"] as? String) ?? "",
-                    verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? ""
+                    verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? "",
+                    verificationState: (it["verification_state"] as? String) ?? "",
+                    recoveryKind: (it["recovery_kind"] as? String) ?? "",
+                    recoveryTool: (it["recovery_tool"] as? String) ?? "",
+                    recoveryRoute: (it["recovery_route"] as? String) ?? "",
+                    repoUrl: (d["url"] as? String) ?? ""
                 )
                 collected.append((finding, kRank, cRank, sRank, epssVal))
             }
@@ -8302,6 +8844,7 @@ struct MainContentView: View {
 
     private func openDrilldown(tier: String?, diagramId: String? = nil, engineGroup: String? = nil, title: String) {
         drilldownSubTierFilter = "ALL"
+        drilldownCauseFilter = "ALL"
         expandedDrilldownItemIDs = []
         drilldownFilter = DashboardDrilldownFilter(tier: tier, title: title)
         loadingDrilldown = true
@@ -8380,7 +8923,12 @@ struct MainContentView: View {
                         owaspVersion: (it["owasp_version"] as? String) ?? owaspActiveVersion,
                         verifiabilityStatus: (it["verifiability_status"] as? String) ?? "verifiable",
                         verifiabilityReason: (english ? (it["verifiability_reason_en"] as? String) : (it["verifiability_reason_ja"] as? String)) ?? (it["verifiability_reason_ja"] as? String) ?? "",
-                        verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? ""
+                        verifiabilityUnblock: (english ? (it["verifiability_unblock_en"] as? String) : (it["verifiability_unblock_ja"] as? String)) ?? (it["verifiability_unblock_ja"] as? String) ?? "",
+                        verificationState: (it["verification_state"] as? String) ?? "",
+                        recoveryKind: (it["recovery_kind"] as? String) ?? "",
+                        recoveryTool: (it["recovery_tool"] as? String) ?? "",
+                        recoveryRoute: (it["recovery_route"] as? String) ?? "",
+                        repoUrl: (d["url"] as? String) ?? ""
                     )
                     collected.append((finding, kRank, cRank, sRank, epssVal))
                 }
@@ -10671,16 +11219,21 @@ struct MainContentView: View {
     }
 
     private func filteredDrilldownItems(_ items: [DrilldownFindingItem]) -> [DrilldownFindingItem] {
+        let base: [DrilldownFindingItem]
         switch drilldownRequestFilter {
         case "unrequested":
-            return items.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
+            base = items.filter { remediationRequests[$0.fingerprint]?.status != "requested" }
         case "requested":
-            return items.filter { remediationRequests[$0.fingerprint]?.status == "requested" }
+            base = items.filter { remediationRequests[$0.fingerprint]?.status == "requested" }
         case "unverifiable":
-            return items.filter(\.isUnverifiable)
+            base = items.filter(\.isUnverifiable)
         default:
-            return items
+            base = items
         }
+        if drilldownCauseFilter == "ALL" {
+            return base
+        }
+        return base.filter { $0.normalizedVerificationState == drilldownCauseFilter }
     }
 
     private func applyRemediationSummary(_ json: [String: Any]) async {
@@ -12497,6 +13050,18 @@ private struct RemediationRequestRecord: Identifiable {
     var verifiabilityStatus: String = "verifiable"
     var verifiabilityReason: String = ""
     var verifiabilityUnblock: String = ""
+    var verificationState: String = ""
+    var recoveryKind: String = ""
+    var recoveryTool: String = ""
+    var recoveryRoute: String = ""
+    var repoUrl: String = ""
+
+    var normalizedVerificationState: String {
+        if !verificationState.isEmpty { return verificationState }
+        if verifiabilityStatus == "permanent_unverifiable" { return "manual_review_needed" }
+        if verifiabilityStatus == "temporary_unverifiable" { return "investigating" }
+        return "verified"
+    }
 
     var isUnverifiable: Bool {
         verifiabilityStatus == "permanent_unverifiable" || verifiabilityStatus == "temporary_unverifiable"
@@ -12529,6 +13094,14 @@ private struct DrilldownFindingGroup: Identifiable {
     }
 }
 
+private struct RecoveryDiffSummary {
+    let beforeUnverifiable: Int
+    let becameVerifiable: Int
+    let stillUnconfirmed: Int
+    let notDetected: Int
+    let executionFailed: Int
+}
+
 private struct DrilldownFindingItem: Identifiable {
     let id: String
     let diagramId: String
@@ -12554,6 +13127,18 @@ private struct DrilldownFindingItem: Identifiable {
     var verifiabilityStatus: String = "verifiable"
     var verifiabilityReason: String = ""
     var verifiabilityUnblock: String = ""
+    var verificationState: String = ""
+    var recoveryKind: String = ""
+    var recoveryTool: String = ""
+    var recoveryRoute: String = ""
+    var repoUrl: String = ""
+
+    var normalizedVerificationState: String {
+        if !verificationState.isEmpty { return verificationState }
+        if verifiabilityStatus == "permanent_unverifiable" { return "manual_review_needed" }
+        if verifiabilityStatus == "temporary_unverifiable" { return "investigating" }
+        return "verified"
+    }
 
     var isUnverifiable: Bool {
         verifiabilityStatus == "permanent_unverifiable" || verifiabilityStatus == "temporary_unverifiable"
