@@ -746,6 +746,10 @@ def merge_secret_and_gitleaks_findings(items: List[Dict[str, Any]]) -> List[Dict
         loc = _normalize_secret_file_line(it.get("file") or it.get("path") or "")
         if loc and loc in custom_by_loc and custom_by_loc[loc] is not it:
             base = custom_by_loc[loc]
+            if (it.get("credential_review") or {}).get("decision") == "urgent":
+                from credential_review import restore
+                base["credential_review"] = it["credential_review"]
+                restore(base)
             sc_name = str(it.get("scanner") or "gitleaks").lower()
             detected_by = list(base.get("detected_by") or [str(base.get("scanner") or "secret_scanner")])
             if sc_name not in detected_by:
@@ -1351,6 +1355,10 @@ def scan_php_and_nodejs_and_polyglot_vulnerabilities(
         "ckv_aws_20": "avd-aws-0094",   # S3 public read ACL
     }
     combined_sast = secret_findings + runtime_findings + source_findings + ext_sast_findings + extended_findings + sast_findings
+    import credential_review
+    review = credential_review.SESSION.get()
+    if review is not None:
+        combined_sast = review.apply(combined_sast)
     trivy_iac_locs: Dict[Tuple[str, str], List[int]] = {}
     for item in combined_sast:
         if str(item.get("scanner") or "").lower() != "trivy":

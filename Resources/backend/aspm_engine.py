@@ -125,7 +125,7 @@ def compute_coverage_matrix(diagram: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     known = vis in ("PUBLIC", "PRIVATE", "INTERNAL") and isinstance(protected, bool)
     cat_counts["posture"] = int(protected is False) + int(vis == "PUBLIC" and cat_counts["secrets"] > 0)
     return {
-        "secrets": cell("secrets", src_scan.get("gitleaks"), src_scan.get("gitleaks_git"), src_scan.get("trufflehog")),
+        "secrets": cell("secrets", src_scan.get("gitleaks"), src_scan.get("gitleaks_git"), src_scan.get("trufflehog"), src_scan.get("credential_ai")),
         "sca": cell("sca", src_scan.get("trivy")),
         "sast": cell("sast", src_scan.get("semgrep"), src_scan.get("ruff")),
         "cicd": cell("cicd", wf_scan.get("status"), wf_scan.get("zizmor"), wf_scan.get("actionlint_status")),

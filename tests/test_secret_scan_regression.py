@@ -180,6 +180,44 @@ class TestSecretScanRegression(unittest.TestCase):
                 self.assertEqual(f["priority_tier"], "P0")
                 self.assertTrue(f["is_malware"])
 
+    def test_fastly_public_cdn_image_url_excluded_from_trufflehog(self):
+        import json
+        import tempfile
+        from source_scanners import parse_trufflehog
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "src").mkdir(parents=True)
+            (repo / "src" / "newsData.ts").write_text(
+                'export const news = [\n'
+                '  image: "https://prcdn.freetls.fastly.net/release_image/53401/7/53401-7-abcdef1234567890abcdef1234567890-1200x630.jpg",\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            ndjson = json.dumps({
+                "DetectorName": "FastlyPersonalToken",
+                "Raw": "abcdef1234567890abcdef1234567890",
+                "Verified": False,
+                "SourceMetadata": {"Data": {"Filesystem": {"file": "src/newsData.ts", "line": 2}}},
+            })
+            findings = parse_trufflehog(ndjson, lambda _rel: "src", repo=repo)
+            self.assertEqual(findings, [])
+
+    def test_storage_key_namespace_excluded_from_generic_api_key(self):
+        import tempfile
+        from source_scanners import _is_benign_generic_api_key
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "src").mkdir(parents=True)
+            (repo / "src" / "attr.ts").write_text(
+                "const storageKey = 'gic2027.utm.v1'\n"
+                "const apiKey = 'live_9876543210abcdef1234567890abcdef'\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(_is_benign_generic_api_key(repo, "src/attr.ts", 1))
+            self.assertFalse(_is_benign_generic_api_key(repo, "src/attr.ts", 2))
+
 
 if __name__ == "__main__":
     unittest.main()

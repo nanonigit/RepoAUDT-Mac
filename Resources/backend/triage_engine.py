@@ -475,6 +475,12 @@ def classify_priority_ssvc(item: Dict[str, Any], kev_set: Optional[Set[str]] = N
         evidence.append("Active Verified Secret")
         return _finish("P0", "有効なシークレットキー（即時失効必須）", "high")
 
+    if item.get("credential_review") and ver_status not in ("active", "revoked"):
+        from credential_review import restore
+        restore(item)
+        item["priority_evidence"] = item.get("verification_evidence") or [item["priority_reason"]]
+        return {k: item[k] for k in ("priority_tier", "priority_reason", "priority_evidence", "confidence")}
+
     if "環境設定ファイルコミット" in title:
         evidence.append("Non-Secret .env Config")
         return _finish("P2", "環境設定ファイルのGit管理（機密値未検出・.gitignore追加推奨）", "high")

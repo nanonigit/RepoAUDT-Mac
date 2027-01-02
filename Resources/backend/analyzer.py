@@ -1459,7 +1459,9 @@ def analyze_checkout(
     components = discover_repo_components(repo_dir, repo)
 
     # Run OSV.dev MCP & PHP/Node.js/Polyglot Security Skill Audit
-    sec_scan = security_audit_engine.scan_php_and_nodejs_and_polyglot_vulnerabilities(repo_dir, components)
+    import credential_review
+    with credential_review.session(repo_dir) as reviewer:
+        sec_scan = security_audit_engine.scan_php_and_nodejs_and_polyglot_vulnerabilities(repo_dir, components)
     existing_fw_names = {f["name"] for f in deps.get("frameworks", [])}
     for fw in sec_scan.get("frameworks", []):
         if fw["name"] not in existing_fw_names:
@@ -1515,6 +1517,14 @@ def analyze_checkout(
     coderabbit["findings"] = security_audit_engine.merge_ai_and_static_findings(
         coderabbit.get("findings") or []
     )
+    for field in ("action_items", "findings"):
+        coderabbit[field] = reviewer.apply(coderabbit[field])
+    coderabbit["credential_reviews"] = reviewer.log
+    if reviewer.log:
+        source = dict(coderabbit.get("source_scan") or {})
+        incomplete = any(r["provider"] == "unavailable" for r in reviewer.log)
+        source["credential_ai"] = "partial" if incomplete else "complete"
+        coderabbit["source_scan"] = source
     if runtime_inventory:
         coderabbit["runtime_inventory"] = runtime_inventory
     authorization_findings, authorization_scope = authorization_audit.scan_authorization(
@@ -2698,6 +2708,14 @@ def save_analysis_result(result: Dict[str, Any], respect_deleted: bool = False) 
         for d in new_diagrams:
             _ensure_all_action_items_triaged(d)
 
+        from credential_review import link_prior_reviews
+        prior_reviews = {
+            d.get("repo"): (d.get("coderabbit") or {}).get("credential_reviews") or []
+            for d in state.get("diagrams", []) if d.get("repo")
+        }
+        for d in new_diagrams:
+            link_prior_reviews((d.get("coderabbit") or {}).get("credential_reviews") or [],
+                               prior_reviews.get(d.get("repo"), []))
         state["diagrams"] = new_diagrams + existing
         state.setdefault("techSpecs", {}).update(result.get("techSpecs", {}))
         state.setdefault("tableSchemas", {}).update(result.get("tableSchemas", {}))

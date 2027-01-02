@@ -1239,6 +1239,9 @@ def enrich_finding_verification(
     ):
         meta = classify_secret_finding(item)
         item.update(meta)
+        if item.get("credential_review"):
+            from credential_review import restore
+            restore(item)
         # Scrub any raw secret value that might appear in desc/diff
         if item.get("desc"):
             item["desc"] = redact_secret_values(item["desc"])

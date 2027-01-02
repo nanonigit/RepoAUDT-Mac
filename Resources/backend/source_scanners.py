@@ -1,6 +1,7 @@
 """Bounded local Ruff and Gitleaks scans of tracked working-tree files."""
 
 import base64
+import credential_review as review
 import hashlib
 import struct
 import zlib
@@ -160,6 +161,37 @@ def _is_snake_case_identifier_key_line(line: str) -> bool:
     return bool(_LOWER_SNAKE_IDENTIFIER_RE.fullmatch(val))
 
 
+_STORAGE_KEY_CONST_RE = re.compile(
+    r"""\b[A-Za-z0-9_]*(?:storage_?key|cache_?key|cookie_?key|pref_?key|state_?key)\b\s*(?::\s*[^=]+)?=\s*["']([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)["']""",
+    re.IGNORECASE,
+)
+_FASTLY_PUBLIC_CDN_ASSET_RE = re.compile(
+    r"""https?://[a-zA-Z0-9.-]*\.fastly\.net/[^\s"'`<>]+\.(?:png|jpe?g|webp|gif|svg|avif|ico|css|js|woff2?)(?:\?[^\s"'`<>]*)?""",
+    re.IGNORECASE,
+)
+
+
+def _is_storage_key_constant_line(line_text: str) -> bool:
+    """Return True if a line defines a browser localStorage/sessionStorage/cache key namespace (e.g. 'gic2027.utm.v1')."""
+    m = _STORAGE_KEY_CONST_RE.search(line_text or "")
+    if not m:
+        return False
+    val = m.group(1)
+    return len(val) <= 64 and not any(tok in val.lower() for tok in ("secret", "token", "passwd", "bearer"))
+
+
+def _is_public_fastly_cdn_url(repo: Path, rel: str, line_no: int) -> bool:
+    """Return True if a FastlyPersonalToken hit is actually a public Fastly CDN image/asset URL."""
+    try:
+        lines = (repo / rel).read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return False
+    if not (1 <= line_no <= len(lines)):
+        return False
+    line_text = lines[line_no - 1]
+    return bool(_FASTLY_PUBLIC_CDN_ASSET_RE.search(line_text))
+
+
 def _is_benign_generic_api_key(directory: Path, relative: str, line: int) -> bool:
     """Return True if a generic-api-key hit is an obvious doc/test/example/seed entry or public client key."""
     try:
@@ -169,6 +201,7 @@ def _is_benign_generic_api_key(directory: Path, relative: str, line: int) -> boo
     if 1 <= line <= len(lines) and (
         _is_public_client_key_line(lines[line - 1])
         or _is_snake_case_identifier_key_line(lines[line - 1])
+        or _is_storage_key_constant_line(lines[line - 1])
     ):
         return True
     rel_low = relative.lower().replace("\\", "/")
@@ -266,9 +299,9 @@ def parse_findings(scanner, raw, directory, files, match_component):
         if key in seen:
             continue
         seen.add(key)
-        if scanner == "gitleaks" and rule == "generic-api-key" and _is_benign_generic_api_key(directory, relative, line):
+        if review.SESSION.get() is None and scanner == "gitleaks" and rule == "generic-api-key" and _is_benign_generic_api_key(directory, relative, line):
             continue
-        if scanner == "gitleaks" and rule == "private-key" and _is_benign_private_key_doc(directory, relative, line):
+        if review.SESSION.get() is None and scanner == "gitleaks" and rule == "private-key" and _is_benign_private_key_doc(directory, relative, line):
             continue
         component = match_component(relative)
         findings.append(
@@ -1216,12 +1249,12 @@ def parse_gitleaks_git(raw: str, match_component, *, repo_root: Optional[Path] =
         if not isinstance(item, dict):
             continue
         rel = str(item.get("File") or "").lstrip("./")
-        if not rel or _is_test_or_doc_relpath(rel):
+        if not rel or (review.SESSION.get() is None and _is_test_or_doc_relpath(rel)):
             continue
         rule = str(item.get("RuleID") or "secret")
         commit = str(item.get("Commit") or "")[:8]
         line = int(item.get("StartLine") or 1)
-        if repo_root is not None:
+        if repo_root is not None and review.SESSION.get() is None:
             if rule == "generic-api-key" and _is_benign_generic_api_key(repo_root, rel, line):
                 continue
             if rule == "private-key" and _is_benign_private_key_doc(repo_root, rel, line):
@@ -1490,11 +1523,19 @@ def parse_trufflehog(raw, match_component, repo=None, evidence=None, privacy=Non
         ).get("Filesystem") or {}
         rel = str(fs_meta.get("file") or "").lstrip("./")
         line_no = int(fs_meta.get("line") or 1)
-        if not rel or _is_test_or_doc_relpath(rel):
+        if not rel or (review.SESSION.get() is None and _is_test_or_doc_relpath(rel)):
             continue
+        session = review.SESSION.get()
+
+        def dismiss(use):
+            if session is None:
+                return True
+            result = session.assess(f"{rel}:{line_no}", "trufflehog:" + detector.lower(), use)
+            return result["decision"] == "excluded"
+
         if repo is not None and evidence is not None and detector.lower() in ("gyazo", "tly"):
             digest = _embedded_png(repo, Path(fs_meta["file"]), line_no, item)
-            if digest:
+            if digest and dismiss("pixels"):
                 group = evidence.setdefault(digest, {
                     "reason": "誤検知候補・埋め込みPNGの圧縮画像データ内で一致（CRC・展開確認済み）",
                     "locations": {},
@@ -1505,12 +1546,15 @@ def parse_trufflehog(raw, match_component, repo=None, evidence=None, privacy=Non
                 continue
         if repo is not None and privacy is not None and detector.lower() == "privacy":
             digest = _privacy_fixture(repo, Path(fs_meta["file"]), line_no, item)
-            if digest:
+            if digest and dismiss("document"):
                 group = privacy.setdefault(digest, {
                     "reason": "Privacy・テスト用プライバシー文書ID（UUIDv5、文書またはリンクの用途を照合）",
                     "locations": [],
                 })
                 group["locations"].append(f"{rel}:{line_no}")
+                continue
+        if repo is not None and detector.lower() == "fastlypersonaltoken" and not item.get("Verified"):
+            if review.image_id(repo, Path(fs_meta["file"]), line_no, item) and dismiss("image"):
                 continue
         key = (rel, line_no, detector.lower())
         if key in seen:
