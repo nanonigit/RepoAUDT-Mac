@@ -19,3 +19,5 @@ Both tools run against a temporary copy of bounded, regular files tracked by Git
 - Cache public rules for one hour. Keep diagnostic counts without source text and preserve timeout failures.
 
 - HTMLの同一行で一意に一致する未検証候補のみ、PNGのCRC・圧縮ストリーム・IDAT位置を検証。画像ハッシュ別に根拠と位置を保存。Fail closed on ambiguous matches.
+
+- 未検証UUIDv5の全出現箇所とid参照をテスト内で照合。Keep ambiguous or verified matches actionable.

@@ -361,3 +361,32 @@ class EmbeddedImageTests(unittest.TestCase):
             self.assertEqual(scan(line), [])
             self.assertNotIn(token, json.dumps(evidence))
             self.assertEqual(len(evidence), 1)
+
+class PrivacyFixtureTests(unittest.TestCase):
+    def test_privacy_fixture_and_ambiguous_uses(self):
+        import uuid
+        token = str(uuid.uuid5(uuid.NAMESPACE_URL, "example.invalid"))
+        declaration = f"const id = '{token}';"
+        link = "'/terms?type=individual_user_privacy&id=' +\n id +\n '&lang=ja&country=JP&personal_privacy=true';"
+        mock = f"? {{ id: '{token}', version: 3 }}\n? '/terms?type=individual_user_privacy&id={token}&lang=ja&country=JP&personal_privacy=true'"
+        doc = f"const doc = () => ({{\n id: '{token}',\n version: 3,\n type: 'individual_user_privacy',\n}});"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def scan(text, line=1, name="privacy.test.tsx", **updates):
+                (root / name).write_text(text)
+                item = dict(DetectorName="Privacy", Verified=False, Raw=token,
+                            SourceMetadata={"Data": {"Filesystem": {"file": name, "line": line}}})
+                return source_scanners.parse_trufflehog(json.dumps({**item, **updates}), str, root, {}, {})
+
+            example = declaration + "\n" + link
+            self.assertFalse(scan(example))
+            for n in (1, 2):
+                self.assertFalse(scan(declaration + "\n" + mock + "\nexpect(html).toContain('id=' + id);", n))
+            self.assertFalse(scan(doc, 2))
+            for text in (declaration, example + "\nauth(id);", example + f"\nconst apiKey = '{token}';"):
+                self.assertTrue(scan(text))
+            self.assertTrue(scan(example, Verified=True))
+            self.assertTrue(scan(example, DetectorName="Other"))
+            self.assertTrue(scan(example, name="privacy.tsx"))
+            self.assertTrue(scan(example, 2))

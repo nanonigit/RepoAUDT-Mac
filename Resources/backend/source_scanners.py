@@ -1418,7 +1418,61 @@ def _embedded_png(repo, path, line_no, item):
     return None
 
 
-def parse_trufflehog(raw, match_component, repo=None, evidence=None) -> List[Dict[str, Any]]:
+def _privacy_fixture(repo, path, line_no, item):
+    """Only accept known privacy document shapes. Unknown references retain the alert."""
+    token = item.get("Raw")
+    if (item.get("Verified") is not False or item.get("RawV2")
+            or not isinstance(token, str)
+            or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", token)
+            or path.is_absolute() or ".." in path.parts or not path.name.endswith(".test.tsx")):
+        return None
+    source = repo / path
+    try:
+        if any(p.is_symlink() for p in source.parents if repo in p.parents):
+            return None
+        text = (read_small_file(source, limit=256 * 1024) or b"").decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+    lines = [line.strip() for line in text.split("\n")]
+    if not 1 <= line_no <= len(lines) or token not in lines[line_no - 1]:
+        return None
+    prefix = "'/terms?type=individual_user_privacy&id="
+    suffix = "&lang=ja&country=JP&personal_privacy=true'"
+    literal = prefix + token + suffix
+    declaration = f"const id = '{token}';"
+    split_link = [prefix + "' +", "id +", "'" + suffix + ";"]
+    has_document = has_link = has_assertion = False
+    type_field = "type: 'individual_user_privacy',"
+    for i, line in enumerate(lines):
+        if token in line:
+            if line == f"id: '{token}',":
+                if not i or lines[i-1] != "const doc = () => ({":
+                    return None
+                fields = lines[i+1:i+5]
+                if fields[:2] != ["version: 3,", type_field] and fields != [
+                    "version: 3,", "content_language: 'ja',", "country_code: 'JP',", type_field,
+                ]:
+                    return None
+                has_document = True
+            elif line == "? " + literal:
+                has_link = True
+            elif line not in (declaration, f"? {{ id: '{token}', version: 3 }}"):
+                return None
+        elif re.search(r"\bid\b", line):
+            if line == "id +" and i and lines[i-1:i+2] == split_link:
+                has_link = has_assertion = True
+            elif line == "expect(html).toContain('id=' + id);":
+                has_assertion = True
+            elif line not in (split_link[0], """expect(html).toContain('data-term-id="' + id + '"');""",
+                              "{ href, document: { id, version: 3 } } as ReturnType<"):
+                return None
+    confirmed = (has_link and has_assertion) if declaration in lines else has_document
+    if confirmed:
+        return hashlib.sha256(token.encode()).hexdigest()
+    return None
+
+
+def parse_trufflehog(raw, match_component, repo=None, evidence=None, privacy=None) -> List[Dict[str, Any]]:
     """Parse TruffleHog NDJSON output without ever exposing raw secret values."""
     findings: List[Dict[str, Any]] = []
     seen = set()
@@ -1449,6 +1503,15 @@ def parse_trufflehog(raw, match_component, repo=None, evidence=None) -> List[Dic
                 if detector not in detectors:
                     detectors.append(detector)
                 continue
+        if repo is not None and privacy is not None and detector.lower() == "privacy":
+            digest = _privacy_fixture(repo, Path(fs_meta["file"]), line_no, item)
+            if digest:
+                group = privacy.setdefault(digest, {
+                    "reason": "Privacy・テスト用プライバシー文書ID（UUIDv5、文書またはリンクの用途を照合）",
+                    "locations": [],
+                })
+                group["locations"].append(f"{rel}:{line_no}")
+                continue
         key = (rel, line_no, detector.lower())
         if key in seen:
             continue
@@ -1471,7 +1534,7 @@ def parse_trufflehog(raw, match_component, repo=None, evidence=None) -> List[Dic
     return findings
 
 
-def scan_trufflehog(repo: Path, match_component, *, evidence=None) -> Tuple[List[Dict[str, Any]], str]:
+def scan_trufflehog(repo: Path, match_component, *, evidence=None, privacy=None) -> Tuple[List[Dict[str, Any]], str]:
     """Run TruffleHog filesystem scan with --no-verification (strictly offline/local)."""
     th_bin = executable("trufflehog")
     if not th_bin:
@@ -1501,7 +1564,10 @@ pnpm-lock\.yaml$
         base_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
         try:
             raw = run_read_only(cmd, repo_path, base_env, allowed=(0, 183), timeout=120, output_limit=MAX_SCAN_OUTPUT)
-            return parse_trufflehog(raw, match_component, repo_path, evidence if evidence is not None else {}), "complete"
+            return parse_trufflehog(
+                raw, match_component, repo_path, evidence if evidence is not None else {},
+                privacy if privacy is not None else {},
+            ), "complete"
         except subprocess.TimeoutExpired:
             return [], "timeout"
         except (OSError, ValueError, KeyError, TypeError):
@@ -2312,7 +2378,10 @@ def scan_extended_security(repo: Path, match_component, *, include_sast: bool = 
     statuses["gitleaks_git"] = git_hist_status
 
     image_groups = {}
-    th_findings, th_status = scan_trufflehog(repo, match_component, evidence=image_groups)
+    privacy_groups = {}
+    th_findings, th_status = scan_trufflehog(repo, match_component, evidence=image_groups, privacy=privacy_groups)
+    if privacy_groups and th_status == "complete":
+        statuses["privacy_document_matches"] = privacy_groups
     if image_groups and th_status == "complete":
         statuses["embedded_png_matches"] = image_groups
     all_findings.extend(th_findings)
