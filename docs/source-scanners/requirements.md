@@ -6,3 +6,5 @@
 - Report coverage and update both README languages.
 
 - 全30件を再検査し、出力読取失敗・時間超過・容量超過を未検出として数えない。
+
+- 埋め込みPNG由来のGyazo/TLy誤検知を集約し、未確認候補と区別する。

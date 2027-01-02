@@ -1,5 +1,9 @@
 """Bounded local Ruff and Gitleaks scans of tracked working-tree files."""
 
+import base64
+import hashlib
+import struct
+import zlib
 import json
 import os
 from pathlib import Path
@@ -1346,7 +1350,75 @@ def scan_hadolint(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], st
         return [], "tool_error"
 
 
-def parse_trufflehog(raw, match_component) -> List[Dict[str, Any]]:
+def _pixel_match(png, start, end):
+    """Require a bounded, non-interlaced PNG with a complete pixel stream."""
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or png[8:16] != b"\0\0\0\rIHDR":
+        return False
+    width, height, depth, color, comp, filt, interlace = struct.unpack(">IIBBBBB", png[16:29])
+    channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+    if not (width and height and channels and depth == 8) or comp or filt or interlace:
+        return False
+    stride = 1 + width * channels
+    size = stride * height
+    if size > MAX_SCAN_OUTPUT:
+        return False
+    pos = 8
+    stream = bytearray()
+    inside = False
+    while pos + 12 <= len(png):
+        count, kind = struct.unpack(">I4s", png[pos:pos+8])
+        stop = pos + 8 + count
+        if stop + 4 > len(png) or zlib.crc32(png[pos+4:stop]) != int.from_bytes(png[stop:stop+4], "big"):
+            return False
+        if kind == b"IDAT":
+            inside |= pos + 8 <= start and end <= stop
+            stream.extend(png[pos+8:stop])
+        if kind == b"IEND":
+            if not inside or count or stop + 4 != len(png):
+                return False
+            decoder = zlib.decompressobj()
+            pixels = decoder.decompress(stream, size + 1)
+            return (decoder.eof and not decoder.unused_data and len(pixels) == size
+                    and max(pixels[::stride]) <= 4)
+        pos = stop + 4
+    return False
+
+
+def _embedded_png(repo, path, line_no, item):
+    token = item.get("Raw")
+    if (item.get("Verified") is not False or item.get("RawV2")
+            or not isinstance(token, str) or not 32 <= len(token) <= 128
+            or path.suffix.lower() not in (".html", ".htm") or line_no < 1
+            or path.is_absolute() or ".." in path.parts):
+        return None
+    source = repo / path
+    try:
+        if any(p.is_symlink() for p in source.parents if repo in p.parents):
+            return None
+        content = read_small_file(source, limit=MAX_SOURCE_FILE_BYTES)
+        needle = token.encode("ascii")
+        if not content or content.count(needle) != 1:
+            return None
+        offset = content.index(needle)
+        if content.count(b"\n", 0, offset) != line_no - 1:
+            return None
+        line = content[content.rfind(b"\n", 0, offset)+1:].partition(b"\n")[0]
+        match = re.fullmatch(rb'\s*<img\s+src="data:image/png;base64,([^"]+)"(?:\s+style="[a-zA-Z0-9:;.% -]*")?\s*/?>\s*', line)
+        if not match:
+            return None
+        data = match[1]
+        index = data.find(needle)
+        if index < 0:
+            return None
+        png = base64.b64decode(data, validate=True)
+        if _pixel_match(png, index * 3 // 4, ((index + len(needle)) * 3 + 3) // 4):
+            return hashlib.sha256(png).hexdigest()
+    except (OSError, ValueError, struct.error, zlib.error):
+        return None
+    return None
+
+
+def parse_trufflehog(raw, match_component, repo=None, evidence=None) -> List[Dict[str, Any]]:
     """Parse TruffleHog NDJSON output without ever exposing raw secret values."""
     findings: List[Dict[str, Any]] = []
     seen = set()
@@ -1366,6 +1438,17 @@ def parse_trufflehog(raw, match_component) -> List[Dict[str, Any]]:
         line_no = int(fs_meta.get("line") or 1)
         if not rel or _is_test_or_doc_relpath(rel):
             continue
+        if repo is not None and evidence is not None and detector.lower() in ("gyazo", "tly"):
+            digest = _embedded_png(repo, Path(fs_meta["file"]), line_no, item)
+            if digest:
+                group = evidence.setdefault(digest, {
+                    "reason": "誤検知候補・埋め込みPNGの圧縮画像データ内で一致（CRC・展開確認済み）",
+                    "locations": {},
+                })
+                detectors = group["locations"].setdefault(f"{rel}:{line_no}", [])
+                if detector not in detectors:
+                    detectors.append(detector)
+                continue
         key = (rel, line_no, detector.lower())
         if key in seen:
             continue
@@ -1382,12 +1465,13 @@ def parse_trufflehog(raw, match_component) -> List[Dict[str, Any]]:
             ),
             "official_source": "https://github.com/trufflesecurity/trufflehog",
             "scanner": "trufflehog",
-            "confidence": "high",
+            "confidence": "high" if item.get("Verified") else "medium",
+            "verification": "verified" if item.get("Verified") else "要確認",
         })
     return findings
 
 
-def scan_trufflehog(repo: Path, match_component) -> Tuple[List[Dict[str, Any]], str]:
+def scan_trufflehog(repo: Path, match_component, *, evidence=None) -> Tuple[List[Dict[str, Any]], str]:
     """Run TruffleHog filesystem scan with --no-verification (strictly offline/local)."""
     th_bin = executable("trufflehog")
     if not th_bin:
@@ -1417,7 +1501,7 @@ pnpm-lock\.yaml$
         base_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
         try:
             raw = run_read_only(cmd, repo_path, base_env, allowed=(0, 183), timeout=120, output_limit=MAX_SCAN_OUTPUT)
-            return parse_trufflehog(raw, match_component), "complete"
+            return parse_trufflehog(raw, match_component, repo_path, evidence if evidence is not None else {}), "complete"
         except subprocess.TimeoutExpired:
             return [], "timeout"
         except (OSError, ValueError, KeyError, TypeError):
@@ -2227,7 +2311,10 @@ def scan_extended_security(repo: Path, match_component, *, include_sast: bool = 
     all_findings.extend(git_hist_findings)
     statuses["gitleaks_git"] = git_hist_status
 
-    th_findings, th_status = scan_trufflehog(repo, match_component)
+    image_groups = {}
+    th_findings, th_status = scan_trufflehog(repo, match_component, evidence=image_groups)
+    if image_groups and th_status == "complete":
+        statuses["embedded_png_matches"] = image_groups
     all_findings.extend(th_findings)
     statuses["trufflehog"] = th_status
 

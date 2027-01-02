@@ -327,3 +327,37 @@ class SourceScannerTests(unittest.TestCase):
                 "const API_KEY = 'A9xK2mPq8vL4nR7tW1zY3bC6dF0hJ5kM';"
             )
         )
+
+class EmbeddedImageTests(unittest.TestCase):
+    def test_only_unique_unverified_pixel_matches_are_grouped(self):
+        import base64, zlib, struct
+
+        def chunk(kind, data):
+            return (struct.pack(">I", len(data)) + kind + data
+                    + struct.pack(">I", zlib.crc32(kind + data)))
+
+        header = struct.pack(">IIBBBBB", 128, 1, 8, 0, 0, 0, 0)
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+               + chunk(b"IDAT", zlib.compress(bytes(range(129)), 0)) + chunk(b"IEND", b""))
+        data = base64.b64encode(png).decode()
+        token = data[65:108]
+        line = '<img src="data:image/png;base64,' + data + '">'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            file = root / "r.html"
+            item = dict(DetectorName="Gyazo", Verified=False, Raw=token,
+                        SourceMetadata={"Data": {"Filesystem": {"file": "r.html", "line": 1}}})
+            evidence = {}
+
+            def scan(text, **updates):
+                file.write_text(text)
+                return source_scanners.parse_trufflehog(json.dumps({**item, **updates}), str, root, evidence)
+
+            self.assertTrue(scan(line + token))
+            self.assertTrue(scan(line, Verified=True))
+            self.assertTrue(scan(line.replace(data[-8:], "AAAAAAAA")))
+            self.assertTrue(scan(line, Raw=data[:43]))
+            self.assertFalse(evidence)
+            self.assertEqual(scan(line), [])
+            self.assertNotIn(token, json.dumps(evidence))
+            self.assertEqual(len(evidence), 1)

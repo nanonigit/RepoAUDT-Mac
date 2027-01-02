@@ -17,3 +17,5 @@ Both tools run against a temporary copy of bounded, regular files tracked by Git
 
 - Semgrep 公式ルールは最長1時間メモリで共有し、取得失敗時は通常のレジストリ取得を試す。解析エラーを終了コードと別に記録。Git履歴の検査は240秒、Semgrepは900秒で打ち切る。
 - Cache public rules for one hour. Keep diagnostic counts without source text and preserve timeout failures.
+
+- HTMLの同一行で一意に一致する未検証候補のみ、PNGのCRC・圧縮ストリーム・IDAT位置を検証。画像ハッシュ別に根拠と位置を保存。Fail closed on ambiguous matches.
